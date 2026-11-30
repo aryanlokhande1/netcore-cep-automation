@@ -256,24 +256,49 @@ V2_BROWSER_CONTRACT=MappingProxyType({
 })
 V2_CAPABILITIES=MappingProxyType({action:spec.targets for action,spec in V2_BROWSER_CONTRACT.items() if spec.targets is not None})
 V2_ACTION_ARGUMENTS=MappingProxyType({action:(spec.required,spec.allowed) for action,spec in V2_BROWSER_CONTRACT.items()})
+SMS_ACTION_ARGUMENTS = MappingProxyType({
+    **V2_ACTION_ARGUMENTS,
+    'scroll': ((), ('reference', 'delta_y')),
+    'screenshot': ((), ('reference',)),
+    'pointer': (('screenshot_id', 'x', 'y', 'gesture'), ('screenshot_id', 'x', 'y', 'gesture', 'delta_y')),
+    'key': (('screenshot_id', 'key'), ('screenshot_id', 'key')),
+})
+
+
 _V2_ACTION_NAME=Literal.__getitem__(tuple(action for action in V2_BROWSER_CONTRACT if action!='navigate'))
 _V2_DISCOVERY_ACTION_NAME=Literal.__getitem__(tuple(action for action,spec in V2_BROWSER_CONTRACT.items() if spec.read_only))
 _V2_FIELD_NAME=Literal.__getitem__(tuple(dict.fromkeys((*UTM_FIELDS, *(field for fields in STAGE_FIELDS.values() for field in fields)))))
 _V2_SETUP_FIELD_NAME=Literal.__getitem__(STAGE_FIELDS['setup'])
 
 
-def _v2_action_json_schema(schema):
+def sms_pointer_arguments():
+    return {'oneOf': [
+        {'properties': {'gesture': {'enum': ['move', 'click']}, 'delta_y': {'type': 'null'}}},
+        {'required': ['delta_y'], 'properties': {'gesture': {'const': 'wheel'},
+            'delta_y': {'type': 'number', 'minimum': -1000, 'maximum': 1000, 'not': {'const': 0}}}},
+    ]}
+
+
+def sms_scroll_targets():
+    return {'anyOf': [
+        {'required': ['reference'], 'properties': {'reference': {'type': 'string'}}},
+        {'required': ['delta_y'], 'properties': {'delta_y': {'type': 'number', 'not': {'const': 0}}}},
+    ]}
+
+
+def _v2_action_json_schema(schema, model):
+    arguments = model.action_arguments()
     actions=schema['properties']['action'].get('enum',[])
     branches=[]
     for action in actions:
-        required,allowed=V2_ACTION_ARGUMENTS[action]
+        required,allowed=arguments[action]
         branch={'properties':{'action':{'const':action}}}
         if required:branch['required']=list(required)
-        for key in required:
+        for key in set(required) & {'field', 'reference', 'screenshot_id'}:
             branch['properties'][key]={'type':'string','minLength':1,'maxLength':160}
         # Nullable defaults are allowed by transport, but cannot carry an
         # unrelated non-null argument. The Python validator applies the same rule.
-        for key in set(V2Action.model_fields)-{'action'}-set(allowed):
+        for key in set(model.model_fields)-{'action'}-set(allowed):
             branch['properties'][key]={'type':'null'}
         if action=='click':
             branch['oneOf']=[
@@ -281,7 +306,12 @@ def _v2_action_json_schema(schema):
                 {'required':['screenshot_id','x','y'],'properties':{
                     'screenshot_id':{'type':'string','minLength':1},'x':{'type':'number'},'y':{'type':'number'}}},
             ]
-        if action=='scroll':branch['properties']['delta_y']={'type':['number','null'],'minimum':-1000,'maximum':1000}
+        if action == 'pointer':
+            branch['oneOf'] = sms_pointer_arguments()['oneOf']
+        if action == 'scroll':
+            branch['properties']['delta_y'] = {'type': ['number', 'null'], 'minimum': -1000, 'maximum': 1000}
+            if 'reference' not in required:
+                branch.update(sms_scroll_targets())
         branches.append(branch)
     schema['oneOf']=branches
 
@@ -489,9 +519,13 @@ class V2Action(BaseModel):
     y:float|None=None
     delta_y:float|None=None
 
+    @classmethod
+    def action_arguments(cls):
+        return V2_ACTION_ARGUMENTS
+
     @model_validator(mode='after')
     def combinations(self):
-        required,allowed=V2_ACTION_ARGUMENTS[self.action]
+        required,allowed=self.action_arguments()[self.action]
         supplied={k for k in type(self).model_fields if k!='action' and getattr(self,k) is not None}
         if not set(required)<=supplied or not supplied<=set(allowed):
             raise ValueError('Unsupported action arguments')
@@ -500,19 +534,46 @@ class V2Action(BaseModel):
         if self.delta_y is not None:
             import math
             if not math.isfinite(self.delta_y) or abs(self.delta_y)>1000:raise ValueError('Scroll limit exceeded')
-        if self.action in {'observe','dom','screenshot'} and any(v is not None for v in
-            (self.reference,self.field,self.screenshot_id,self.x,self.y,self.delta_y)):
-            raise ValueError('This action accepts no target arguments')
         coordinates=self.x is not None or self.y is not None or self.screenshot_id is not None
-        if coordinates and (self.action!='click' or self.reference is None or self.x is None or self.y is None or not self.screenshot_id):raise ValueError('Visual click requires observed target, screenshot and coordinates')
-        if coordinates:
+        if self.action not in {'pointer', 'key'} and coordinates and (
+                self.action != 'click' or self.reference is None or self.x is None
+                or self.y is None or not self.screenshot_id):
+            raise ValueError('Visual click requires observed target, screenshot and coordinates')
+        if coordinates and self.action != 'key':
             import math
             if not all(math.isfinite(v) for v in (self.x,self.y)):raise ValueError('Coordinates must be finite')
-        if self.action in {'inspect','click','type','scroll','options','search','select','verify'} and not self.reference:raise ValueError('Observed reference required')
         if self.action in {'type','search','select','verify'} and self.field is None:raise ValueError('Task field required')
-        if self.delta_y is not None and self.action!='scroll':raise ValueError('Scroll argument on another action')
+        if self.delta_y is not None and self.action not in {'scroll', 'pointer'}:raise ValueError('Scroll argument on another action')
         if self.action=='navigate' and (not self.reference or self.field is not None):raise ValueError('Navigation requires only an observed link reference')
         return self
+
+class V2SMSAction(V2Action):
+    """Shared browser actions with SMS stage-scoped discovery."""
+
+    action: Literal.__getitem__(tuple(action for action in SMS_ACTION_ARGUMENTS if action != 'navigate'))
+    reference: StrictStr | None = Field(default=None, min_length=1, max_length=160)
+    screenshot_id: StrictStr | None = Field(default=None, min_length=1, max_length=160)
+    delta_y: float | None = Field(default=None, ge=-1000, le=1000)
+    gesture: Literal['move', 'wheel', 'click'] | None = None
+    key: Literal['PageUp', 'PageDown', 'Escape'] | None = None
+
+    @classmethod
+    def action_arguments(cls):
+        return SMS_ACTION_ARGUMENTS
+
+    @model_validator(mode='after')
+    def scoped_scroll(self):
+        if self.action == 'scroll' and self.reference is None and not self.delta_y:
+            raise ValueError('Stage scroll requires a nonzero delta')
+        if self.action == 'pointer' and ((self.gesture == 'wheel') != bool(self.delta_y)):
+            raise ValueError('Only a wheel gesture requires a nonzero delta')
+        if self.action == 'pointer' and self.gesture != 'wheel' and self.delta_y is not None:
+            raise ValueError('Wheel delta is unavailable for this gesture')
+        return self
+
+    field: Literal['campaign_name', 'tag', 'audience_type', 'include_audience', 'channel', 'sender_id',
+                   'custom_domain', 'template', 'send_type', 'schedule_datetime'] | None = None
+
 
 class V2DiscoveryAction(V2Action):
     """Same validated argument contract; only the action enum is restricted."""
@@ -609,14 +670,14 @@ class V2DiagnosticAction(BaseModel):
 def v2_action_arguments(schema):
     from typing import get_args
 
-    contract = V2_DIAGNOSTIC_CAPABILITIES if schema is V2DiagnosticAction else V2_ACTION_ARGUMENTS
+    contract = V2_DIAGNOSTIC_CAPABILITIES if schema is V2DiagnosticAction else schema.action_arguments()
     return {action: contract[action] for action in get_args(schema.model_fields['action'].annotation)}
 
 
 def v2_schema_rejection(schema, arguments):
     actions = v2_action_arguments(schema)
     raw_action = arguments.get('action')
-    if not isinstance(raw_action, str) or raw_action not in V2_ACTION_ARGUMENTS and raw_action != 'readback':
+    if not isinstance(raw_action, str) or raw_action not in SMS_ACTION_ARGUMENTS and raw_action != 'readback':
         return {'action': 'UNRECOGNIZED', 'reason': 'UNKNOWN_ACTION'}
     if raw_action not in actions:
         return {'action': raw_action, 'reason': 'ACTION_UNAVAILABLE_IN_MODE'}

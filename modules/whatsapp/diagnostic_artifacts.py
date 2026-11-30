@@ -528,7 +528,7 @@ def write_human_assisted_artifacts(
         "screenshots": "NOT_CAPTURED",
         "artifacts": {},
     }
-    review_files = ('loaded-task-skill.md', 'setup-evidence-before-cleanup.json',
+    review_files = ('loaded-login-skill.md', 'loaded-task-skill.md', 'setup-evidence-before-cleanup.json',
                     'teacher-input-evidence.json', 'teacher-request-evidence.json', 'candidate.diff')
     for name in (*ARTIFACT_NAMES, *(name for name in review_files if (directory / name).is_file())):
         if name == "evidence-manifest.json":

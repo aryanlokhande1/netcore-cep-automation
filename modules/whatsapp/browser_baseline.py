@@ -35,12 +35,12 @@ def sanitized_action_error(error,operation):
         'raw_exception_omitted':True}
 
 
-async def reject_security_negatives(browser, *, audit=False):
+async def reject_security_negatives(browser, *, audit=False, allow_credential_form=False):
     """Existing accessible negative predicates, flags only; never inventory."""
     safety=await browser.page.evaluate(NEGATIVE_SNAPSHOT.replace('SETTINGS',json.dumps({'origins':sorted(browser.policy.origins)})))
     flags=safety.get('flags',{}) if isinstance(safety,dict) else {}
     negatives=('credential_form','challenge','rejected','expired','account_restricted')
-    detected=[k for k in negatives if flags.get(k) is True]
+    detected=[k for k in negatives if flags.get(k) is True and not (allow_credential_form and k=='credential_form')]
     if audit:
         browser.trace.lifecycle('LOGIN_CAPTURE_SECURITY', {
             'state': 'SECURITY_NEGATIVE_OBSERVED' if detected else 'SECURITY_SCAN_RETURNED',

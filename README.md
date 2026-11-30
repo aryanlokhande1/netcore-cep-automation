@@ -20,7 +20,7 @@ discovery; actual identity/duplicate and persistence evidence gates state change
 All future page selectors are not required before launch. No selectors/endpoints
 were invented, and no new live run occurred during the preflight correction.
 
-- [Architecture](docs/architecture.md)
+- [Architecture](docs/ARCHITECTURE.md) and [current implementation status](docs/IMPLEMENTATION_STATUS.md)
 - [Setup and operations](docs/operations.md)
 - [WhatsApp workflow and tools](docs/whatsapp.md)
 - [Known limitations and evidence](docs/known_limitations.md)

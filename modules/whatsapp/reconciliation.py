@@ -14,6 +14,19 @@ from modules.whatsapp.page1_transition import CAMPAIGN_DOM
 from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
 
 
+def record_reconciliation_event(artifact_root, run_id, event):
+    """Keep the sanitized records that reconciliation needs after output rotation."""
+    if event.get('kind') not in {
+        'draft_approval_bound', 'schedule_draft_click_result',
+        'campaign_reconciliation_result',
+    }:
+        return
+    directory = Path(artifact_root) / ('login-whatsapp-' + run_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / 'terminal-events.jsonl').open('a', encoding='utf-8', newline='\n') as stream:
+        stream.write(json.dumps(event, sort_keys=True, ensure_ascii=True) + '\n')
+
+
 def prior_save_timestamp(artifact_root, run_id):
     return prior_save_source(artifact_root, run_id)[0]
 
@@ -50,7 +63,7 @@ CAMPAIGN_LIST = r"""(s=>{""" + CAMPAIGN_DOM + r"""
  const name=e=>String(e.innerText??e.textContent??'').replace(/\s+/g,' ').trim();
  const attr=e=>e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||
    [...(e.labels||[])].map(n=>name(n)).join(' ')||'';
- const isSearch=text=>/^(?:search(?: campaigns?(?: by name)?| by campaign name)?|campaign name)$/i
+ const isSearch=text=>/^(?:search(?: campaigns?(?: by name)?| by campaign name| by name or id)?|campaign name)$/i
    .test(text.trim().replace(/(?:\.{3}|\u2026)\s*$/,''));
  const buttonName=e=>attr(e)||name(e);
  const buttonScope=[...document.querySelectorAll('main,[role=main]')].filter(visible);
@@ -75,7 +88,14 @@ CAMPAIGN_LIST = r"""(s=>{""" + CAMPAIGN_DOM + r"""
      visible(e)&&/^(?:all |whatsapp )?campaigns$/i.test(name(e)))};
  const headers=(root)=>[...root.querySelectorAll('thead th,[role=columnheader],mat-header-cell')]
     .filter(visible).map(e=>norm(name(e)));
- const tableNodes=[...document.querySelectorAll('table,[role=table],[role=grid],mat-table')].filter(visible);
+ const allTables=[...document.querySelectorAll('table,[role=table],[role=grid],mat-table')];
+ const tableNodes=allTables.filter(visible);
+ const layoutVisible=e=>!!(e.getClientRects().length&&getComputedStyle(e).visibility==='visible');
+ const overlayVisible=[...document.querySelectorAll('dialog,[role=dialog],[role=alertdialog],[aria-modal=true],.cdk-overlay-pane,.cdk-overlay-backdrop,.modal-backdrop')]
+   .some(e=>visible(e)&&getComputedStyle(e).pointerEvents!=='none');
+ const overlayBlocksCampaigns=overlayVisible&&allTables.some(t=>layoutVisible(t)&&
+   t.closest('[aria-hidden=true],[inert]')&&[...t.querySelectorAll('thead th,[role=columnheader],mat-header-cell')]
+   .some(h=>layoutVisible(h)&&['campaign name','name','campaign'].includes(norm(name(h)))));
  const tables=tableNodes.filter(t=>headers(t).some(h=>['campaign name','name','campaign'].includes(h)));
  const scope=tables.length===1?tables[0]:tables.length===0&&tableNodes.length===1?tableNodes[0]:null;
  const editable=[...shell.querySelectorAll('input[type=search],input[type=text],input:not([type]),[role=searchbox]')]
@@ -151,7 +171,8 @@ CAMPAIGN_LIST = r"""(s=>{""" + CAMPAIGN_DOM + r"""
    campaigns_link_count:menuLinks.length,campaigns_link:menuLinks.length===1?cssPath(menuLinks[0]):null,
    sidebar_campaigns_link:sideLinks.length===1?cssPath(sideLinks[0]):null,
    engage_count:engage.length,engage:engage.length===1?cssPath(engage[0]):null,
-   search_trigger_count:searchTriggers.length,search_trigger:searchTriggers.length===1?cssPath(searchTriggers[0]):null,shape,
+   search_trigger_count:searchTriggers.length,search_trigger:searchTriggers.length===1?cssPath(searchTriggers[0]):null,
+   overlay_blocks_campaigns:overlayBlocksCampaigns,shape,
    search_value:inputs.length===1?inputs[0].value:null,matches,
    time_column_zone:columnNames.some(n=>n.endsWith('(ist)'))?'IST':columnNames.some(n=>n.endsWith('(utc)'))?'UTC':null};
 })(SETTINGS)"""
@@ -345,7 +366,11 @@ async def resolve_draft_name_check(status, confirm_unused):
 
 async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
                              confirm=None, campaign_id=None, check_unused=False, diagnostic=None,
-                             reload_once=False, require_configuration=False, announce=True, visible_duplicate=False):
+                             reload_once=False, require_configuration=False, announce=True, visible_duplicate=False,
+                             recover_overlay=False):
+    if recover_overlay and (diagnostic is None or not check_unused or reload_once):
+        raise ValueError('Campaigns overlay recovery requires a monitored exact-name check')
+    diagnostic_navigation = diagnostic is not None and not recover_overlay
     page, guard = browser.page, browser.guard
     entry = urlsplit(SETUP_URL)
     admin = entry.path.split('/campaign/', 1)[0]
@@ -477,12 +502,13 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
                 'table_count': state['table_count'], 'visible_rows': state['visible_rows'],
                 'empty_state_visible': state['no_results'], 'search_count': state['search_count'],
                 'search_trigger_count': state['search_trigger_count'],
-                'campaigns_link_count': state['campaigns_link_count']}
+                'campaigns_link_count': state['campaigns_link_count'],
+                'overlay_blocks_campaigns': state.get('overlay_blocks_campaigns', False)}
 
     def ready(state):
-        if diagnostic and (state.get('search_trigger_count') != 1 or not state.get('search_trigger')):
+        if diagnostic_navigation and (state.get('search_trigger_count') != 1 or not state.get('search_trigger')):
             return False
-        return campaign_list_ready(state, allow_trigger=diagnostic is not None)
+        return campaign_list_ready(state, allow_trigger=diagnostic_navigation)
 
     def exact_id_visible(state):
         return (campaign_id is not None and not check_unused and not state['busy']
@@ -507,23 +533,31 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
             browser.trace.agent_event('campaign_list_navigation', role='controller', control='DRAFTS_TAB')
             await tab.click(timeout=3000)
             current, state = await wait_for_list(12, lambda sample: exact_id_visible(sample) or ready(sample))
-    if reload_once and not ready(state):
+    overlay_recovery = recover_overlay and state.get('overlay_blocks_campaigns') is True
+    if (reload_once or overlay_recovery) and not ready(state):
         blank = not (state['table_count'] or state['visible_rows'] or state['no_results']
                      or state['search_trigger_count'] or state['search_count'])
-        if blank:
+        if blank or overlay_recovery:
             path = urlsplit(current).path
-            if (path != campaigns_path or diagnostic.last_document_get_path != path
-                    or await checked({campaigns_path}) != current):
+            verified_get = (diagnostic.last_primary_document_get_url == current if overlay_recovery
+                            else diagnostic.last_document_get_path == path)
+            if path != campaigns_path or not verified_get or await checked({campaigns_path}) != current:
                 return result('CAMPAIGNS_RELOAD_OWNED_GET_DOCUMENT_UNVERIFIED', **readiness_fields(current, state))
             original_generation = guard.session_states[binding.session].document_generation
             diagnostic.phase = 'AFTER_RELOAD'
             diagnostic.mark('CAMPAIGNS_RELOAD_DISPATCHED')
-            await guard.send('Page.reload', {'ignoreCache': False}, session=binding.session)
+            if overlay_recovery:
+                browser.trace.agent_event('campaigns_overlay_recovery', role='observer', status='REOPENING_OBSERVED_GET')
+                await browser.navigate(current)
+            else:
+                await guard.send('Page.reload', {'ignoreCache': False}, session=binding.session)
             for _ in range(20):
                 await asyncio.sleep(.4)
                 await binding.require_current(browser, allow_document_transition=True)
                 owner = guard.session_states[binding.session]
                 if owner.document_generation != original_generation and guard.primary_observable():
+                    if overlay_recovery and await checked({campaigns_path}) != current:
+                        raise V2Stop('CAMPAIGNS_RECOVERY_URL_CHANGED', owner='browser', unsafe=True)
                     await checked({campaigns_path})
                     diagnostic.mark('CAMPAIGNS_RELOAD_DOCUMENT_COMMITTED')
                     current, state = await wait_for_list(20)
@@ -532,7 +566,7 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
                 return result('CAMPAIGNS_RELOAD_DOCUMENT_COMMIT_UNVERIFIED', **readiness_fields(current, state))
         else:
             diagnostic.mark('CAMPAIGNS_RELOAD_NOT_NEEDED_VIEW_NOT_BLANK')
-    if diagnostic and not reload_once and not ready(state):
+    if diagnostic_navigation and not reload_once and not ready(state):
         async def click_observed(key):
             url, fresh = await observe_list()
             if url != current or not fresh.get(key):
@@ -555,7 +589,7 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
         else:
             diagnostic.mark('SIDEBAR_CAMPAIGNS_CONTROL_UNAVAILABLE',
                             engage_count=state['engage_count'], campaigns_link_count=state['campaigns_link_count'])
-    if (not diagnostic and not campaign_list_ready(state) and urlsplit(current).path in roots
+    if (not diagnostic_navigation and not campaign_list_ready(state) and urlsplit(current).path in roots
             and state['campaigns_link']):
         selector = state['campaigns_link']
         link = page.locator(selector)
@@ -565,7 +599,7 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
             browser.trace.agent_event('campaign_list_navigation', role='controller', control='CAMPAIGNS_LINK')
             await link.click(timeout=3000)
             current, state = await wait_for_list(15)
-    if (not diagnostic and not exact_id_visible(state) and not state['search_count']
+    if (not diagnostic_navigation and not exact_id_visible(state) and not state['search_count']
             and state['search_trigger'] and state['table_count'] == 1):
         selector = state['search_trigger']
         trigger = page.locator(selector)
@@ -591,7 +625,7 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
                       **readiness_fields(current, state))
 
     ready_document = (getattr(guard.session_states[binding.session], 'document_generation', None), current)
-    if diagnostic and not state['search_count']:
+    if diagnostic_navigation and not state['search_count']:
         trigger = page.locator(state['search_trigger'])
         if await trigger.count(timeout=2000) != 1 or await trigger.is_visible(timeout=2000) is not True:
             return result('CAMPAIGN_SEARCH_TRIGGER_NOT_ACTIONABLE', **readiness_fields(current, state))
@@ -609,7 +643,7 @@ async def reconcile_campaign(browser, binding, payload, source_run, saved_at, *,
     list_path = urlsplit(current).path
     browser.trace.agent_event('campaign_list_view_confirmed', role='observer',
                              operator_confirmed=confirm is not None, **readiness_fields(current, state))
-    if diagnostic:
+    if diagnostic_navigation:
         diagnostic.phase = 'CAMPAIGN_LOOKUP'
         if state['search_trigger']:
             trigger = page.locator(state['search_trigger'])

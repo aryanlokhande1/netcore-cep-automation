@@ -1,5 +1,7 @@
 # Private Netcore browser MCP
 
+See [MCP contract](MCP_CONTRACT.md) for the current role boundaries and Phase 2 acceptance criteria.
+
 The server uses the local MCP stdio transport. The trusted Python host binds a
 single role and step by constructing `ToolScope` and `BrowserRouter`. The role,
 run ID, browser object, owned session, stage, and enabled operations are host

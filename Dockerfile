@@ -12,7 +12,7 @@ COPY requirements.lock.txt .
 RUN python -m pip install --no-cache-dir -r requirements.lock.txt && python -m pip check
 COPY . .
 RUN useradd --uid 10001 --create-home netcore \
-    && install -d -o netcore -g netcore /app/outputs /app/profiles \
+    && install -d -o netcore -g netcore /app/outputs /app/profiles /app/.runtime-state \
         /app/skills/login /app/skills/whatsapp /approved-login/approved
 
 USER netcore

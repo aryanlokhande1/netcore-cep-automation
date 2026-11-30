@@ -2,6 +2,7 @@
 import asyncio
 import json
 from openai import APIError, APIConnectionError, AuthenticationError, PermissionDeniedError, NotFoundError, RateLimitError
+from hashlib import sha256
 from pathlib import Path
 from dataclasses import replace
 from uuid import uuid4
@@ -92,12 +93,13 @@ async def capture_verification(browser,tools,result):
         result['reason_code']='NAVIGATION_GUARD_UNAVAILABLE' if browser.guard.failed else 'UNAPPROVED_ORIGIN_APPROVAL_REQUIRED'
 
 
-async def _execute_doer(browser,tools,task,model,budget,offline,skill_snapshot=None,candidate_evaluation=False,hold_seconds=0,diagnostics=False,*,after_login=None,after_browser_start=None,login_timeout=None,close_session=True,login_scope=None):
+async def _execute_doer(browser,tools,task,model,budget,offline,skill_snapshot=None,candidate_evaluation=False,hold_seconds=0,diagnostics=False,*,after_login=None,after_browser_start=None,login_timeout=None,close_session=True,login_scope=None,login_skill_artifact=None):
     from contextlib import nullcontext
     trace=browser.trace
     result={'run_id':trace.run_id,'mode':'offline' if offline else 'openai','mocked':offline,
         'verification':str(Result.NOT_TESTED),'agent_report':None,'teacher_proposal':None,
         'error':None,'teacher_error':None,'reason_code':'NOT_TESTED','missing_evidence':[]}
+    supervised_confirmation = getattr(tools, 'supervised_confirmation', False)
     try:
         async with asyncio.timeout(login_timeout or browser.config.timeout_seconds):
             await browser.start()
@@ -119,19 +121,27 @@ async def _execute_doer(browser,tools,task,model,budget,offline,skill_snapshot=N
                 agent,permissions=create_doer(model,tools,trace,budget,offline=offline,
                     skill_snapshot=skill_snapshot,candidate_evaluation=candidate_evaluation,
                     **({'mcp_tools':client.agent_tools(image_content=False)} if client else {}))
+                if skill_snapshot is not None:
+                    skill_bytes = skill_snapshot.content.encode('utf-8')
+                    result.update(skill_digest=skill_snapshot.digest, skill_loaded=False,
+                                  skill_content_sha256=sha256(skill_bytes).hexdigest())
+                    if login_skill_artifact is not None:
+                        login_skill_artifact.write_bytes(skill_bytes)
+                        trace.agent_event('login_skill_snapshot', role='doer', bundle_digest=skill_snapshot.digest,
+                                          content_sha256=result['skill_content_sha256'], path=login_skill_artifact.name)
                 state=await agent.ainvoke({'messages':[{'role':'user','content':user_message}]},
                     {'configurable':{'thread_id':trace.run_id},'recursion_limit':100})
             report=state.get('structured_response')
-            if report is None:
+            supervised_submission = supervised_confirmation and tools.supervised_submission_completed()
+            if report is not None:
+                result['agent_report']=report.model_dump()
+            elif not supervised_submission:
                 raise RuntimeError('MISSING_STRUCTURED_REPORT')
-            result['agent_report']=report.model_dump()
-            if skill_snapshot is not None:
-                result['skill_digest']=skill_snapshot.digest
-                result['skill_loaded']=any(f['kind']=='SKILL_READ' for f in trace.step_facts)
+            if skill_snapshot is not None and not supervised_submission:
                 checkpoint=agent.get_state({'configurable':{'thread_id':trace.run_id}}).values
                 metadata=checkpoint.get('skills_metadata',state.get('skills_metadata'))
                 result['native_skill_metadata_loaded']=bool(metadata)
-                if not result['skill_loaded'] or not result['native_skill_metadata_loaded']:
+                if not getattr(tools, 'approved_login_skill_loaded', False) or not metadata:
                     raise RuntimeError('APPROVED_SKILL_NOT_LOADED')
     except TimeoutError:
         trace.add('error',error='BUDGET');result['error']='TIMEOUT'
@@ -153,10 +163,14 @@ async def _execute_doer(browser,tools,task,model,budget,offline,skill_snapshot=N
         result['execution_failure']=details
         trace.lifecycle('LOGIN_EXECUTION',{'state':'LOGIN_EXECUTION_FAILED',**details})
     finally:
+        if 'skill_digest' in result:
+            result['skill_loaded'] = bool(getattr(tools, 'approved_login_skill_loaded', False))
         try:
-            # Independent verification is captured before closing, even if the model stopped early.
             if getattr(browser,'page',None) is not None and tools.navigation_count:
-                await capture_verification(browser,tools,result)
+                if not supervised_confirmation or getattr(browser, 'evidence', None) is not None:
+                    await capture_verification(browser,tools,result)
+                else:
+                    result['reason_code'] = 'INDEPENDENT_LOGIN_EVIDENCE_NOT_CONFIGURED'
             if browser.guard and browser.guard.blocking_hosts:
                 result['reason_code']='UNAPPROVED_ORIGIN_APPROVAL_REQUIRED'
                 result['verification']=str(Result.UNEXPECTED_PAGE)

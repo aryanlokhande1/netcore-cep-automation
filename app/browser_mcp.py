@@ -11,7 +11,9 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from modules.whatsapp.contract import v2_action_arguments
+from browser.protected_tabs import TabProtectionError
+from modules.whatsapp.browser_baseline import BaselineStop
+from modules.whatsapp.contract import SetupStop, V2Stop, v2_action_arguments
 from modules.whatsapp.observer import deterministic_readback
 
 
@@ -55,6 +57,7 @@ class BrowserTool:
     schema: dict
     invoke: Callable[[dict], Awaitable[object]]
     description: str
+    validate: Callable[[dict], object] | None = None
 
 
 class ToolDenied(Exception):
@@ -72,7 +75,7 @@ OBSERVER_FAILURE_CATEGORIES = frozenset({
 
 
 class BrowserRouter:
-    def __init__(self, scope: ToolScope, *, login=None, whatsapp=None, held_ga=None, observer=None, task_doer=None):
+    def __init__(self, scope: ToolScope, *, login=None, whatsapp=None, held_ga=None, observer=None, task_doer=None, teacher=None):
         if scope.role not in {'doer', 'observer', 'teacher'}:
             raise ValueError('Invalid trusted role')
         bindings = [(field, ref) for field, ref in
@@ -92,15 +95,18 @@ class BrowserRouter:
         self.held_ga = held_ga
         self.observer = observer
         self.task_doer = task_doer
-        if observer is not None and (scope.role != 'observer' or any((login, whatsapp, held_ga, task_doer))):
+        self.teacher = teacher
+        if observer is not None and (scope.role != 'observer' or any((login, whatsapp, held_ga, task_doer, teacher))):
             raise ValueError('Invalid independent observer scope')
-        if task_doer is not None and (scope.role != 'doer' or any((login, whatsapp, held_ga, observer))):
+        if task_doer is not None and (scope.role != 'doer' or any((login, whatsapp, held_ga, observer, teacher))):
             raise ValueError('Invalid independent task Doer scope')
+        if teacher is not None and (scope.role != 'teacher' or any((login, whatsapp, held_ga, observer, task_doer))):
+            raise ValueError('Invalid independent Teacher scope')
         self.lock = asyncio.Lock()
         self.trace = scope.step.browser.trace
         if self.trace.run_id != scope.step.run_id or scope.step.session is None:
             raise ValueError('Invalid trusted run or session')
-        owners = [login, whatsapp, held_ga.setup if held_ga else None, observer, task_doer]
+        owners = [login, whatsapp, held_ga.setup if held_ga else None, observer, task_doer, teacher]
         if any(owner.browser is not scope.step.browser for owner in owners if owner is not None):
             raise ValueError('Handler browser differs from the owned browser')
 
@@ -110,11 +116,11 @@ class BrowserRouter:
         return (step is not None and step.run_id == intended.run_id and step.browser is intended.browser
                 and step.session == intended.session and step.stage == intended.stage
                 and not getattr(step.browser, 'close_started', False)
-                and all(handler is None or handler.stage == intended.stage
-                        for handler in (self.whatsapp, self.observer, self.task_doer)))
+                and all(handler is None or getattr(handler, 'mcp_scope_stage', handler.stage) == intended.stage
+                        for handler in (self.whatsapp, self.observer, self.task_doer, self.teacher)))
 
     def _catalog(self):
-        for owner, role in ((self.observer, 'observer'), (self.task_doer, 'doer')):
+        for owner, role in ((self.observer, 'observer'), (self.task_doer, 'doer'), (self.teacher, 'teacher')):
             if owner is not None:
                 for handler in owner.registered_tools():
                     yield from self._existing_tool(handler, frozenset({role}))
@@ -122,8 +128,10 @@ class BrowserRouter:
             for handler in self.login.registered_tools():
                 roles = frozenset({'observer', 'doer'} if handler.name == 'verify_dashboard' else {'doer'})
                 yield from self._existing_tool(handler, roles)
-        if self.whatsapp is not None:
-            schema = self.whatsapp.action_schema()
+        channel_browser = getattr(self.task_doer, 'shared_browser', None)
+        browser_owner = self.whatsapp or channel_browser
+        if browser_owner is not None:
+            schema = browser_owner.action_schema()
             full_schema = schema.model_json_schema()
             for action, (required, allowed) in v2_action_arguments(schema).items():
                 arguments = {'type': 'object', 'additionalProperties': False,
@@ -131,15 +139,26 @@ class BrowserRouter:
                              'required': list(required)}
                 if '$defs' in full_schema:
                     arguments['$defs'] = full_schema['$defs']
-                roles = frozenset({'doer', 'observer'} if action in {'observe', 'verify', 'readback'} else {'doer'})
+                if channel_browser and action == 'scroll':
+                    from modules.whatsapp.contract import sms_scroll_targets
+
+                    arguments.update(sms_scroll_targets())
+                if channel_browser and action == 'pointer':
+                    from modules.whatsapp.contract import sms_pointer_arguments
+
+                    arguments.update(sms_pointer_arguments())
+                roles = frozenset({'doer', 'observer'} if not channel_browser and action in {'observe', 'verify', 'readback'} else {'doer'})
                 if action == 'type' and self.write_binding:
                     field, reference = self.write_binding
                     arguments['properties']['field'] = {'type': 'string', 'const': field}
                     arguments['properties']['reference'] = {'type': 'string', 'const': reference}
 
-                async def dispatch(values, action=action, schema=schema):
+                def validate(values, action=action, schema=schema):
+                    return schema.model_validate({'action': action, **values})
+
+                async def dispatch(values, action=action, validate=validate):
                     try:
-                        schema.model_validate({'action': action, **values})
+                        validate(values)
                     except ValidationError:
                         raise ToolDenied('MCP_INVALID_BROWSER_ARGUMENTS') from None
                     if self.write_binding:
@@ -147,12 +166,35 @@ class BrowserRouter:
                         if values != {'field': field, 'reference': reference}:
                             raise ToolDenied('MCP_FIELD_WRITE_OUTSIDE_SCOPE')
                         self.field_write_dispatched = True
-                    result, image = await self.whatsapp.action({'action': action, **values})
+                    result, image = await browser_owner.action({'action': action, **values})
+                    if channel_browser and not result.get('ok'):
+                        code = result.get('error', 'CODE_FIX_REQUIRED')
+                        owner = 'executor' if code == 'CODE_FIX_REQUIRED' else result.get('owner', 'recognition')
+                        if result.get('terminal') or self.task_doer.terminal:
+                            raise V2Stop(code, owner=owner, unsafe=True)
+                        result = {**result, 'code': code, 'owner': owner}
+                        self.task_doer.last_blocker = code
                     return self._content(result, image)
 
-                yield BrowserTool(f'browser_{action}', action, roles, arguments, dispatch,
-                                  f'Run the existing protected browser action {action}.')
-            if (self.scope.step.stage == 'setup' and getattr(self.whatsapp, 'mcp_ga_scope', False)
+                name = f'browser_{action}'
+                descriptions = {
+                    'observe': 'Discover scoped accessibility roles and DOM candidates. Some references permit inspection only.',
+                    'dom': 'Discover current stage DOM structure, offscreen controls and scrollers. Candidates support inspection and scrolling. A reference with permitted_preparation additionally supports the named operation.',
+                    'inspect': 'Read a current reference and check its state and viewport position.',
+                    'scroll': 'Bring a current reference into view, or use signed delta_y to scroll the protected stage or a referenced container.',
+                    'screenshot': 'Capture a privacy-checked PNG. With no reference, capture the protected Content or Schedule viewport for browser_pointer and browser_key. Focused reference crops are diagnostic.',
+                    'pointer': 'Use a fresh stage screenshot ID and crop-pixel x and y. Move to hover, wheel over the actual scroller, or click a verified gallery search opener or browse control. Use browser_click for already bound field controls.',
+                    'key': 'Use a fresh stage screenshot ID. PageUp and PageDown require neutral focus. Escape requires an owned open picker.',
+                    'click': 'Click a current owned reference. A candidate marked permitted_preparation=browser_click can open its picker structurally. Visual clicks require an action-authorized reference, screenshot_id and crop-pixel x and y.',
+                    'search': 'Enter the approved value in an owned search input, including a candidate marked permitted_preparation=browser_search. Search text is not a selected value.',
+                    'options': 'Inspect existing options for the current owned control before selection.',
+                    'select': 'Select a unique exact approved option and verify the selection independently.',
+                    'verify': 'Read the actual current approved field value independently.',
+                } if channel_browser else {}
+                yield BrowserTool(name, name if channel_browser else action, roles, arguments, dispatch,
+                                  descriptions.get(action, f'Run the protected browser action {action}. Use fresh observed references and fixed approved fields.'),
+                                  validate)
+            if (self.whatsapp is not None and self.scope.step.stage == 'setup' and getattr(self.whatsapp, 'mcp_ga_scope', False)
                     and not self.whatsapp.read_only):
                 async def reveal(values):
                     EmptyArguments.model_validate(values)
@@ -161,7 +203,7 @@ class BrowserRouter:
 
                 yield BrowserTool('reveal_ga_advanced', 'reveal_ga_advanced', frozenset({'doer'}),
                                   EmptyArguments.model_json_schema(), reveal, 'Open the bound GA disclosure without editing fields.')
-            if not getattr(self.whatsapp, 'diagnostic_mode', False):
+            if self.whatsapp is not None and not getattr(self.whatsapp, 'diagnostic_mode', False):
                 async def readback(values):
                     EmptyArguments.model_validate(values)
                     return await deterministic_readback(self.whatsapp)
@@ -201,7 +243,8 @@ class BrowserRouter:
                 return blocks
             return await handler.coroutine(**arguments)
 
-        yield BrowserTool(handler.name, handler.name, roles, shape, dispatch, handler.description)
+        yield BrowserTool(handler.name, handler.name, roles, shape, dispatch, handler.description,
+                          lambda values: schema.model_validate(values, strict=True))
 
     async def _read_trace(self, arguments):
         limit = TraceArguments.model_validate(arguments).limit
@@ -232,6 +275,15 @@ class BrowserRouter:
                 raise ToolDenied('MCP_INVALID_BROWSER_ARGUMENTS')
             phase = 'protect'
             try:
+                if getattr(self.task_doer, 'continuous', False):
+                    selected.validate(arguments)
+                    try:
+                        self.task_doer.validate_mcp_operation(name, arguments)
+                    except V2Stop as stop:
+                        if stop.unsafe or self.task_doer.stop:
+                            raise
+                        return self._content({'ok': False, 'code': stop.code, 'stage': self.task_doer.stage,
+                                              'supported_operations': self.task_doer.stage_operations()})
                 await self.scope.require_current()
                 if not self._current():
                     raise ToolDenied('MCP_OWNED_SESSION_CHANGED')
@@ -240,6 +292,25 @@ class BrowserRouter:
             except ValidationError:
                 raise ToolDenied('MCP_INVALID_BROWSER_ARGUMENTS') from None
             except Exception as error:
+                if getattr(self.task_doer, 'continuous', False):
+                    from browser.stagehand_client import BrowserBudgetExceeded
+
+                    if isinstance(error, BrowserBudgetExceeded):
+                        self.task_doer.stop = V2Stop(error.code, owner='browser', unsafe=self.task_doer.terminal)
+                    elif isinstance(error, (V2Stop, BaselineStop, TabProtectionError, SetupStop)):
+                        self.task_doer.stop = V2Stop(error.code, owner=getattr(error, 'owner', 'browser'),
+                                                    unsafe=self.task_doer.terminal or getattr(error, 'unsafe', True))
+                    elif isinstance(error, (AttributeError, KeyError, NameError, TypeError)):
+                        self.task_doer.stop = V2Stop('CODE_FIX_REQUIRED', owner='executor', unsafe=True)
+                    elif isinstance(error, (PermissionError, TimeoutError)):
+                        self.task_doer.stop = V2Stop('SMS_BROWSER_PROTECTION_OR_TIMEOUT', owner='browser', unsafe=True)
+                    else:
+                        self.task_doer.stop = V2Stop('SMS_MCP_HANDLER_FAILED', owner='unknown', unsafe=True)
+                    if self.task_doer.terminal:
+                        self.task_doer.stop.unsafe = True
+                    stop = self.task_doer.stop
+                    return self._content({'ok': False, 'code': stop.code, 'owner': stop.owner, 'terminal': True,
+                                          'unsafe': stop.unsafe})
                 if self.observer is None:
                     raise
                 code = str(error) if isinstance(error, ToolDenied) else getattr(error, 'code', None)
@@ -270,7 +341,9 @@ def create_server(router: BrowserRouter | None = None):
                 raise ToolDenied('MCP_NO_ACTIVE_RUN')
             return await router.dispatch(name, arguments or {})
         except ToolDenied as error:
-            return types.CallToolResult(isError=True, content=[types.TextContent(type='text', text=str(error))])
+            code = str(error)
+            return types.CallToolResult(isError=True, content=[types.TextContent(type='text', text=code)],
+                                        structuredContent={'category': code})
         except Exception:
             return types.CallToolResult(isError=True, content=[
                 types.TextContent(type='text', text='MCP_BROWSER_HANDLER_FAILED')])

@@ -23,7 +23,7 @@ def test_canonical_skill_files_match_runtime_metadata():
             assert baseline.digest == metadata['content_sha256']
 
 def test_history_migration_preserves_every_original_bundle_byte():
-    history = ROOT / 'outputs/skill_history/login'
+    history = ROOT / '.runtime-state/skill_history/login'
     manifest = json.loads((history / 'manifest.json').read_text(encoding='utf-8'))
     files = {Path(name.removeprefix('skills/netcore-login/')): digest
              for name, digest in manifest['files'].items()}
@@ -39,6 +39,7 @@ def inactive_login_store(tmp_path, monkeypatch):
     directory.mkdir(parents=True)
     (directory / 'version.json').write_text(json.dumps({'approved': False}), encoding='utf-8')
     monkeypatch.setattr(registry, 'ROOT', tmp_path)
+    monkeypatch.setattr(registry, 'PRIVATE_STATE', tmp_path / '.runtime-state')
     monkeypatch.setattr(prompt_builder, 'ROOT', tmp_path)
     monkeypatch.delenv('NETCORE_SKILL_HISTORY_DIR', raising=False)
     return SkillStore()

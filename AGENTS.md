@@ -5,6 +5,18 @@ repository policies and more specific instructions. Follow the user's authorized
 scope and higher-priority instructions. Do not replace established policies when
 adding guidance for later sessions.
 
+## Architecture review workflow
+
+- Before editing, read `docs/ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`,
+  `docs/IMPLEMENTATION_STATUS.md`, `docs/MCP_CONTRACT.md` and `docs/DECISIONS.md`.
+- Identify and stay inside the currently authorized phase. Re-read architecture
+  and implementation status after context compaction or interrupted work.
+- Trace existing execution paths, reuse working components, cite source
+  evidence, and record implementation changes and unresolved blockers.
+- Distinguish proposed, implemented, locally checked and live-verified
+  behavior. Preserve acceptance criteria and review architecture compliance
+  before declaring a phase complete.
+
 ## Root-cause debugging
 
 - Diagnose before editing. Trace the failure through the real call path or
@@ -50,20 +62,50 @@ adding guidance for later sessions.
 
 ## Ownership, authentication and authorized scope
 
-- Preserve owned-browser lifecycle, session continuity, protected tabs, navigation
-  guard, credential broker, one-credential-submission limit and established working
-  Login/Campaign behavior. Do not repeat login between learning attempts.
+- For the Phase 2 target, LangGraph automatically orchestrates up to three
+  authorized learning iterations and owns authorization, lifecycle, and failure
+  routing. Each iteration starts with fresh owned headed Chromium, the Login
+  Doer, and explicit human confirmation of successful Login and the correct
+  tenant. Preserve protected tabs, session continuity within each iteration,
+  the navigation guard, credential broker, one-credential-submission limit,
+  and established working Login/Campaign behavior.
 - Never retry rejected credentials or uncertain writes. Security failures, lost
   authorization, uncertain target identity and irrecoverable transport failures
   remain fail-closed.
-- Distinguish independently verified authentication from an explicitly authorized
-  operator-confirmed checkpoint. A URL transition, elapsed settling time or new
+- The supervised campaign pathway must work without `NETCORE_EVIDENCE_FILE`.
+  Require the owned-session and security checks and report the session-bound
+  human checkpoint as `OPERATOR_CONFIRMED`. Preserve independent authentication
+  verification as a separate capability. Set `authentication_verified` only
+  when its own gates pass. A URL transition, elapsed settling time or new
   screen alone is not authentication proof. Do not invent account indicators,
   selectors or authenticated endpoints.
-- Use only separately authorized Netcore operations. Standing restrictions prohibit
-  Save, Finish Later, Next Step, Audience modification, Schedule, Publish, Activate
-  and Send. These require separate explicit authorization and a reviewed
-  implementation; a Teacher recommendation or nominal audience never grants it.
+- One continuous Campaign Doer per iteration owns all normal campaign navigation
+  and interactions through MCP across Setup, Audience, Content, Schedule and
+  Preview. LangGraph handles orchestration and does not perform normal campaign
+  navigation or interactions. Require a reviewed implementation and applicable
+  payload authorization. After that authorization, require no operator coaching
+  or individual stage approvals for operations within scope.
+  Preserve all authentication, authorization, uncertain-write and privacy gates.
+  Stop at independently verified Preview. Save and Finish Later remain outside
+  this scope. Never click Save & Publish, Publish, Activate or Send.
+  Existing separately authorized draft routes retain their safeguards.
+  A Teacher recommendation or nominal audience never grants authorization.
+- For new supervised SMS creation, proceed from confirmed Login to approved
+  payload and the continuous Campaign Doer without a Campaigns search or
+  operator name-availability attestation. Possible name reuse alone does not
+  block creation. Stop on an explicit Netcore duplicate-name rejection.
+  Proven non-persisting picker preparation does not require a claim. Claim
+  before any persistence-capable dispatch or field event whose server effects
+  are unverified. Field readback and browser cleanup do not prove absence of
+  persistence. Preserve independent reconciliation and cleanup requirements
+  for any prior claim. Unsettled claims stop before automated Campaigns search. WhatsApp and separately
+  authorized draft routes retain their established rules.
+- An explicitly authorized independent supervised SMS test may use one durable,
+  single-use execution UUID even when the display name matches a historical
+  claim. Keep the same-name concurrency lock and the exact payload grant,
+  including acceptance of possible additional drafts. Use the fresh creation
+  route without Campaigns lookup. Preserve historical claims and evidence, and
+  stop on explicit duplicate rejection or an uncertain write.
 - Keep approved fixed field values and existing-tag-only restrictions within the
   authorized task. Do not create tags or change unrelated account settings.
 - Do not access or export cookies, JWTs, session storage or authentication artifacts.
@@ -81,18 +123,22 @@ adding guidance for later sessions.
   actual attempted/successful actions, tool results, failed verification predicates,
   browser/session health, iteration, strategy version and retry safety. Record
   capture/transport gaps explicitly rather than fabricating observations.
-- Teacher lessons must cite actual execution events. Validate candidate scope,
-  supported tools, evidence and retry safety before loading guidance. Unsupported,
-  contradictory, duplicate or unsafe lessons must not become executable policy.
-- Preserve approved skills separately from versioned, unapproved Teacher
-  candidates. Record actual loaded candidate bytes and their hash for each
-  iteration; retain previous versions, provenance, journals and rollback paths.
-- Do not promote unsupported guidance or automatically overwrite approved skills.
-  Preserve original traces and failure records; never rewrite them to appear more
-  successful. Archive important evidence before any justified deletion.
-- Keep attempt, request and token budgets finite. Reserve final Teacher review
-  within the authorized budget; exhausted attempts do not authorize another Doer
-  attempt. Stop unsafe retries even when a Teacher proposes continuing.
+- Teacher automatically updates the channel's versioned working `strategy.md`
+  with evidence-backed recovery instructions after validation. Guidance-only
+  updates require no additional human approval and cannot alter payloads,
+  permissions or security boundaries. A hypothesis can cite failed actions and
+  be tested without prior successful execution. Validate citations, supported
+  tools, scope and retry safety before use. Reject unsupported, contradictory,
+  duplicate or unsafe guidance.
+- Each subsequent Campaign Doer automatically loads the latest validated
+  working strategy and records its exact bytes and hash. Retain prior versions,
+  provenance, journals and rollback paths. Stable `SKILL.md` promotion is a
+  separate explicit approval path. Preserve original traces and failure records
+  and archive important evidence before deletion.
+- Keep Doer and Teacher request and token budgets independent and bounded.
+  Doer must never consume Teacher's reserved diagnostic capacity. Exhausted
+  attempts do not authorize another Doer attempt. Stop unsafe retries even
+  when a Teacher proposes continuing.
 - After success, preserve evidence-backed optimization candidates for review.
   Compare only equivalent starting states; an already-filled live form is not a
   fresh optimization trial or proof of improvement.
@@ -145,7 +191,7 @@ adding guidance for later sessions.
   access is needed; it is not a prerequisite for local work.
 
 Use the existing package boundaries and operational guidance in `README.md`,
-`docs/architecture.md`, `docs/operations.md` and `docs/known_limitations.md`.
+`docs/ARCHITECTURE.md`, `docs/operations.md` and `docs/known_limitations.md`.
 Consult `learning/DOER_FAILURES.md` and saved sanitized traces for historical
 evidence. Treat historical repair reports and Teacher proposals as evidence with
 their original validation limits, not as automatically approved runtime policy.

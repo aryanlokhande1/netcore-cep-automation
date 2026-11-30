@@ -88,11 +88,36 @@ class Trace:
     def safe_tool_arguments(self,name,arguments):
         """Only fixed browser contract enums, opaque IDs and numeric coordinates."""
         import re
+        sms_safe = {'observe_sms_stage', 'open_sms_campaign', 'advance_sms_stage', 'set_sms_field',
+                    'inspect_sms_tag', 'select_sms_tag_dom', 'view_sms_tag_popup', 'click_sms_tag_add',
+                    'select_sms_audience_label', 'open_sms_audience_picker', 'search_sms_audience_picker',
+                    'select_sms_audience_option', 'inspect_sms_audience_picker', 'view_sms_audience',
+                    'use_sms_template', 'apply_sms_schedule'}
+        shared_safe = {'browser_observe', 'browser_dom', 'browser_inspect', 'browser_click', 'browser_type',
+                       'browser_scroll', 'browser_wait', 'browser_options', 'browser_search', 'browser_select',
+                       'browser_verify', 'browser_screenshot', 'browser_pointer', 'browser_key'}
+        if getattr(self, 'agent_phase', None) == 'task_doer' and name in sms_safe | shared_safe and isinstance(arguments, dict):
+            fixed = {'field', 'approach', 'method', 'destination', 'gesture'}
+            safe = {}
+            for key, value in arguments.items():
+                if key in fixed and isinstance(value, str) and re.fullmatch(r'[a-z_]{1,40}', value):
+                    safe[key] = value
+                elif key == 'key' and value in ('PageUp', 'PageDown', 'Escape'):
+                    safe[key] = value
+                elif key in {'reference', 'screenshot_id'} and isinstance(value, str) and re.fullmatch(r'[a-f0-9]{32}', value):
+                    safe[key] = value
+                elif key in {'x', 'y', 'delta_y', 'milliseconds'} and type(value) in {int, float}:
+                    safe[key] = value
+                else:
+                    safe['unrecorded_arguments'] = True
+            return safe
         if name!='browser_action' or not isinstance(arguments,dict):
             return {'values':'REDACTED','argument_count':len(arguments) if isinstance(arguments,dict) else None}
         safe={}
         for key,value in arguments.items():
             if key in {'action','field'} and isinstance(value,str) and re.fullmatch('[a-z_]{1,40}',value):safe[key]=value
+            elif key=='gesture' and value in ('move','wheel','click'):safe[key]=value
+            elif key=='key' and value in ('PageUp','PageDown','Escape'):safe[key]=value
             elif key in {'reference','screenshot_id'} and isinstance(value,str) and re.fullmatch('[a-f0-9]{32}',value):safe[key]=value
             elif key in {'x','y','delta_y'} and type(value) in {int,float}:safe[key]=value
             else:safe[key if key in {'action','field','reference','screenshot_id','x','y','delta_y'} else 'unsupported_argument']='[redacted]'

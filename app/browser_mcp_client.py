@@ -23,12 +23,13 @@ class StepTools:
 
 
 class StepClient:
-    def __init__(self, client, listed, trace, role, is_active):
+    def __init__(self, client, listed, trace, role, is_active, *, sms_scope=False):
         self.client = client
         self.tools = {tool.name: tool for tool in listed}
         self.trace = trace
         self.role = role
         self.is_active = is_active
+        self.sms_scope = sms_scope
 
     async def call(self, name, arguments=None):
         if not self.is_active():
@@ -41,17 +42,24 @@ class StepClient:
         except Exception:
             raise V2Stop('MCP_TRANSPORT_FAILED', owner='tool', unsafe=True) from None
         if result.isError:
-            failure = V2Stop('MCP_BROWSER_DISPATCH_FAILED', owner='tool', unsafe=True)
             detail = result.structuredContent or {}
+            if self.sms_scope and self.role == 'doer' and name.startswith('browser_') and (
+                    detail.get('category') == 'MCP_INVALID_BROWSER_ARGUMENTS'):
+                return result
+            failure = V2Stop('MCP_BROWSER_DISPATCH_FAILED', owner='tool', unsafe=True)
             if (self.role == 'observer' and detail.get('operation') == name
                     and detail.get('phase') in ('protect', 'invoke')
                     and isinstance(detail.get('category'), str) and detail['category'] in OBSERVER_FAILURE_CATEGORIES):
+                if name == 'read_sms_stage' and detail['category'] in {
+                        'SMS_STAGE_DOCUMENT_CHANGED', 'SMS_STAGE_ROUTE_UNVERIFIED'}:
+                    failure = V2Stop(detail['category'], owner='browser', unsafe=True)
                 failure.diagnostic = {key: detail[key] for key in ('operation', 'phase', 'category')}
             raise failure
         return result
 
     async def read(self, name, arguments=None):
-        sms = name.startswith(('inspect_sms_', 'observe_sms_', 'read_sms_', 'set_sms_', 'use_sms_', 'apply_sms_'))
+        sms = self.sms_scope and name.startswith('browser_') or name.startswith(('inspect_sms_', 'observe_sms_', 'read_sms_', 'set_sms_', 'use_sms_', 'apply_sms_',
+                               'open_sms_', 'advance_sms_', 'search_sms_', 'select_sms_'))
         try:
             result = await self.call(name, arguments)
         except V2Stop as error:
@@ -60,13 +68,19 @@ class StepClient:
                                        diagnostic=getattr(error, 'diagnostic', None))
             raise
         try:
-            response = json.loads(result.content[0].text)
+            response = ({'ok': False, 'code': 'MCP_INVALID_BROWSER_ARGUMENTS',
+                         'owner': 'recognition', 'retry_safe': True}
+                        if result.isError else json.loads(result.content[0].text))
         except (AttributeError, IndexError, ValueError):
             raise V2Stop('MCP_READBACK_RESPONSE_INVALID', owner='tool', unsafe=True) from None
         if sms and isinstance(response, dict):
             self.trace.agent_event('sms_mcp_result', role=self.role, tool=name,
                 **{key: response[key] for key in ('ok', 'code', 'field', 'already_matching',
-                    'needs_independent_readback', 'bound_controls', 'binding_checks', 'fields') if key in response})
+                    'needs_independent_readback', 'bound_controls', 'binding_checks', 'fields', 'stage',
+                    'owner', 'terminal', 'preview_verified', 'unverified_fields', 'approach', 'popup_owned',
+                    'search_bound', 'search_verified', 'independently_verified') if key in response})
+            if response.get('terminal') is True:
+                raise V2Stop(response['code'], owner=response['owner'], unsafe=response.get('unsafe', True))
         return response
 
     def agent_tools(self, names=None, *, image_content=True):
@@ -82,6 +96,9 @@ class StepClient:
                     elif block.type == 'image':
                         content.append({'type': 'image_url', 'image_url': {
                             'url': f'data:{block.mimeType};base64,{block.data}', 'detail': 'low'}})
+                if self.sms_scope and tool.name == 'browser_screenshot':
+                    self.trace.agent_event('sms_doer_image_input', role=self.role, tool=tool.name,
+                                           image_count=sum(block['type'] == 'image_url' for block in content))
                 return content, {}
 
             return StructuredTool.from_function(coroutine=invoke, name=tool.name, description=tool.description,
@@ -93,7 +110,7 @@ class StepClient:
 
 @asynccontextmanager
 async def open_step(tools, config, *, held_ga=None, document_identity=protected_document, login=False,
-                    independent_observer=False, task_doer=False):
+                    independent_observer=False, task_doer=False, independent_teacher=False):
     """Give a single graph node the private pipe and revoke it on exit."""
     if not config.operations:
         yield None
@@ -101,6 +118,8 @@ async def open_step(tools, config, *, held_ga=None, document_identity=protected_
     trace = tools.browser.trace
     if independent_observer and (config.role != 'observer' or login or held_ga is not None):
         raise V2Stop('MCP_INVALID_INDEPENDENT_OBSERVER_SCOPE', owner='authorization', unsafe=True)
+    if independent_teacher and (config.role != 'teacher' or login or held_ga is not None or independent_observer or task_doer):
+        raise V2Stop('MCP_INVALID_INDEPENDENT_TEACHER_SCOPE', owner='authorization', unsafe=True)
     if task_doer and (config.role != 'doer' or login or held_ga is not None or independent_observer):
         raise V2Stop('MCP_INVALID_INDEPENDENT_DOER_SCOPE', owner='authorization', unsafe=True)
     try:
@@ -111,7 +130,7 @@ async def open_step(tools, config, *, held_ga=None, document_identity=protected_
     active = True
 
     def current():
-        stage = 'login' if login else tools.stage
+        stage = 'login' if login else getattr(tools, 'mcp_scope_stage', tools.stage)
         if not active or stage != config.stage:
             return None
         return ActiveStep(trace.run_id, tools.browser, document_identity(tools.browser)[:3], stage)
@@ -131,9 +150,9 @@ async def open_step(tools, config, *, held_ga=None, document_identity=protected_
     body_error = None
     try:
         router = BrowserRouter(scope, login=tools if login else None,
-                               whatsapp=None if login or independent_observer or task_doer else tools,
+                               whatsapp=None if login or independent_observer or task_doer or independent_teacher else tools,
                                held_ga=held_ga, observer=tools if independent_observer else None,
-                               task_doer=tools if task_doer else None)
+                               task_doer=tools if task_doer else None, teacher=tools if independent_teacher else None)
         trace.agent_event('mcp_scope_open', role=config.role, operations=sorted(config.operations), stage=config.stage)
         async with create_connected_server_and_client_session(create_server(router), timedelta(seconds=60)) as client:
             listed = (await client.list_tools()).tools
@@ -143,7 +162,7 @@ async def open_step(tools, config, *, held_ga=None, document_identity=protected_
             if any('_sms_' in name for name in names):
                 trace.agent_event('sms_mcp_catalog', role=config.role, stage=config.stage, tool_names=names)
             try:
-                yield StepClient(client, listed, trace, config.role, lambda: active)
+                yield StepClient(client, listed, trace, config.role, lambda: active, sms_scope=task_doer)
             except Exception as error:
                 body_error = error
                 raise

@@ -1,0 +1,315 @@
+"""RCS page bindings derived from visible labels and existing picker semantics."""
+from modules.whatsapp.observation import CAMPAIGN_PICKER_HELPERS, GA_TRACKING_HELPERS, TAG_CHIP_HELPERS, V2_LABEL_HELPERS
+from modules.whatsapp.page1_transition import CAMPAIGN_DOM
+
+TRANSITION_BINDING = r'''
+ const transitionControls=stage=>[...document.querySelectorAll(actionKind)].filter(n=>
+   actionable(n)&&actionLabel(n)===(stage==='schedule'?'save and preview':'next step'));
+'''
+
+TRANSITION_DISPATCH = r'''(s=>{''' + CAMPAIGN_DOM + TRANSITION_BINDING + r'''
+ if(location.href!==s.url||!window.__netcoreRcsGuard||!window.__netcoreV2Guard)
+   return 'document_or_guard_changed';
+ const candidates=transitionControls(s.stage);
+ if(candidates.length!==1)return 'action_not_unique_or_enabled';
+ const control=candidates[0];
+ if(control!==one(s.selector))return 'action_binding_changed';
+ control.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+ if(!control.isConnected||!actionable(control)||control!==one(s.selector))return 'action_binding_changed';
+ const r=control.getBoundingClientRect();
+ const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+ if(!hit||!control.contains(hit)){
+   const popup=one(s.popup_root),banner=one(s.banner_root);
+   const dismiss=one(s.dismiss),bannerClose=one(s.banner_close),backdrop=one(s.backdrop);
+   const passive=popup?.contains(hit)&&dismiss&&popup.contains(dismiss)?dismiss:
+     banner?.contains(hit)&&bannerClose&&banner.contains(bannerClose)?bannerClose:
+     backdrop?.contains(hit)?backdrop:null;
+   if(!s.popup_recovery||!passive||passive===control||passive.contains(control)){
+     const bounds=r=>({x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)});
+     return {result:'action_hit_blocked',obstruction:{
+       hit_present:!!hit,tag:hit?.tagName||null,role:hit?.getAttribute('role')||null,
+       popup:!!popup?.contains(hit),banner:!!banner?.contains(hit),
+       dropdown:!!hit?.closest('[role=listbox],[role=option],mat-option'),
+       iframe:hit?.tagName==='IFRAME'?(()=>{
+         let origin=null;try{origin=new URL(hit.getAttribute('src')||'about:blank',location.href).origin}catch{}
+         const style=getComputedStyle(hit);
+         return {src_origin:origin,same_origin:origin===location.origin,
+           sandbox:hit.getAttribute('sandbox'),has_srcdoc:hit.hasAttribute('srcdoc'),
+           tabindex:hit.getAttribute('tabindex'),position:style.position,pointer_events:style.pointerEvents,
+           security_title:/auth|captcha|challenge|sign.?in|verification/i.test(hit.getAttribute('title')||''),
+           title_present:hit.hasAttribute('title'),id_present:!!hit.id,name_present:hit.hasAttribute('name')};
+       })():null,
+       target_bounds:bounds(r),hit_bounds:hit?bounds(hit.getBoundingClientRect()):null,
+       viewport:{width:innerWidth,height:innerHeight}}};
+   }
+   passive.click();
+   return 'popup_only';
+ }
+ const grant={control,kind:s.stage==='schedule'?'draft-preview':null,clicked:false,submitted:false};
+ window.__netcoreV2Page1Next=grant;
+ try {control.click();return grant.clicked?'dispatched':'unconfirmed';}
+ finally {delete window.__netcoreV2Page1Next;}
+})(SETTINGS)'''
+
+SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_HELPERS + GA_TRACKING_HELPERS + CAMPAIGN_DOM + TRANSITION_BINDING + r'''
+ const clean=value=>campaignText(value).replace(/[\s:*]+$/g,'');
+ const exact=(x,names)=>names.some(name=>norm(clean(x))===norm(name));
+ const list=(root,query)=>[...root.querySelectorAll(query)].filter(visible);
+ const oneOf=rows=>rows.length===1?rows[0]:null;
+ const leaf=rows=>rows.filter(n=>!rows.some(other=>other!==n&&n.contains(other)));
+ const label=e=>fieldLabel(e,'dom')||e.getAttribute('placeholder')||'';
+ const headings='h1,h2,h3,h4,h5,h6,[role=heading],legend,mat-card-title,mat-expansion-panel-header';
+ const summaries=list(document,'aside,section,mat-expansion-panel,[role=region],div').filter(e=>{
+   if(exact(e.getAttribute('aria-label'),['Summary','Campaign Summary']))return true;
+   return [...e.children].some(n=>visible(n)&&!n.querySelector('input,select,textarea')&&
+     exact(n.innerText,['Summary','Campaign Summary']));
+ });
+ const summary=oneOf(leaf(summaries));
+ const summaryAreas=summary?[summary]:[];
+ const finalHeading=oneOf(leaf(list(document,headings).filter(n=>exact(n.innerText,['Preview','Campaign Preview','RCS Campaign Preview','RCS Preview']))));
+ const finalRoot=finalHeading?.closest('main,[role=main],[role=tabpanel],section')||finalHeading?.parentElement;
+ const rowElements='dt,dd,th,td,label,li,span,div,p,strong,mat-panel-title,mat-chip,mat-chip-row';
+ const rows=(roots,names)=>roots.flatMap(root=>{
+   const inline=n=>{
+     const text=n.innerText||'';
+     const match=text.match(/^([^:\n]+)\s*[:\uFF1A]\s*(\S[^\n]*)$/);
+     return match&&exact(match[1],names)?campaignText(match[2]):null;
+   };
+   const inlineValues=leaf(list(root,rowElements).filter(n=>inline(n))).map(inline);
+   const pairedValues=leaf(list(root,rowElements).filter(n=>exact(n.innerText,names))).map(n=>{
+    if(n.tagName==='DT'&&n.nextElementSibling?.tagName==='DD')return campaignText(n.nextElementSibling.innerText);
+    if(n.tagName==='TH'&&n.nextElementSibling?.tagName==='TD')return campaignText(n.nextElementSibling.innerText);
+    const sibling=n.nextElementSibling;
+    if(sibling&&visible(sibling)&&!sibling.querySelector('input,select,textarea')&&
+       !sibling.matches('input,select,textarea')&&n.parentElement!==root&&n.parentElement.children.length<=3)
+      return campaignText(sibling.innerText);
+    const parent=n.parentElement;
+    if(parent&&parent!==root&&parent.children.length<=3&&!parent.querySelector('input,select,textarea'))
+      return campaignText(parent.innerText).slice(campaignText(n.innerText).length).replace(/^\s*:\s*/,'').trim();
+    return '';
+   });
+   return [...inlineValues,...pairedValues];
+ }).filter(value=>value&&!/^(?:[-\u2013\u2014]+|\.{2,}|n\/a)$/i.test(value));
+ const uniqueValue=values=>[...new Set(values)].length===1?values[0]:null;
+ const matching=(actual,wanted)=>typeof wanted==='boolean'
+   ? exact(actual,wanted?['On','Enabled','Yes','Send later']:['Off','Disabled','No'])
+   : wanted==='Lists/Segments'?exact(actual,['Lists/Segments','Lists / Segments']):actual===wanted;
+ const summaryLabels={campaign_name:['Campaign name'],bot_name:['Bot name','Bot'],
+   tags:['Tags','Tag','Campaign tags'],google_analytics_tracking:['Google Analytics tracking','GA tracking','Enable Google Analytics tracking'],
+   audience_type:['Audience type','Audience mode'],include:['Include list/segment','Included list/segment','Included Audience','Include Audience','Target audience'],
+   exclude_enabled:['Exclude enabled','Exclusion enabled','Exclude lists/segments enabled'],exclude:['Exclude list/segment','Excluded list/segment','Excluded Audience','Exclude Audience'],
+   template_name:['Template','Template name'],send_later:['When to send','Send mode'],
+   schedule:['Scheduled date and time','Schedule','Send date and time'],ttl:['Time to live','TTL'],timezone:['Timezone','Time zone']};
+ const controls={text:'input:not([type=password]):not([type=hidden]):not([type=email]):not([type=search]):not([type=radio]):not([type=checkbox])',
+   picker:'select,[role=combobox],button[aria-haspopup]',tag:'input[role=combobox],[role=combobox],button[aria-haspopup]',
+   switch:'input[type=checkbox],[role=switch],[role=checkbox]',radio:'input[type=radio],[role=radio]'};
+ const owners=(s.stage==='audience'||s.stage==='content')?campaignPickerOwners(s.stage):{};
+ const tagsRoot=e=>e.closest('mat-form-field,[role=group]')||e.parentElement;
+ const hits={};
+ const ga=s.stage==='setup'?gaTrackingOwners(document.body):null;
+ const gaAnchors=ga?gaLeaves(document.body,gaLabels).filter(e=>!summary?.contains(e)&&
+   !e.closest('header,nav,[role=navigation],[role=dialog]')):[];
+ const gaNearby=new Set();
+ for(const anchor of gaAnchors){
+   for(let p=anchor.parentElement,i=0;p&&p!==document.body&&i<6;p=p.parentElement,i++){
+     const switches=[...p.querySelectorAll(gaSwitches)].filter(e=>gaVisible(e)||[...(e.labels||[])].some(gaVisible));
+     if(switches.length){if(switches.length===1)gaNearby.add(switches[0]);break;}
+   }
+ }
+ const gaAssociated=ga?.owners.ga_tracking||oneOf([...gaNearby]);
+ const isBannerClose=e=>actionable(e)&&!e.matches('a,[type=submit]')&&
+   /^(?:close(?: banner| notification| important update)?|dismiss(?: banner| notification| important update)?|x|\u00d7|\u2715)$/i.test(
+     campaignText(e.getAttribute('aria-label')||e.getAttribute('title')||e.innerText));
+ const scopedRcsBanners=new Set();
+ if(s.stage==='setup'){
+   const titles=leaf(list(document,'h1,h2,h3,h4,h5,[role=heading],strong,b,span,div')
+     .filter(n=>exact(n.innerText,['Important Update'])));
+   for(const title of titles){
+     for(let root=title.parentElement,i=0;root&&root!==document.body&&i<7;root=root.parentElement,i++){
+       if(root.matches('main,[role=main],form')||root.querySelector('input,textarea,select,[role=combobox]'))break;
+       if(!/\brcs\s+price\s+revision\b/i.test(campaignText(root.innerText)))continue;
+       const boundary=root.closest('[role=alert],[role=status],[role=alertdialog],[role=dialog],dialog,aside,section,[role=region]');
+       const parent=root.parentElement;
+       const siblingClose=parent&&parent!==document.body&&
+         !parent.matches('main,[role=main],form')&&[...parent.children].some(n=>n!==root&&isBannerClose(n))&&
+         ![...parent.children].some(n=>n!==root&&visible(n)&&!isBannerClose(n)) ? parent:null;
+       const candidate=boundary&&boundary.contains(root)?boundary:siblingClose||root;
+       const otherHeading=list(candidate,'h1,h2,h3,h4,h5,h6,[role=heading]').some(n=>n!==title&&!n.contains(title));
+       const otherRegion=list(candidate,'[role=alert],[role=status],[role=alertdialog],[role=dialog],dialog,aside,section,[role=region]')
+         .some(n=>!n.contains(title));
+       scopedRcsBanners.add(otherHeading||otherRegion||candidate.querySelector('input,textarea,select,[role=combobox]')
+         ? root: candidate);
+       break;
+     }
+   }
+ }
+ const rcsBanner=oneOf([...scopedRcsBanners]);
+ const bannerClose=rcsBanner?oneOf(list(rcsBanner,'button,[role=button]').filter(isBannerClose)):null;
+ const recoveryOverlays=['setup','audience','content'].includes(s.stage)?list(document,'dialog[open],[role=dialog],[role=alertdialog],.cdk-overlay-pane')
+   .filter(e=>!e.querySelector('input,select,textarea,[contenteditable=true],[role=listbox],[role=option]')&&
+     !e.closest('header,nav,[role=navigation]')):[];
+ const overlay=oneOf(leaf(recoveryOverlays));
+ const passiveButtons=overlay?list(overlay,'button,[role=button]').filter(e=>actionable(e)&&
+   !e.matches('a,[type=submit]')&&/^(?:close|dismiss|got it|skip(?: tour)?|end tour)$/i.test(
+     campaignText(e.getAttribute('aria-label')||e.getAttribute('title')||e.innerText))):[];
+ const popupDismiss=oneOf(passiveButtons);
+ const overlayContainer=overlay?.closest('.cdk-overlay-container');
+ const popupBackdrop=overlayContainer&&recoveryOverlays.length===1?
+   oneOf(list(overlayContainer,'.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')):null;
+
+ for(const [key,spec] of Object.entries(s.fields)){
+   if(!controls[spec.kind])continue;
+   let candidates=[...document.querySelectorAll(controls[spec.kind])].filter(e=>
+     (visible(e)||[...(e.labels||[])].some(visible))&&exact(label(e),spec.labels)&&
+     !e.closest('[role=listbox],mat-expansion-panel,header,nav,[role=navigation]'));
+   if(key==='google_analytics_tracking'&&gaAssociated){
+     if(!candidates.length||candidates.every(e=>e===gaAssociated))candidates=[gaAssociated];
+     else candidates=[];
+   }
+   if(!candidates.length){
+     const owned=owners[{include:'include_audience',exclude:'exclude_audience',template_name:'template'}[key]];
+     if(owned)candidates=[owned];
+   }
+   if(!candidates.length&&(spec.kind==='tag'||spec.kind==='picker'||spec.kind==='switch')){
+     const anchors=leaf(list(document,'label,mat-label,span,div').filter(n=>
+       exact(n.innerText,spec.labels)&&!n.closest('header,nav,[role=listbox],mat-expansion-panel')));
+     const nearby=new Set();
+     for(const anchor of anchors){
+       for(let n=anchor.parentElement,i=0;n&&n!==document.body&&i<4;n=n.parentElement,i++){
+         const options=leaf(list(n,controls[spec.kind]));
+         if(options.length){if(options.length===1)nearby.add(options[0]);break;}
+       }
+     }
+     if(nearby.size===1)candidates=[...nearby];
+   }
+   const e=oneOf(candidates);
+   if(!e)continue;
+   let target=e;
+   if(spec.kind==='radio'||spec.kind==='switch'){
+     const associated=[...(e.labels||[])].filter(n=>actionable(n)&&n.control===e&&
+       (exact(n.innerText,spec.labels)||key==='google_analytics_tracking'&&e===gaAssociated));
+     if(associated.length===1)target=associated[0];
+   }
+   let selected=false;
+   const wanted=s.values[key];
+   if(spec.kind==='text')selected=e.value===wanted;
+   if(spec.kind==='switch'||spec.kind==='radio'){
+     const actual=e.matches('input')?e.checked:e.getAttribute('aria-checked');
+     const expected=spec.kind==='radio'?true:wanted;
+     selected=typeof actual==='boolean'?actual===expected:actual===String(expected);
+   }
+   if(spec.kind==='picker'){
+     const picked=e.matches('select')?[campaignText(e.selectedOptions[0]?.textContent)]:campaignSelection(e);
+     const chip=[...e.querySelectorAll('mat-chip,mat-chip-row,mat-chip-option,[role=option][aria-selected=true]')].some(visible);
+     selected=!!picked&&picked.length===1&&picked[0]===wanted&&(!['include','exclude'].includes(key)||chip||
+       [...e.querySelectorAll('button,mat-icon,[role=button]')].some(n=>visible(n)&&['x','\u00d7','\u2715'].some(mark=>chipActionCue(n,mark))));
+   }
+   if(spec.kind==='tag'){
+     const chips=list(tagsRoot(e),'mat-chip,mat-chip-row,mat-chip-option,[role=option][aria-selected=true]');
+     selected=chips.length===1&&chipParts(chips[0],'\u00d7').label===wanted;
+     if(chips.length===1&&!selected){
+       const marker=oneOf([...chips[0].querySelectorAll('button,mat-icon')].filter(n=>visible(n)&&
+         (n.hasAttribute('matchipremove')||n.matches('[aria-label^=Remove]'))));
+       selected=campaignText(collectChipLabel(chips[0],marker))===wanted;
+     }
+   }
+   hits[key]={control:cssPath(e),target:actionable(target)&&!e.disabled?cssPath(target):null,
+      native:e.tagName==='SELECT',selected,rect:{x:target.getBoundingClientRect().x,y:target.getBoundingClientRect().y,
+        width:target.getBoundingClientRect().width,height:target.getBoundingClientRect().height}};
+   if(s.picker!==key)continue;
+   const associatedIds=new Set([e.id,target.id].filter(Boolean));
+   const ids=((e.getAttribute('aria-controls')||'')+' '+(e.getAttribute('aria-owns')||'')).trim().split(/\s+/).filter(Boolean);
+   const ownedPopup=n=>visible(n)&&n.matches('[role=listbox],[role=dialog],[role=menu],mat-autocomplete,div')&&
+     !e.contains(n)&&!n.contains(e);
+   const declared=[...new Set(ids.map(id=>document.getElementById(id)).filter(ownedPopup))];
+   const labelled=list(document,'[role=listbox],mat-autocomplete').filter(n=>ownedPopup(n)&&
+     (n.getAttribute('aria-labelledby')||'').split(/\s+/).some(id=>associatedIds.has(id)));
+   const descendant=document.getElementById(e.getAttribute('aria-activedescendant')||'');
+   const activePopup=descendant?.closest('[role=listbox],mat-autocomplete');
+   const popup=oneOf(declared.length?declared:[...new Set([...labelled,...(ownedPopup(activePopup)?[activePopup]:[])])]);
+   const expanded=e.getAttribute('aria-expanded')||target.getAttribute('aria-expanded');
+   const focusOwned=e.contains(document.activeElement)||target.contains(document.activeElement)||
+     !!popup&&popup.contains(document.activeElement);
+   let search=null, choice=null, optionCount=0;
+   if(popup){
+     search=oneOf(list(popup,'input[type=search],input[type=text],input:not([type])').filter(actionable));
+     if(!search&&e.matches('input[role=combobox]')&&actionable(e))search=e;
+     const candidates=list(popup,'[role=option],mat-option').filter(actionable);
+     optionCount=candidates.length;
+     if(spec.kind==='tag'){
+       const existing=candidates.map(n=>exactTagAddAction(n,wanted)).filter(Boolean);
+       choice=oneOf(existing);
+     }else{
+       choice=oneOf(candidates.filter(n=>campaignOptionExact(n,wanted,key==='template_name'?'template':key)));
+     }
+   }
+   const nativeOptions=e.matches('select')?[...e.options].filter(o=>!o.disabled&&
+     !o.closest('optgroup[disabled]')&&campaignText(o.textContent)===wanted&&
+     [...e.options].filter(candidate=>candidate.value===o.value).length===1):[];
+   hits[key].picker={popup:popup?cssPath(popup):null,search:search?cssPath(search):null,searched:!!search&&search.value===wanted,
+      option:choice&&actionable(choice)?cssPath(choice):null,option_count:optionCount,
+      expanded:expanded==='true'?true:expanded==='false'?false:null,focus_owned:focusOwned,
+      known_selection:spec.kind==='tag'?[...tagsRoot(e).querySelectorAll('mat-chip,mat-chip-row,mat-chip-option')].filter(visible).map(n=>campaignText(n.innerText))
+        :e.matches('select')?[e.value]:campaignSelection(e),
+      option_ready:!!choice,ownership_method:popup?(declared.length?'aria_controls':labelled.includes(popup)?'aria_labelledby':'active_descendant'):null,
+      native_value:nativeOptions.length===1?nativeOptions[0].value:null};
+ }
+ const summaryStatus=Object.fromEntries(Object.entries(s.values).filter(([key])=>summaryLabels[key])
+   .map(([key,wanted])=>{
+     const values=rows(summaryAreas,summaryLabels[key]).filter(value=>
+       !Object.values(summaryLabels).some(labels=>exact(value,labels))&&
+       (typeof wanted!=='boolean'||exact(value,['On','Off','Enabled','Disabled','Yes','No','Send later','Send now'])));
+     return [key,values.length===0?'UNREADABLE':values.every(value=>matching(value,wanted))?'MATCH':'MISMATCH'];
+   }));
+ const summaryMatches=Object.fromEntries(Object.entries(summaryStatus).map(([key,status])=>[key,status==='MATCH']));
+ const previewRows={};
+ for(const [key,names] of Object.entries(summaryLabels)){
+   const actual=uniqueValue(rows(finalRoot?[finalRoot]:[],names));
+   if(['schedule','timezone','ttl'].includes(key))previewRows[key]=actual;
+   else if(['audience_type','exclude_enabled'].includes(key)&&actual===null)previewRows[key]=null;
+   else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
+ }
+ const ttlLabels=summaryLabels.ttl;
+ const ttlFields=list(document,'input:not([type=hidden]):not([type=password]),select,[role=combobox]').filter(n=>exact(label(n),ttlLabels));
+ const ttl=oneOf(ttlFields);
+ const ttlValue=ttl?campaignText(ttl.matches('select')?ttl.selectedOptions[0]?.textContent:ttl.value??ttl.innerText)
+   :uniqueValue(rows(summaryAreas,ttlLabels));
+ const preview=campaignPreviewRegion();
+ const messagePopulated=!!preview&&(
+   campaignText(preview.innerText).replace(/^(?:template|message|rcs|live)?\s*preview\s*/i,'').length>0||
+   [...preview.querySelectorAll('img,video')].some(n=>visible(n)&&n.currentSrc));
+ const actions=list(document,'button,[role=button],input[type=submit]');
+ const advance=oneOf(transitionControls(s.stage));
+ const stopAction=actions.some(n=>/^(?:save & publish|save and publish|publish|activate|send|launch)$/i.test(actionLabel(n)));
+ const errors=list(document,'[role=alert],mat-error,.mat-mdc-form-field-error');
+ const nameControl=hits.campaign_name&&document.querySelector(hits.campaign_name.control);
+ const duplicate=errors.some(n=>/\balready (?:exists|in use)\b|\bduplicate\b/i.test(n.innerText)&&
+   (/campaign|name/i.test(n.innerText)||nameControl?.closest('mat-form-field')?.contains(n)));
+ const boundFields=Object.keys(hits);
+ const scheduleControl=s.stage==='schedule'?one(hits.send_later?.control):null;
+ const scheduleRoot=scheduleControl?.closest('main,[role=main],form,[role=tabpanel]')||document;
+ const scheduleLoading=s.stage==='schedule'&&(
+   !!scheduleControl?.closest('[aria-busy=true]')||
+   list(scheduleRoot,'[aria-busy=true],[role=progressbar]:not([aria-valuenow]),progress:not([value]),mat-spinner,mat-progress-spinner[mode=indeterminate]').length>0||
+   list(scheduleRoot,'[role=status],[aria-live]').some(node=>/^loading(?: schedule)?[.\u2026]*$/i.test(campaignText(node.innerText))));
+ const visibleStage={
+   setup:boundFields.includes('campaign_name')&&boundFields.includes('bot_name'),
+   audience:boundFields.includes('audience_type'),
+   content:boundFields.includes('template_name'),
+   schedule:boundFields.includes('send_later'),
+   preview:!!finalHeading&&!!finalRoot&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
+ }[s.stage]===true;
+ return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
+   advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,
+   summary_status:summaryStatus,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
+     card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},
+   ga_expand:ga?.advanced.toggle?cssPath(ga.advanced.toggle):null,
+   ga_section:gaAnchors.length===1?cssPath(gaAnchors[0]):null,
+   rcs_update_banner:{count:scopedRcsBanners.size,root:rcsBanner?cssPath(rcsBanner):null,
+     close:bannerClose?cssPath(bannerClose):null},
+   popup:{count:leaf(recoveryOverlays).length,root:overlay?cssPath(overlay):null,
+     dismiss:popupDismiss?cssPath(popupDismiss):null,backdrop:popupBackdrop?cssPath(popupBackdrop):null,
+     escape_owned:!!overlay&&overlay.contains(document.activeElement)&&
+       !document.activeElement.matches('input,textarea,select,[contenteditable=true]')},
+   viewport:{width:innerWidth,height:innerHeight}};
+})(SETTINGS)'''

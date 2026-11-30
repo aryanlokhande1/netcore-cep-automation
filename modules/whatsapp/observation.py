@@ -326,8 +326,13 @@ TAG_CHIP_HELPERS = r'''
    const cue=chipActionCue(glyph,marker);
    const label=collectChipLabel(e,cue.startsWith('::')?null:glyph);
    if(!label||/^create\s+new\b/i.test(label))return fail('EXISTING_LABEL_NOT_PROVEN',1);
-   return {label,action,count:1,reason:'BOUND',cue,marker_tag:glyph.tagName,
+   return {label,action,glyph,count:1,reason:'BOUND',cue,marker_tag:glyph.tagName,
            owner_tag:action.tagName,owner_is_option:action===e};
+ };
+ const ownedTagRows=(popup,optionSelector=tagRowSelector)=>[...popup.querySelectorAll(optionSelector)];
+ const exactTagAddAction=(row,expected)=>{
+   const chip=chipParts(row,'+');
+   return chip.label===expected?chip.action:null;
  };
  const tagChipShape=(e,chip,expected)=>{
    const compare=label=>label===expected?'EXACT':
@@ -345,6 +350,17 @@ TAG_CHIP_HELPERS = r'''
  };
 
 '''
+
+CAMPAIGN_RADIO_LABEL_HELPER = r'''
+ const campaignRadioLabel=(input,scope,wanted)=>{
+   if(input?.type!=='radio'||!scope?.contains(input)||input.disabled||input.matches(':disabled'))return null;
+   const labels=[...input.labels].filter(e=>scope.contains(e)&&actionable(e)&&e.control===input&&
+     e.innerText.replace(/\s+/g,' ').trim()===wanted&&!e.querySelector('a,button,select,textarea')&&
+     [...e.querySelectorAll('input')].every(n=>n===input));
+   return labels.length===1?labels[0]:null;
+ };
+'''
+
 
 CAMPAIGN_PICKER_HELPERS = r'''
  const campaignPickerField=field=>['include_audience','exclude_audience','template'].includes(field);
@@ -364,7 +380,7 @@ CAMPAIGN_PICKER_HELPERS = r'''
      exclude_audience:named(/^(exclude|excluded|exclusion)( audience| contacts| lists?\s*\/\s*segments?)?( \(optional\))?\s*:?\s*\*?$/i)
    }:{template:named(/^select template\s*:?$/i)};
  };
- const campaignPickerOwners=stage=>{
+ const campaignPickerOwners=(stage,checkedAudienceMode=null)=>{
    const headings=campaignHeadings(stage), owners={};
    for(const [field,rows] of Object.entries(headings)){
      const opposite=Object.entries(headings).filter(([name])=>name!==field).flatMap(([,nodes])=>nodes);
@@ -389,7 +405,7 @@ CAMPAIGN_PICKER_HELPERS = r'''
    // Netcore uses the same List / Segment label in both sections. Only
    // the include picker belongs to the checked mode radio's native form.
    if(stage==='audience'&&!owners.include_audience){
-     const modes=[...document.querySelectorAll('input[type=radio]:checked')].filter(e=>
+     const modes=checkedAudienceMode ? [checkedAudienceMode] : [...document.querySelectorAll('input[type=radio]:checked')].filter(e=>
        [...e.labels].some(label=>campaignVisible(label)&&/^lists\s*\/\s*segments$/i.test(campaignText(label.innerText))));
      const form=modes.length===1?modes[0].form:null;
      if(campaignVisible(form)){
@@ -454,7 +470,7 @@ CAMPAIGN_PICKER_HELPERS = r'''
    return leaves.filter(n=>!leaves.some(other=>n!==other&&n.contains(other))).length===1;
  };
 
- const campaignSelection=(trigger)=>{
+ const campaignSelection=(trigger,evidence=null)=>{
    if(!campaignVisible(trigger))return null;
    const displays=[...trigger.querySelectorAll('mat-select-trigger,.mat-mdc-select-value,.mat-select-value')]
      .filter(campaignVisible);
@@ -486,6 +502,48 @@ CAMPAIGN_PICKER_HELPERS = r'''
    });
    const exact=inferred.filter(x=>!inferred.some(y=>y.e!==x.e&&x.e.contains(y.e)));
    if(exact.length)return exact.map(x=>x.label);
+   // The selected display can contain a separate Clear action. Exclude the
+   // actual owned button subtree, never a suffix in the selected value.
+   const clearButtons=[...root.querySelectorAll('button,[role=button]')].filter(n=>
+     selectedRegion(n)&&!n.closest('[type=submit],[formaction],[role=option]')&&
+     /^clear(?: (?:selection|value))?$/i.test(campaignText(
+       n.getAttribute('aria-label')||n.getAttribute('title')||n.innerText||n.textContent))&&
+     /^clear$/i.test(campaignText(n.innerText??n.textContent)));
+   if(clearButtons.length>1)return null;
+   if(clearButtons.length===1){
+     const selected=campaignText(collectChipLabel(root,clearButtons[0]));
+     if(evidence){
+       evidence.raw_display=campaignText(root.innerText??root.textContent);
+       evidence.excluded_clear_control=true;
+     }
+     return selected?[selected]:[];
+   }
+   // A projected MatSelect trigger can render the value as direct text and
+   // Clear as a link wrapped in a span. Require that removing this one link
+   // leaves exactly the direct value across the entire owned display.
+   if(trigger.matches('mat-select')){
+     const projected=root.matches('mat-select-trigger')?[root]:
+       [...root.querySelectorAll('mat-select-trigger')].filter(selectedRegion);
+     if(projected.length===1){
+       const valueNode=projected[0];
+       const clearLinks=[...valueNode.querySelectorAll(':scope > span > a')].filter(n=>
+         campaignVisible(n)&&!inPopup(n)&&!n.closest('[formaction],[role=option]')&&
+         (!n.hasAttribute('role')||n.getAttribute('role')==='link')&&
+         /^clear$/i.test(campaignText(n.innerText??n.textContent))&&
+         /^clear$/i.test(campaignText(n.getAttribute('aria-label')||n.innerText||n.textContent)));
+       if(clearLinks.length===1){
+         const selected=campaignText([...valueNode.childNodes]
+           .filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join(''));
+         if(selected&&campaignText(collectChipLabel(root,clearLinks[0]))===selected){
+           if(evidence){
+             evidence.raw_display=campaignText(root.innerText??root.textContent);
+             evidence.excluded_clear_control=true;
+           }
+           return [selected];
+         }
+       }
+     }
+   }
    const actual=campaignText(root.innerText??root.textContent);
    const placeholder=/^(?:list\s*\/\s*segment|select(?:\s+up\s*to\s+\d+)?\s+(?:list|lists)\s*\/\s*segments?)$/i;
    if(!actual||placeholder.test(actual))return [];

@@ -29,7 +29,7 @@ image=netcore-agent:linux-local-156
 mounts=(
   --mount "type=bind,src=$PWD/skills/login,dst=/app/skills/login,readonly"
   --mount "type=bind,src=$PWD/skills/whatsapp,dst=/app/skills/whatsapp,readonly"
-  --mount "type=bind,src=$PWD/outputs/skill_history/login/approved,dst=/approved-login/approved,readonly"
+  --mount "type=bind,src=$PWD/.runtime-state/skill_history/login/approved,dst=/approved-login/approved,readonly"
 )
 browser_flags=(
   --init --shm-size 256m
@@ -75,6 +75,7 @@ docker run --rm -it --name netcore-login-review "${browser_flags[@]}" "${mounts[
   -e CI= -e HEADLESS=false -e TEACHER_LIVE_REPLAY_ENABLED=false \
   --mount "type=bind,src=$PWD/.env,dst=/app/.env,readonly" \
   --mount "type=bind,src=$PWD/outputs/docker-live,dst=/app/outputs" \
+  --mount "type=bind,src=$PWD/.runtime-state/docker-live,dst=/app/.runtime-state" \
   -p 127.0.0.1:5900:5900 \
   --entrypoint xvfb-run "$image" -n 99 -f /tmp/netcore.Xauthority \
   python -m app.cli whatsapp-human-assisted \
@@ -139,6 +140,7 @@ docker run --rm "${browser_flags[@]}" "${mounts[@]}" \
   --mount "type=bind,src=$payload,dst=/run/netcore/payload.json,readonly" \
   --mount "type=bind,src=$evidence,dst=/run/netcore/login-evidence.json,readonly" \
   --mount "type=bind,src=$PWD/outputs/docker-live,dst=/app/outputs" \
+  --mount "type=bind,src=$PWD/.runtime-state/docker-live,dst=/app/.runtime-state" \
   --mount "type=bind,src=$PWD/outputs/docker-private/whatsapp-v2,dst=/app/credentials/whatsapp-v2" \
   --entrypoint xvfb-run "$image" -a python -m app.cli whatsapp-human-assisted \
   --unattended-config /run/netcore/approval.json --unattended-payload /run/netcore/payload.json \
@@ -182,12 +184,13 @@ function Invoke-NetcoreDraft {
   $mounts = @(
     @('skills/login', '/app/skills/login', ',readonly'),
     @('skills/whatsapp', '/app/skills/whatsapp', ',readonly'),
-    @('outputs/skill_history/login/approved', '/approved-login/approved', ',readonly'),
+    @('.runtime-state/skill_history/login/approved', '/approved-login/approved', ',readonly'),
     @('.env', '/app/.env', ',readonly'),
     @($ApprovalFile, '/run/netcore/approval.json', ',readonly'),
     @($PayloadFile, '/run/netcore/payload.json', ',readonly'),
     @($LoginEvidenceFile, '/run/netcore/login-evidence.json', ',readonly'),
     @('outputs/docker-live', '/app/outputs', ''),
+    @('.runtime-state/docker-live', '/app/.runtime-state', ''),
     @('outputs/docker-private/whatsapp-v2', '/app/credentials/whatsapp-v2', '')
   )
   $seccomp = (Resolve-Path -LiteralPath 'outputs/docker-smoke/chromium-seccomp.json' -ErrorAction Stop).Path

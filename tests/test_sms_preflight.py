@@ -10,11 +10,11 @@ from modules.whatsapp.contract import V2Stop
 
 
 def test_existing_loader_checks_sms_payload_digest_and_leaves_unrequested_fields_absent(tmp_path):
-    from modules.sms.contract import CREATE_URL, load_sms_payload
+    from modules.sms.contract import CAMPAIGN_NAME, CREATE_URL, load_sms_payload
 
     path = tmp_path / 'payload.json'
     raw = json.dumps({
-        'tenant': 'bajajfinservmarket', 'create_url': CREATE_URL, 'campaign_name': '24nov_testing', 'tag': 'test',
+        'tenant': 'bajajfinservmarket', 'create_url': CREATE_URL, 'campaign_name': CAMPAIGN_NAME, 'tag': 'test',
         'audience_type': 'Segments/Lists', 'include_audience': 'agent_test', 'channel': 'bajajfinservmarket_bajajfinservdir',
         'sender_id': 'BFDLPS', 'custom_domain': 'http://m.bmkts.in/', 'template': 'LP_SEC_HLF_SMS_RTCS_SEPT_24NOV',
         'template_id': 16683, 'send_type': 'Send later', 'schedule_datetime': '2026-11-25T16:00:00+05:30',
@@ -102,8 +102,7 @@ async def test_automated_exact_match_cannot_be_overridden_by_operator_flag(tmp_p
     ('CAMPAIGN_NAME_UNUSED', False, 'y'),
     ('CAMPAIGN_LIST_READINESS_FAILED', True, 'y'),
     ('CAMPAIGN_LIST_READINESS_FAILED', True, 'n'),
-    ('CAMPAIGN_LIST_READINESS_FAILED', False, 'y'),
-    ('CAMPAIGN_LIST_READINESS_FAILED', False, 'n'),
+    ('CAMPAIGN_LIST_READINESS_FAILED', False, None),
     ('CAMPAIGN_SEARCH_SCOPE_UNVERIFIED', False, None),
 ])
 async def test_headed_sms_confirmation_has_only_two_yes_no_prompts(tmp_path, monkeypatch, automated_status, attest, payload_reply):
@@ -156,11 +155,7 @@ async def test_headed_sms_confirmation_has_only_two_yes_no_prompts(tmp_path, mon
             assert approval['scope']['next_step_may_persist'] and approval['scope']['preview_max_clicks'] == 1
             assert approval['scope']['excluded'] == ['finish_later', 'save_and_publish', 'activate', 'send']
             assert result.get('operator_name_check', {}).get('source') == ('OPERATOR_ATTESTATION' if attest else None)
-            uncertainty = automated_status == 'CAMPAIGN_LIST_READINESS_FAILED' and not attest
-            assert approval['duplicate_uncertainty_accepted'] is uncertainty
-            if uncertainty:
-                assert result['name_status'] == 'CAMPAIGN_LIST_READINESS_FAILED'
-                assert result['name_check_resolution'] == 'OPERATOR_APPROVED_UNCERTAINTY'
+            assert approval['duplicate_uncertainty_accepted'] is False
         else:
             assert result['status'] == 'SMS_EXACT_NAME_CHECK_BLOCKED'
             browser.navigate.assert_not_awaited()
@@ -168,19 +163,18 @@ async def test_headed_sms_confirmation_has_only_two_yes_no_prompts(tmp_path, mon
     assert prompts == ['sms_tenant_confirmation'] + (['sms_payload_confirmation'] if payload_reply else [])
     assert 'Confirm Netcore tenant bajajfinservmarket? [y/N]' in output.getvalue()
     assert ('Apply this SMS payload through Preview? [y/N]' in output.getvalue()) == bool(payload_reply)
-    assert ('Duplicate check unavailable' in output.getvalue()) == (automated_status == 'CAMPAIGN_LIST_READINESS_FAILED' and not attest)
+    assert 'Duplicate check unavailable' not in output.getvalue()
     assert automated.await_args.kwargs['check_unused'] and not automated.await_args.kwargs['announce']
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('status', 'strict', 'expected'), [
-    ('CAMPAIGN_LIST_READINESS_FAILED', True, 'diagnostic'),
-    ('CAMPAIGN_NAME_ALREADY_USED', True, 'diagnostic'),
-    ('CAMPAIGN_NAME_UNUSED', True, 'write'),
-    ('CAMPAIGN_NAME_UNUSED', False, 'diagnostic'),
+@pytest.mark.parametrize(('status', 'strict'), [
+    ('CAMPAIGN_LIST_READINESS_FAILED', True),
+    ('CAMPAIGN_NAME_ALREADY_USED', True),
+    ('CAMPAIGN_NAME_UNUSED', True),
+    ('CAMPAIGN_NAME_UNUSED', False),
 ])
-async def test_tag_investigation_only_offers_writes_after_verified_unused_name(monkeypatch, tmp_path,
-                                                                              status, strict, expected):
+async def test_tag_investigation_stays_read_only_after_name_reconciliation(monkeypatch, tmp_path, status, strict):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from modules.sms import preflight, workflow
@@ -196,9 +190,9 @@ async def test_tag_investigation_only_offers_writes_after_verified_unused_name(m
     monkeypatch.setattr(preflight, 'preflight', route)
     run = preflight.Preflight(30, preview=True, tag_investigation=True, reconcile_before_write=strict)
     result = await run(SimpleNamespace(), None, tmp_path, settings=None, budget=None)
-    assert result == expected
-    assert diagnostic.await_count == int(expected == 'diagnostic')
-    assert writable.await_count == int(expected == 'write')
+    assert result == 'diagnostic'
+    diagnostic.assert_awaited_once()
+    writable.assert_not_awaited()
 
 
 @pytest.mark.asyncio

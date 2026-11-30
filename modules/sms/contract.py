@@ -9,9 +9,12 @@ from modules.whatsapp.contract import load_v2_payload
 
 CREATE_URL = ('https://tprappin2r.netcoresmartech.com/bajajfinservmarket/admin/index.php/'
               'campaign/sms_campaign/create/sms/regular')
-CAMPAIGN_NAME = '24nov_testing'
+CAMPAIGN_NAME = '25nov_testing'
+ENGINEERING_CAMPAIGN_NAME = '25nov_sms_final_testing'
 TIMEZONE = 'Asia/Kolkata'
-SCHEDULE = '2026-11-25T16:00:00+05:30'
+HISTORICAL_SCHEDULE = '2026-11-25T16:00:00+05:30'
+PRIOR_PREVIEW_SCHEDULE = '2026-11-27T16:00:00+05:30'
+SCHEDULE = '2026-11-28T16:00:00+05:30'
 DUPLICATE_CHECK_UNAVAILABLE = frozenset({
     'CAMPAIGN_LIST_READINESS_FAILED', 'CAMPAIGN_SEARCH_CONTROL_NOT_ACTIONABLE',
     'CAMPAIGN_SEARCH_INPUT_NOT_VISIBLE', 'CAMPAIGN_SEARCH_TRIGGER_NOT_ACTIONABLE',
@@ -25,17 +28,18 @@ class SMSPreviewPayload(BaseModel):
 
     tenant: Literal['bajajfinservmarket']
     create_url: Literal[CREATE_URL]
-    campaign_name: Literal[CAMPAIGN_NAME]
+    campaign_name: Literal[CAMPAIGN_NAME, '25nov_sms_testing', ENGINEERING_CAMPAIGN_NAME]
     tag: Literal['test']
     audience_type: Literal['Segments/Lists']
     include_audience: Literal['agent_test']
-    channel: Literal['bajajfinservmarket_bajajfinservdir']
+    channel: Literal['bajajfinservmarket_bajajfinservdir',
+                     'bajajfinservmarket_bajajfinservdirect']
     sender_id: Literal['BFDLPS']
     custom_domain: Literal['http://m.bmkts.in/']
     template: Literal['LP_SEC_HLF_SMS_RTCS_SEPT_24NOV']
     template_id: Literal[16683]
     send_type: Literal['Send later']
-    schedule_datetime: Literal[SCHEDULE]
+    schedule_datetime: Literal[SCHEDULE, PRIOR_PREVIEW_SCHEDULE, HISTORICAL_SCHEDULE, '2026-11-29T16:00:00+05:30']
     timezone: Literal[TIMEZONE]
     final_action: Literal['Preview']
 

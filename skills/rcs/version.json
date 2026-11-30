@@ -1,0 +1,9 @@
+{
+  "identity": "netcore-rcs",
+  "version": "baseline-v1",
+  "graduated": false,
+  "status": "UNVERIFIED_BASELINE",
+  "content_sha256": "d52b737097e281e1deea860d715ba83c60da0377b0e18381763c9bac395549af",
+  "seed_strategy_sha256": "44baa29e364f9739121d048ddc038f87fc2ff8b109fb1363ca0a6a17189a7790",
+  "provenance": "Operator-provided workflow of 29 November 2026. Autonomous live verification is pending."
+}

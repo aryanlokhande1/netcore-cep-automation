@@ -1,6 +1,7 @@
 import asyncio
 import json
 import shutil
+from pathlib import Path
 from browser.owned_process import OwnedProcess
 from time import monotonic
 from urllib.parse import urlsplit
@@ -101,20 +102,131 @@ class StagehandClient:
             require_live_browser(self,starting=True)
         self.budget()
         self.profile.mkdir(parents=True, exist_ok=False)
+        preferences = self.profile / 'Default' / 'Preferences'
+        preferences.parent.mkdir()
+        preferences.write_text(json.dumps({'credentials_enable_service': False,
+            'profile': {'password_manager_enabled': False}}), encoding='utf-8')
+        launch_options = {'args': ['--incognito', '--enable-automation']} if self.config.incognito else {}
         self.browser = await local_browser.launch(user_data_dir=self.profile,executable_path=self.config.executable,
             headless=self.config.headless, chromium_sandbox=True, ignore_https_errors=False,
-            accept_downloads=False, preserve_user_data_dir=False)
+            accept_downloads=False, preserve_user_data_dir=False, **launch_options)
         self.trace.lifecycle('BROWSER',{'state':'BROWSER_CREATED','fixture':self.fixture})
+        startup_target = await self._prepare_incognito_runtime() if self.config.incognito else None
         self.guard = NavigationGuard(self.policy,diagnostic=self.trace.lifecycle)
         self.guard.context_snapshot=self.lifecycle_context
         await self.guard.start(self.browser.cdp_url)
-        processes = await self.guard.send("SystemInfo.getProcessInfo")
-        pid = next(int(p['id']) for p in processes['processInfo'] if p['type'] == 'browser')
-        self.process = OwnedProcess(pid)
+        if self.process is None:
+            processes = await self.guard.send("SystemInfo.getProcessInfo")
+            pid = next(int(p['id']) for p in processes['processInfo'] if p['type'] == 'browser')
+            self.process = OwnedProcess(pid)
         self.stagehand = await Stagehand.create(browser=self.browser,
             logging={"level": "off"})
-        self.page = (await self.browser.context.pages())[0]
+        pages = await self.browser.context.pages()
+        if startup_target is not None:
+            session = self.guard.primary_session
+            current = (await self.guard.send('Target.getTargetInfo', session=session))['targetInfo']
+            if (len(pages) != 1 or pages[0].page_id != startup_target['targetId']
+                    or current['targetId'] != startup_target['targetId']
+                    or current.get('browserContextId') != startup_target['browserContextId']
+                    or not self.guard.session_observable(session)):
+                raise PermissionError('SMS_INCOGNITO_SDK_TARGET_MISMATCH')
+            self.trace.lifecycle('BROWSER', {'state': 'SMS_INCOGNITO_STARTUP_TARGET_VERIFIED',
+                                             'fixture': self.fixture, 'same_sdk_page': True})
+        self.page = pages[0]
         self.trace.add("initialize")
+
+    async def _prepare_incognito_runtime(self):
+        """Enable only the bundled SDK extension in the fresh owned profile."""
+        import httpx
+        import websockets
+        from browser.cdp_endpoint import browser_websocket
+        from stagehand.cdp_client import CDPClient
+        from stagehand.extension_assets import extension_directory
+
+        url = self.browser.cdp_url
+        async with asyncio.timeout(20):
+            async with httpx.AsyncClient(trust_env=False) as http:
+                version = (await http.get(url + '/json/version')).json()
+            endpoint = browser_websocket(url, version)
+            cdp = CDPClient(await websockets.connect(endpoint), endpoint)
+            try:
+                processes = await cdp.send_command('SystemInfo.getProcessInfo')
+                self.process = OwnedProcess(next(int(row['id']) for row in processes['processInfo']
+                                                 if row['type'] == 'browser'))
+                args = (await cdp.send_command('Browser.getBrowserCommandLine'))['arguments']
+                pages = [row for row in (await cdp.send_command('Target.getTargets'))['targetInfos']
+                         if row['type'] == 'page']
+                if ('--incognito' not in args or len(pages) != 1 or pages[0]['url'] != 'about:blank'
+                        or not pages[0].get('browserContextId')):
+                    raise PermissionError('SMS_INCOGNITO_STARTUP_TARGET_UNVERIFIED')
+                installed = (await cdp.send_command('Extensions.getExtensions'))['extensions']
+                if (len(installed) != 1 or installed[0]['name'] != 'Stagehand Runtime'
+                        or not installed[0]['enabled']
+                        or Path(installed[0]['path']).resolve() != extension_directory().resolve()):
+                    raise PermissionError('SMS_INCOGNITO_RUNTIME_IDENTITY_UNVERIFIED')
+                runtime_id = installed[0]['id']
+                # Chrome reloads the extension when Incognito access changes.
+                # Disconnect its original worker before applying the native setting.
+                await self.browser.disconnect()
+                settings = await cdp.send_command('Target.createTarget', {'url': 'chrome://extensions/'})
+                try:
+                    session = (await cdp.send_command('Target.attachToTarget',
+                               {'targetId': settings['targetId'], 'flatten': True}))['sessionId']
+                    await self._enable_runtime_incognito_access(cdp, session, runtime_id)
+                finally:
+                    await cdp.send_command('Target.closeTarget', {'targetId': settings['targetId']})
+                for _ in range(16):
+                    remaining = [row for row in (await cdp.send_command('Target.getTargets'))['targetInfos']
+                                 if row['type'] == 'page']
+                    startup = [row for row in remaining if row['targetId'] != settings['targetId']]
+                    if len(startup) != 1 or any(startup[0].get(key) != pages[0].get(key)
+                                                for key in ('targetId', 'browserContextId', 'url')):
+                        raise PermissionError('SMS_INCOGNITO_STARTUP_TARGET_CHANGED')
+                    if len(remaining) == 1:
+                        break
+                    await asyncio.sleep(.1)
+                else:
+                    raise PermissionError('SMS_INCOGNITO_SETTINGS_TARGET_NOT_CLOSED')
+            finally:
+                await cdp.close()
+            self.browser = await local_browser.connect(cdp_url=url)
+        return pages[0]
+
+    async def _enable_runtime_incognito_access(self, cdp, session, runtime_id):
+        async def evaluate(expression):
+            result = await cdp.send_command('Runtime.evaluate', {'expression': expression, 'awaitPromise': True,
+                                            'returnByValue': True, 'userGesture': True}, session_id=session)
+            if result.get('exceptionDetails'):
+                raise PermissionError('SMS_INCOGNITO_RUNTIME_CONFIGURATION_FAILED')
+            return result['result'].get('value')
+
+        for _ in range(16):
+            if await evaluate("location.href==='chrome://extensions/'&&"
+                              "Boolean(chrome.developerPrivate?.updateExtensionConfiguration)"):
+                break
+            await asyncio.sleep(.1)
+        else:
+            raise PermissionError('SMS_INCOGNITO_RUNTIME_SETTINGS_UNAVAILABLE')
+        enabled = await evaluate(r"""(async id=>{
+          if(location.href!=='chrome://extensions/')return false;
+          const settings=chrome.developerPrivate;
+          const runtime=await settings.getExtensionInfo(id);
+          if(runtime.name!=='Stagehand Runtime')return false;
+          const configure=invoke=>new Promise((resolve,reject)=>invoke(
+            ()=>chrome.runtime.lastError?reject(new Error('Chrome rejected extension settings')):resolve()));
+          await configure(done=>settings.updateProfileConfiguration({inDeveloperMode:true},done));
+          await configure(done=>settings.updateExtensionConfiguration({extensionId:id,incognitoAccess:true},done));
+          await configure(done=>chrome.management.setEnabled(id,true,done));
+          const current=await settings.getExtensionInfo(id);
+          return current.incognitoAccess.isEnabled===true;
+        })("""+json.dumps(runtime_id)+')')
+        if enabled:
+            for _ in range(30):
+                installed = (await cdp.send_command('Extensions.getExtensions'))['extensions']
+                if len(installed) == 1 and installed[0]['id'] == runtime_id and installed[0]['enabled']:
+                    return
+                await asyncio.sleep(.2)
+        raise PermissionError('SMS_INCOGNITO_RUNTIME_ACCESS_UNVERIFIED')
 
     async def navigate(self, url):
         if self.review_deadline is not None:raise PermissionError('READ_ONLY_REVIEW_PHASE')

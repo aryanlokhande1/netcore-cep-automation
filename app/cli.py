@@ -3,8 +3,11 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
+from uuid import UUID
 from app.config import Config,ConfigurationError,ROOT
+from app.console import add_console_verbosity
 from app.model import OpenAIReasoner,ReplayReasoner
 from app.codex_reasoner import CodexReasoner
 from evals.fixture import fixture_server,SCENARIOS
@@ -38,25 +41,206 @@ def readiness(config):
 
 
 async def run(args):
+    if args.command == 'rcs':
+        from modules.rcs.workflow import run as run_rcs
+
+        return await run_rcs(args)
     if args.command == 'sms-preflight':
-        from modules.sms.contract import load_sms_payload
+        from modules.sms.contract import ENGINEERING_CAMPAIGN_NAME, load_sms_payload
         from modules.sms.preflight import Preflight, verify_future_schedule
         from modules.sms.skill import load_skill
         from modules.whatsapp.workflow import run_human_assisted
 
-        if bool(args.payload) != bool(args.approve_payload_sha256) or (args.sms_teacher or args.through_preview) and not args.payload:
+        if (bool(args.payload) != bool(args.approve_payload_sha256)
+                or (args.sms_teacher or args.through_preview or getattr(args, 'content_diagnostic', False)) and not args.payload):
             raise ConfigurationError('Supply the SMS payload and its approved SHA-256')
         if args.sms_tag_investigation and (not args.through_preview or not args.sms_iteration):
             raise ConfigurationError('SMS Tag investigation requires --through-preview and a named iteration')
-        if args.sms_reconcile_before_write and not args.sms_tag_investigation:
-            raise ConfigurationError('Use --sms-reconcile-before-write with --sms-tag-investigation')
+        if args.sms_reconcile_before_write:
+            raise ConfigurationError('Run --through-preview for the supervised SMS campaign; tag investigation is read-only')
+        content_diagnostic = getattr(args, 'content_diagnostic', False)
+        if content_diagnostic and (args.through_preview or args.sms_tag_investigation or args.sms_teacher
+                                   or args.sms_iteration or args.iterations != 1):
+            raise ConfigurationError('Content diagnostic is a separate single supervised attempt')
+        phase2 = content_diagnostic or (args.through_preview and not args.sms_tag_investigation)
+        if args.iterations != 1 and not phase2:
+            raise ConfigurationError('--iterations is available only for the supervised SMS campaign')
+        if phase2 and any((args.sms_iteration, args.sms_skill_version, args.sms_skill_sha256)):
+            raise ConfigurationError('Supervised SMS automatically selects validated working strategy and iteration')
         payload, digest = load_sms_payload(args.payload, approved_digest=args.approve_payload_sha256) if args.payload else (None, None)
+        recovery_seconds = getattr(args, 'engineering_recovery_seconds', None)
+        independent_ids = tuple(getattr(args, 'independent_attempt_id', None) or ())
+        if args.iterations > 3 and not independent_ids:
+            raise ConfigurationError('Four or five SMS iterations require one independent UUID per attempt')
+        teacher_screenshots = getattr(args, 'authorized_teacher_screenshots', False)
+        if teacher_screenshots and (not phase2 or not independent_ids or not args.authorized_inference):
+            raise ConfigurationError('Teacher screenshots require an authorized independent SMS Preview attempt')
+        if independent_ids and (not phase2 or len(independent_ids) != args.iterations
+                                or len(set(independent_ids)) != len(independent_ids) or args.operator_confirmed_unused_name):
+            raise ConfigurationError('Supply one distinct independent UUID per supervised SMS Preview iteration')
+        if content_diagnostic and (len(independent_ids) != 1 or not teacher_screenshots or recovery_seconds):
+            raise ConfigurationError('Content diagnostic requires one independent UUID and authorized privacy-safe captures')
+        repeatability = getattr(args, 'independent_repeatability', False)
+        if repeatability and (not phase2 or len(independent_ids) < 2):
+            raise ConfigurationError('Independent repeatability requires multiple authorized independent SMS attempts')
+        if recovery_seconds and (not phase2 or not independent_ids and args.iterations != 1
+                                 or payload.campaign_name != ENGINEERING_CAMPAIGN_NAME
+                                 or args.operator_confirmed_unused_name):
+            raise ConfigurationError('Engineering recovery requires one supervised iteration for the independently approved payload')
         attestation = args.operator_confirmed_unused_name
         if attestation is not None and (not args.through_preview or not payload or attestation != payload.campaign_name):
             raise ConfigurationError('Operator name evidence must match the exact SMS payload name and requires --through-preview')
         scheduled = None
         if payload:
-            scheduled = verify_future_schedule()
+            scheduled = verify_future_schedule(schedule=payload.schedule_datetime)
+        if phase2:
+            from app.config import PRIVATE_STATE
+            from modules.sms.workflow import (
+                independent_attempt_claim_path, independent_attempt_record, preview_claim_path,
+                record_settled_claim, require_settled_claim, run_learning_iterations,
+            )
+            from modules.whatsapp.contract import V2Stop
+            from modules.whatsapp.unattended import claim_write
+
+            if not args.authorized_live or not args.authorized_inference:
+                raise ConfigurationError('Supervised SMS requires explicit live and inference authorization')
+            operator_handoff_seconds = getattr(args, 'operator_handoff_seconds', 900)
+            if not 60 <= operator_handoff_seconds <= 1800:
+                raise ConfigurationError('SMS handoff window must be 60 to 1800 seconds')
+            if args.total_api_budget is not None:
+                raise ConfigurationError('Supervised SMS uses separate Login, Campaign Doer and Teacher budgets. '
+                                         'Use --login-api-budget, SMS_DOER_MAX_* and TEACHER_* instead.')
+            if not 1 <= args.login_api_budget <= 8:
+                raise ConfigurationError('Supervised SMS Login allows one to eight provider requests')
+            if not sys.stdin.isatty():
+                raise ConfigurationError('Run supervised SMS in an interactive PowerShell terminal with stdin available')
+            claim = preview_claim_path(PRIVATE_STATE, payload)
+            lock = claim.with_suffix('.lock')
+            claim_write(lock, {'status': 'SMS_RUN_LOCKED', 'payload_sha256': digest}, 'SMS_CAMPAIGN_ALREADY_IN_PROGRESS')
+
+            async def run_iteration(number):
+                iteration_schedule = verify_future_schedule(schedule=payload.schedule_datetime)
+                independent_id = independent_ids[number - 1] if independent_ids else None
+                if independent_id:
+                    independent_claim = independent_attempt_claim_path(PRIVATE_STATE, independent_id)
+                    claim_write(independent_claim.with_suffix('.reserved'),
+                                independent_attempt_record(independent_id, payload, digest),
+                                'SMS_INDEPENDENT_ATTEMPT_ALREADY_RESERVED')
+                print(f'[ITERATION] Starting fresh execution {number}/{args.iterations}.', flush=True)
+                diagnostic = Preflight(args.operator_review_seconds, payload=payload, digest=digest,
+                                       campaign_iteration=number)
+                diagnostic.engineering_recovery_seconds = recovery_seconds
+                diagnostic.independent_attempt_id = independent_id
+                diagnostic.authorized_teacher_screenshots = teacher_screenshots
+                diagnostic.content_diagnostic = content_diagnostic
+                diagnostic.operator_handoff_seconds = operator_handoff_seconds
+                handoff = argparse.Namespace(**vars(args))
+                handoff.dashboard_handoff_only = handoff.operator_confirmed_login = handoff.phase2_sms = True
+                handoff.browser_actions = 800
+                handoff.sms_terminal_progress = True
+                handoff.through_preview = handoff.sms_teacher = False
+                handoff.task_api_budget = 0
+                handoff.total_api_budget = args.login_api_budget
+                result = await run_human_assisted(handoff, after_dashboard_handoff=diagnostic,
+                                                  before_dashboard_handoff=diagnostic.start)
+                if not independent_id:
+                    record_settled_claim(claim, result, digest)
+                details = {key: result.get(key) for key in (
+                    'run_id', 'status', 'last_verified_step', 'login_verification', 'authentication_verified',
+                    'login_doer_outcome', 'login_submissions', 'dashboard_handoff_evidence', 'failure', 'elapsed_seconds', 'cleanup',
+                    'login_doer_usage', 'task_doer_usage', 'teacher_usage', 'artifact_directory', 'reporting_error')}
+                details.update(iteration=number, payload_sha256=digest, future_schedule=iteration_schedule.isoformat())
+                if independent_id:
+                    details['independent_attempt_id'] = str(independent_id)
+                artifact = Path(result['artifact_directory']) / 'sms-result.json'
+                from modules.sms.skill import _atomic_write, graduation_summary
+
+                _atomic_write(artifact, (json.dumps(details, indent=2) + '\n').encode('utf-8'))
+                network_evidence = artifact.with_name('sms-persistence-network.json')
+                try:
+                    diagnostic.diagnostic.save(network_evidence)
+                except Exception as error:
+                    details['passive_persistence_evidence_error'] = type(error).__name__
+                else:
+                    details['passive_persistence_evidence'] = network_evidence.name
+                if independent_id:
+                    from hashlib import sha256
+
+                    try:
+                        prior = json.loads(independent_claim.read_bytes())
+                        sealed = (artifact.parent / 'sms-attempt-evidence.json').read_bytes()
+                        expected = (details['dashboard_handoff_evidence'] or {}).get('attempt_evidence') or {}
+                        details['independent_claim_and_evidence_preserved'] = (
+                            prior.get('status') == 'PREVIEW_ATTEMPT_CLAIMED'
+                            and prior.get('run_id') == details['run_id'] and prior.get('payload_sha256') == digest
+                            and prior.get('independent_attempt_id') == str(independent_id)
+                            and sha256(sealed).hexdigest() == expected.get('sha256'))
+                    except (OSError, ValueError, AttributeError):
+                        details['independent_claim_and_evidence_preserved'] = False
+                try:
+                    graduation = graduation_summary(details)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    graduation = {'state': 'GRADUATION_EVIDENCE_UNAVAILABLE', 'error': type(error).__name__}
+                details['graduation'] = graduation
+                print(f'[GRADUATION] {graduation["state"]} | {graduation.get("verified_runs", "unknown")}/3', flush=True)
+                _atomic_write(artifact, (json.dumps(details, indent=2) + '\n').encode('utf-8'))
+                print(f'[RESULT] Iteration {number} {details["status"]} | cleanup {details["cleanup"]}', flush=True)
+                print(f'[RESULT] Evidence {artifact}', flush=True)
+                return details
+
+            try:
+                if independent_ids:
+                    if any(independent_attempt_claim_path(PRIVATE_STATE, value).with_suffix('.reserved').exists()
+                           for value in independent_ids):
+                        raise V2Stop('SMS_INDEPENDENT_ATTEMPT_ALREADY_RESERVED', owner='authorization', unsafe=True)
+                elif claim.exists():
+                    if recovery_seconds:
+                        raise V2Stop('PRIOR_SMS_PREVIEW_REQUIRES_READ_ONLY_RECONCILIATION',
+                                     owner='uncertain_write', unsafe=True)
+                    try:
+                        require_settled_claim(claim, digest)
+                    except V2Stop:
+                        print('[RECONCILIATION] Existing claim is unsettled. No browser or Campaigns lookup started.', flush=True)
+                        raise
+                attempts = await run_learning_iterations(run_iteration, args.iterations,
+                                                         independent_batch=len(independent_ids) > 1,
+                                                         repeatability=repeatability)
+            finally:
+                lock.unlink()
+            batch_usage = {}
+            for role in ('login_doer', 'task_doer', 'teacher'):
+                records = [attempt.get(role + '_usage') for attempt in attempts]
+                used = [row for row in records if row and row.get('requests') != 0]
+                requests = (sum(row['requests'] for row in records)
+                            if all(row and type(row.get('requests')) is int for row in records) else None)
+                totals = {'requests': requests, 'reported_usage': {}}
+                for key in ('dispatch_ready_requests', 'provider_responses', 'usage_reported_requests',
+                            'usage_unavailable_requests'):
+                    totals[key] = (sum(row[key] for row in records)
+                                   if all(row and type(row.get(key)) is int for row in records) else None)
+                reported = [row.get('reported_usage', {}) for row in used if row.get('usage_reported_requests')]
+                for key in ('input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens', 'reasoning_tokens'):
+                    totals[key] = (sum(row[key] for row in used) if used and all(records)
+                                   and all(type(row.get(key)) is int for row in used) else None)
+                    totals['reported_usage'][key] = (sum(row[key] for row in reported)
+                                                     if reported and all(type(row.get(key)) is int for row in reported)
+                                                     else None)
+                batch_usage[role] = totals
+            attempts[-1]['batch_provider_usage'] = batch_usage
+            print('[RESULT] Batch provider usage ' + json.dumps(batch_usage), flush=True)
+            for attempt in attempts:
+                artifact = Path(attempt['artifact_directory']) / 'sms-result.json'
+                from modules.sms.skill import _atomic_write
+
+                _atomic_write(artifact, (json.dumps(attempt, indent=2) + '\n').encode('utf-8'))
+            blockers = attempts[-1]['iteration_retry']['blockers']
+            print(f'[RESULT] Batch ended after {len(attempts)} of {args.iterations} authorized iterations.', flush=True)
+            print('[RESULT] Retry blockers ' + ', '.join(blockers), flush=True)
+            expected = 'SMS_CONTENT_DIAGNOSTIC_CAPTURED' if content_diagnostic else 'SMS_PREVIEW_VERIFIED'
+            if not any(attempt['status'] == expected for attempt in attempts) or attempts[-1]['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED':
+                raise SystemExit(1)
+            return
+
         skill = load_skill(version=args.sms_skill_version, expected_digest=args.sms_skill_sha256,
                            task_digest=digest) if args.through_preview else None
         diagnostic = Preflight(args.operator_review_seconds, payload=payload, teacher=args.sms_teacher or args.through_preview,
@@ -65,10 +249,11 @@ async def run(args):
                                reconcile_before_write=args.sms_reconcile_before_write)
         handoff = argparse.Namespace(**vars(args), dashboard_handoff_only=True, operator_confirmed_login=True,
                                      task_api_budget=0)
+        handoff.total_api_budget = 6 if args.total_api_budget is None else args.total_api_budget
         result = await run_human_assisted(handoff, after_dashboard_handoff=diagnostic,
                                           before_dashboard_handoff=diagnostic.start)
         fields = ('run_id', 'status', 'last_verified_step', 'login_verification', 'authentication_verified',
-                  'login_doer_outcome', 'dashboard_handoff_evidence', 'failure', 'elapsed_seconds', 'cleanup',
+                  'login_doer_outcome', 'login_submissions', 'dashboard_handoff_evidence', 'failure', 'elapsed_seconds', 'cleanup',
                   'login_doer_usage', 'task_doer_usage', 'teacher_usage', 'artifact_directory')
         details = {field: result.get(field) for field in fields}
         details.update(payload_path=args.payload, payload_sha256=digest, future_schedule=scheduled.isoformat() if scheduled else None)
@@ -221,6 +406,12 @@ async def run(args):
             tuple(args.approve_origin),args.hold_seconds,args.review_evidence)
         print(json.dumps({k:result[k] for k in ('cycle_id','mode','stop_reason','candidate_skill','graduation','actual_api_requests')},indent=2));return
     if args.command=='skill':
+        if args.skill_command == 'promote-sms':
+            from modules.sms.skill import promote_sms_strategy
+
+            digest = promote_sms_strategy(args.version, args.approve_digest, approved=args.approved)
+            print(json.dumps({'operation': args.skill_command, 'approved_digest': digest}))
+            return
         store=SkillStore()
         if args.skill_command=='status':
             snapshot=store.snapshot()
@@ -294,6 +485,7 @@ def build_parser():
     sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('whatsapp-contract',help='Inspect the V2 contract; no private values or external actions')
     whatsapp=sub.add_parser('whatsapp',help='Canonical V2 draft workflow; requires separate explicit live authorization')
+    add_console_verbosity(whatsapp)
     whatsapp.add_argument('--payload',default=str(ROOT/'credentials'/'whatsapp-v2-payload.json'))
     whatsapp.add_argument('--approve-payload-sha256',required=True)
     whatsapp.add_argument('--ui-evidence',help='Optional incremental reviewed UI/record evidence; no guessed selectors')
@@ -314,26 +506,53 @@ def build_parser():
     login_capture=sub.add_parser('whatsapp-login-capture',help='Capture passive Login signals after operator sign-in')
     login_capture.add_argument('--authorized-live',action='store_true')
     login_capture.add_argument('--dashboard-only',action='store_true')
+    from modules.rcs.contract import PAYLOAD_FILE
+
+    rcs = sub.add_parser('rcs', help='Run an approved RCS campaign through independent Preview')
+    add_console_verbosity(rcs)
+    rcs.add_argument('--payload', default=str(PAYLOAD_FILE))
+    rcs.add_argument('--approve-payload-sha256', required=True)
+    rcs.add_argument('--attempt-id', type=UUID, action='append')
+    rcs.add_argument('--check-only', action='store_true')
+    rcs.add_argument('--authorized-live', action='store_true')
+    rcs.add_argument('--authorized-inference', action='store_true')
+    rcs.add_argument('--accept-test-drafts', action='store_true')
+    rcs.add_argument('--independent-attempts', action='store_true')
+    rcs.add_argument('--first-iteration', type=int, choices=(1, 2, 3), default=1)
     sms_preflight = sub.add_parser('sms-preflight', help='Check SMS prerequisites after protected operator-confirmed Login')
+    add_console_verbosity(sms_preflight)
     sms_preflight.add_argument('--authorized-live', action='store_true')
     sms_preflight.add_argument('--authorized-inference', action='store_true')
     sms_preflight.add_argument('--payload')
     sms_preflight.add_argument('--approve-payload-sha256')
     sms_preflight.add_argument('--sms-teacher', action='store_true', help='Reserve one real, analysis-only Teacher request')
-    sms_preflight.add_argument('--through-preview', action='store_true', help='Authorize one fixed SMS workflow after all live preflight checks')
+    sms_preflight.add_argument('--content-diagnostic', action='store_true',
+                              help='Capture one supervised Content diagnostic and stop before Template selection or progression')
+    sms_preflight.add_argument('--through-preview', action='store_true', help='Run the supervised SMS campaign through independently verified Preview')
+    sms_preflight.add_argument('--iterations', type=int, choices=(1, 2, 3, 4, 5), default=1,
+                              help='Maximum fresh supervised attempts authorized for failure-driven learning')
+    sms_preflight.add_argument('--independent-repeatability', action='store_true',
+                               help='Use explicitly authorized independent slots for repeatability, including unchanged safe outcomes.')
+    sms_preflight.add_argument('--independent-attempt-id', type=UUID, action='append', metavar='UUID',
+                               help='Single-use fresh SMS creation UUID. Supply once per authorized iteration.')
     sms_preflight.add_argument('--operator-confirmed-unused-name', metavar='EXACT_NAME',
-                              help='Attest at payload approval that you already searched this exact name in the same tenant and confirmed it is unused')
+                              help='Legacy diagnostic only. Supervised SMS does not use name-availability attestation.')
     sms_preflight.add_argument('--sms-iteration', choices=('baseline', 'recovery', 'retention'))
     sms_preflight.add_argument('--sms-tag-investigation', action='store_true',
                               help='After read-only name reconciliation, investigate the Setup Tag binding with all write tools withheld')
-    sms_preflight.add_argument('--sms-reconcile-before-write', action='store_true',
-                              help='Offer payload approval only after Campaigns verifies the exact name is unused')
+    sms_preflight.add_argument('--sms-reconcile-before-write', action='store_true', help=argparse.SUPPRESS)
     sms_preflight.add_argument('--sms-skill-version', help='Load this exact unapproved, validated SMS candidate')
     sms_preflight.add_argument('--sms-skill-sha256', help='Pin the baseline or candidate bytes')
     sms_preflight.add_argument('--login-api-budget', type=int, default=6)
-    sms_preflight.add_argument('--total-api-budget', type=int, default=6)
+    sms_preflight.add_argument('--total-api-budget', type=int, help='Shared cap for read-only diagnostic routes')
     sms_preflight.add_argument('--login-evidence-file')
     sms_preflight.add_argument('--operator-review-seconds', type=int, default=300)
+    sms_preflight.add_argument('--operator-handoff-seconds', type=int, default=900,
+                               help='Supervised Content and Schedule handoff window, with one optional extension')
+    sms_preflight.add_argument('--engineering-recovery-seconds', type=int, choices=(120,),
+                               help='Keep the approved independent SMS Setup session for bounded same-browser recovery')
+    sms_preflight.add_argument('--authorized-teacher-screenshots', action='store_true',
+                               help='Authorize privacy-masked campaign UI captures for the read-only Teacher')
     sms_preflight.add_argument('--session-seconds', type=int, default=900)
     human_assisted=sub.add_parser('whatsapp-human-assisted',
         help='One headed Login attempt and consent-gated WhatsApp Doer diagnostic (read-only by default)')
@@ -448,7 +667,7 @@ def build_parser():
     skill=sub.add_parser('skill')
     skill_sub=skill.add_subparsers(dest='skill_command',required=True)
     skill_sub.add_parser('status')
-    for name in ('promote','rollback'):
+    for name in ('promote', 'rollback', 'promote-sms'):
         operation=skill_sub.add_parser(name)
         operation.add_argument('--version',required=True)
         operation.add_argument('--approve-digest',required=True)

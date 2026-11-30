@@ -4,6 +4,68 @@ import json
 
 from browser.observed_control import observed_node
 from modules.whatsapp.contract import V2Stop
+from modules.whatsapp.observation import TAG_CHIP_HELPERS
+
+
+TAG_POPUP_TARGET = r'''(s=>{
+''' + TAG_CHIP_HELPERS + r'''
+ const popup=document.querySelector(s.popup);
+ if(!chipVisible(popup))return {status:'OUTSIDE_POPUP'};
+ const selector=node=>{
+   const path=[];
+   for(let n=node;n!==popup;n=n.parentElement){
+     path.unshift(':nth-child('+([...n.parentElement.children].indexOf(n)+1)+')');
+   }
+   return s.popup+' > '+path.join(' > ');
+ };
+ const safe=n=>chipVisible(n)&&!n.closest('a,[href],[formaction],[data-create],[data-select2-tag]')&&
+   !n.matches(':disabled,[type=submit]');
+ const result=(row,action)=>({status:'EXACT_ADD',row:selector(row),target:selector(action)});
+ if(s.method==='dom'){
+   // Start from visible exact text, independent of role=option and AX projection.
+   const nodes=[...popup.querySelectorAll('*')];
+   if(nodes.length>1200)return {status:'SCAN_LIMIT'};
+   const labels=nodes.filter(n=>chipVisible(n)&&collectChipLabel(n,null)===s.value);
+   const leaves=labels.filter(n=>!labels.some(child=>n!==child&&n.contains(child)));
+   if(leaves.length!==1)return {status:'UNVERIFIED'};
+   const candidates=new Map();
+   for(const label of leaves){
+     for(let row=label.parentElement;row!==popup;row=row.parentElement){
+       const chip=chipParts(row,'+');
+       if(chip.label!==s.value||!chip.action||chip.glyph.contains(label))continue;
+       const action=chip.action===row?chip.glyph:chip.action;
+       if(safe(action)&&!action.contains(label))candidates.set(action,row);
+       break;
+     }
+   }
+   if(candidates.size!==1)return {status:'UNVERIFIED'};
+   const [action,row]=candidates.entries().next().value;
+   return result(row,action);
+ }
+ const hit=document.elementFromPoint(s.x,s.y);
+ if(!hit||hit===popup||!popup.contains(hit))return {status:'OUTSIDE_POPUP'};
+ // Inspect the pointed item's local ancestors independently of option enumeration.
+ for(let row=hit;row!==popup;row=row.parentElement){
+   const chip=chipParts(row,'+');
+   if(!chip.action||!(chip.action===hit||chip.action.contains(hit)))continue;
+   if(chip.label===s.value){
+     const action=chip.action===row?chip.glyph:chip.action;
+     if(action===row||!(action===hit||action.contains(hit)))continue;
+     if(!safe(action))return {status:'UNVERIFIED'};
+     return result(row,action);
+   }
+   if(chip.label.toLowerCase()===s.value.toLowerCase()&&chip.label!==s.value)
+     return {status:'CASE_MISMATCH'};
+ }
+ return {status:'UNVERIFIED'};
+})(ARGS)'''
+
+
+def tag_popup_target(popup, value, *, point=None):
+    arguments = {'popup': popup, 'value': value, 'method': 'dom'}
+    if point:
+        arguments.update(method='point', x=point[0], y=point[1])
+    return TAG_POPUP_TARGET.replace('ARGS', json.dumps(arguments))
 
 
 TAG_REGION = r'''(rootSelector => {
@@ -67,7 +129,13 @@ async def inspect_tag_region(executor):
     region = dom.pop('region')
     identity = await observed_node(browser, region) if region else root_identity
     tree = await browser.guard.send('Accessibility.queryAXTree', {'backendNodeId': identity[-1]}, identity[1])
-    if (await executor.protect() != doc or await observed_node(browser, root) != root_identity
+    popup = facts['fields'].get('tag', {}).get('popup')
+    popup_identity = await observed_node(browser, popup) if popup else None
+    dom_target = await browser.page.evaluate(tag_popup_target(popup, executor.payload.tag)) if popup else {}
+    popup_tree = (await browser.guard.send('Accessibility.queryAXTree',
+                  {'backendNodeId': popup_identity[-1]}, popup_identity[1])) if popup_identity else {}
+    if (await executor.protect() != doc
+            or popup and await observed_node(browser, popup) != popup_identity or await observed_node(browser, root) != root_identity
             or region and await observed_node(browser, region) != identity):
         raise V2Stop('SMS_TAG_EVIDENCE_CHANGED', owner='browser', unsafe=True)
     binding_checks = dict(facts.get('tag_checks') or {})
@@ -83,6 +151,15 @@ async def inspect_tag_region(executor):
     binding = tag.get('widget') if tag.get('enabled') else None
     return {'complete': bool(region), **dom, 'exact_label_ax_roles': sorted(roles & allowed),
             'binding_checks': binding_checks,
+            'scoped_dom_exact_add': dom_target.get('status') == 'EXACT_ADD',
+            'owned_popup_accessibility': {
+                'captured': popup_identity is not None,
+                'option_count': sum(node.get('role', {}).get('value') == 'option' and not node.get('ignored')
+                                    for node in popup_tree.get('nodes', ())),
+                'exact_label_roles': sorted({node.get('role', {}).get('value') for node in popup_tree.get('nodes', ())
+                    if not node.get('ignored') and node.get('role', {}).get('value') in allowed
+                    and str(node.get('name', {}).get('value', '')).strip() == executor.payload.tag}),
+            },
             'binding_kind': binding, 'native_binding_found': binding == 'native_select',
             'owned_exact_option_visible': bool(tag.get('option', {}).get('enabled')),
             'selected_tag_matches_payload': tag.get('matched') is True}, region

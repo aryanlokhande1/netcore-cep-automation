@@ -2,6 +2,9 @@
 .env
 .env.*
 !.env.example
+/.runtime-state/
+/skills/rcs/strategy.md
+/prompt.txt
 outputs/*
 !outputs/.gitkeep
 profiles/

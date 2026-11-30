@@ -1,6 +1,7 @@
 """Check the approved SMS workflow prerequisites on the protected Login tab."""
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from time import monotonic
 from types import SimpleNamespace
@@ -56,9 +57,9 @@ SETUP_OBSERVATION = r'''(() => {
 })()'''
 
 
-def verify_future_schedule(now=None):
+def verify_future_schedule(now=None, *, schedule=SCHEDULE):
     try:
-        scheduled = datetime.fromisoformat(SCHEDULE).astimezone(ZoneInfo(TIMEZONE))
+        scheduled = datetime.fromisoformat(schedule).astimezone(ZoneInfo(TIMEZONE))
     except ZoneInfoNotFoundError:
         raise V2Stop('TIMEZONE_DATA_UNAVAILABLE', owner='environment') from None
     if scheduled <= (now if now is not None else datetime.now(timezone.utc)):
@@ -116,10 +117,66 @@ class SetupObserver:
                 args_schema=EmptyArguments)]
 
 
+def sms_terminal_progress(event):
+    """Format only allowlisted SMS milestones using runtime codes and field names."""
+    kind = event.get('kind')
+    stage = event.get('stage')
+    stage = stage.title() if stage in {'entry', 'setup', 'audience', 'content', 'schedule', 'preview'} else 'Campaign'
+    def code(key):
+        value = event.get(key)
+        return value if isinstance(value, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', value) else 'UNAVAILABLE'
+
+    labels = {
+        'login_doer_started': '[LOGIN DOER] Starting protected sign-in.',
+        'login_doer_yielded_for_confirmation': '[LOGIN DOER] Submission complete. Waiting for operator confirmation.',
+        'sms_reconciliation_started': '[RECONCILIATION] Checking a prior campaign mutation claim.',
+        'sms_campaign_doer_invoked': '[DOER] Starting continuous execution through Preview.',
+        'sms_teacher_evidence_prepared': '[TEACHER] Reviewing the failed attempt.',
+        'sms_baseline_strategy_loaded': '[STRATEGY] Loaded baseline guidance.',
+        'sms_working_strategy_loaded': '[STRATEGY] Loaded the latest validated recovery guidance.',
+        'sms_working_strategy_validated': '[STRATEGY] Validated updated recovery guidance for the next eligible iteration.',
+    }
+    if kind in labels:
+        return labels[kind]
+    if kind == 'login_verification' and event.get('verification') == 'OPERATOR_CONFIRMED':
+        return '[LOGIN DOER] Operator confirmed Login and tenant.'
+    if kind == 'campaigns_overlay_recovery':
+        return '[RECONCILIATION] Reopening the confirmed Campaigns URL after detecting a blocking overlay.'
+    if kind == 'campaign_reconciliation_result':
+        return f'[RECONCILIATION] {code("status")}.'
+    if kind == 'sms_exact_name_operator_result':
+        return '[RECONCILIATION] Operator attested to an exact-name search in the confirmed tenant.'
+    if kind in {'sms_task_action', 'sms_task_readback', 'sms_task_action_blocked'}:
+        field = event.get('field')
+        if not isinstance(field, str) or not re.fullmatch(r'[a-z_]{1,40}', field):
+            return None
+        name = field.replace('_', ' ')
+        if kind == 'sms_task_readback' and event.get('status') == 'VERIFIED':
+            return f'[OBSERVER] {stage} {name} verified.'
+        if kind == 'sms_task_action':
+            return f'[MCP] {stage} {name} interaction completed.'
+        if kind == 'sms_task_action_blocked':
+            return f'[MCP] {stage} {name} blocked ({code("code")}).'
+    if kind in {'tool_invocation', 'tool_result'} and event.get('phase') == 'task_doer':
+        tool = event.get('tool')
+        if isinstance(tool, str) and re.fullmatch(r'[a-z_]{1,50}', tool):
+            if kind == 'tool_invocation':
+                return f'[DOER] {stage} invoking {tool}.'
+            return f'[MCP] {stage} {tool} returned.'
+    if kind == 'sms_stage_readback' and event.get('stage_visible') is True:
+        return f'[OBSERVER] {stage} state observed.'
+    if kind == 'sms_teacher_result':
+        return f'[TEACHER] {code("status")}.'
+    return None
+
+
 class Preflight:
     def __init__(self, review_seconds, *, payload=None, teacher=False, preview=False, digest=None,
                  operator_confirmed_unused_name=None, skill=None, iteration=None, tag_investigation=False,
-                 reconcile_before_write=False):
+                 reconcile_before_write=False, campaign_iteration=None):
+        self.campaign_iteration = campaign_iteration
+        self.independent_attempt_id = None
+        self.content_diagnostic = False
         self.review_seconds = review_seconds
         self.payload = payload
         self.teacher = teacher
@@ -129,9 +186,12 @@ class Preflight:
         self.skill, self.iteration = skill, iteration
         self.reconcile_before_write = reconcile_before_write
         self.tag_investigation = tag_investigation
-        self.diagnostic = CampaignListDiagnostic(urlsplit(CREATE_URL).hostname)
+        self.diagnostic = CampaignListDiagnostic(urlsplit(CREATE_URL).hostname, record_request_methods=True)
 
     async def start(self, browser):
+        if self.campaign_iteration:
+            browser.trace.iteration = self.campaign_iteration
+            browser.trace.agent_event('sms_iteration_started', role='controller', iteration=self.campaign_iteration)
         if self.iteration:
             browser.trace.iteration = {'baseline': 1, 'recovery': 2, 'retention': 3}[self.iteration]
             browser.trace.agent_event('sms_iteration_started', role='controller', label=self.iteration,
@@ -150,6 +210,14 @@ class Preflight:
         return OperatorConsole(event_sink=lambda event: browser.trace.agent_event('operator_decision', role='operator', **event))
 
     async def approve_payload(self, observer, evidence):
+        attest = False
+        name_status = None
+        if self.campaign_iteration is None:
+            attest = (evidence.get('operator_name_attestation_pending') is True
+                      and self.operator_confirmed_unused_name == self.payload.campaign_name)
+            name_status = evidence['name_check']['status']
+            if name_status != 'CAMPAIGN_NAME_UNUSED' and not (attest and name_status in DUPLICATE_CHECK_UNAVAILABLE):
+                raise V2Stop('SMS_EXACT_NAME_CHECK_BLOCKED', owner='authorization')
         browser = observer.browser
         payload = self.payload
         document = await observer.protect()
@@ -157,26 +225,34 @@ class Preflight:
         summary = (f'{payload.campaign_name} · tag {payload.tag} · {payload.audience_type}: {payload.include_audience} · '
                    f'{payload.channel} / {payload.sender_id} / {payload.custom_domain} · '
                    f'{payload.template} ({payload.template_id}) · {payload.send_type} {payload.schedule_datetime} '
-                   f'{payload.timezone}. Next Step may persist campaign state. Preview once.')
-        attest = evidence.get('operator_name_attestation_pending') is True
-        name_status = evidence['name_check']['status']
-        uncertainty = not attest and name_status in DUPLICATE_CHECK_UNAVAILABLE
-        if uncertainty:
-            summary += ' Duplicate check unavailable. Answering y approves proceeding with that uncertainty.'
+                   f'{payload.timezone}. Next Step may persist campaign state.')
+        summary += (' Stop at Content for diagnostic capture.' if self.content_diagnostic else ' Preview once.')
         if attest:
             summary += (f' By answering y, you also confirm you already searched the exact name {payload.campaign_name!r} '
                         f'in a working Campaigns view for {payload.tenant} and verified it is unused.')
-        decision = await self.console(browser).confirm_sms_payload(summary, seconds) if seconds > 0 else 'timeout'
+        if self.independent_attempt_id:
+            summary += (f' Independent attempt {self.independent_attempt_id}. By answering y, you accept the '
+                        'possibility of an additional test draft with this name.')
+        decision = 'timeout'
+        if seconds > 0:
+            console = self.console(browser)
+            decision = (await console.confirm_sms_payload(summary, seconds, content_diagnostic=True)
+                        if self.content_diagnostic else await console.confirm_sms_payload(summary, seconds))
         if await observer.protect() != document:
             raise V2Stop('SMS_PAYLOAD_APPROVAL_DOCUMENT_CHANGED', owner='browser', unsafe=True)
         approval = {'accepted': decision == 'yes', 'decision': decision, 'tenant': payload.tenant,
                     'campaign_name': payload.campaign_name, 'payload_sha256': self.digest,
-                    'scope': {'enter_fixed_fields': True, 'next_step': ['setup', 'audience', 'content'],
-                              'next_step_may_persist': True, 'apply_send_later': True, 'preview_max_clicks': 1,
+                    'scope': {'enter_fixed_fields': True,
+                              'next_step': ['setup', 'audience'] if self.content_diagnostic else ['setup', 'audience', 'content'],
+                              'next_step_may_persist': True, 'apply_send_later': not self.content_diagnostic,
+                              'preview_max_clicks': 0 if self.content_diagnostic else 1,
                               'excluded': ['finish_later', 'save_and_publish', 'activate', 'send']},
-                    'operator_exact_name_attestation': attest and decision == 'yes',
-                    'automated_duplicate_check': name_status,
-                    'duplicate_uncertainty_accepted': uncertainty and decision == 'yes'}
+                    **({'operator_exact_name_attestation': attest and decision == 'yes',
+                        'automated_duplicate_check': name_status,
+                        'duplicate_uncertainty_accepted': False} if name_status else {})}
+        if self.independent_attempt_id:
+            approval.update(independent_attempt_id=str(self.independent_attempt_id),
+                            duplicate_uncertainty_accepted=decision == 'yes')
         approval_ref = browser.trace.agent_event('sms_payload_approval', role='operator', **approval)
         evidence['payload_approval'] = {**approval, 'evidence_ref': approval_ref}
         if decision != 'yes':
@@ -188,8 +264,6 @@ class Preflight:
                      'approval_ref': approval_ref}
             browser.trace.agent_event('sms_exact_name_operator_result', role='operator', **proof)
             evidence.update(operator_name_check=proof, name_status=proof['status'])
-        if uncertainty:
-            evidence['name_check_resolution'] = 'OPERATOR_APPROVED_UNCERTAINTY'
         evidence.pop('operator_name_attestation_pending', None)
 
     async def save_campaigns_evidence(self, browser, binding, directory, name_check):
@@ -257,6 +331,11 @@ class Preflight:
                 await asyncio.gather(task, return_exceptions=True)
 
     async def __call__(self, browser, binding, directory, *, settings, budget, task_request_limit=0):
+        if self.campaign_iteration:
+            from modules.sms.workflow import finish_preview_workflow
+
+            return await finish_preview_workflow(self, browser, binding, settings, directory=directory)
+
         async def review(facts, *, observer=None, workflow=False, tag_focus=None):
             from modules.sms.review import review_preflight
 
@@ -265,13 +344,10 @@ class Preflight:
                                           tag_focus=tag_focus)
 
         async def execute(observer, evidence):
-            from modules.sms.workflow import finish_preview_workflow, investigate_tag_readonly
+            from modules.sms.workflow import investigate_tag_readonly
 
-            if self.tag_investigation and not (self.reconcile_before_write and evidence['name_status'] == 'CAMPAIGN_NAME_UNUSED'):
-                return await investigate_tag_readonly(self, observer, evidence, settings, budget, task_request_limit,
-                                                      review=review, directory=directory)
-            return await finish_preview_workflow(self, observer, evidence, settings, budget, task_request_limit,
-                                                 review=review, directory=directory)
+            return await investigate_tag_readonly(self, observer, evidence, settings, budget, task_request_limit,
+                                                  review=review, directory=directory)
 
         return await preflight(browser, binding, directory, self, review=review if self.teacher else None,
                                execute=execute if self.preview else None)
@@ -295,7 +371,7 @@ async def preflight(browser, binding, directory, run, *, review=None, execute=No
     trace.agent_phase = 'sms_preflight'
     schedule_status = 'SMS_SCHEDULE_IN_FUTURE'
     try:
-        scheduled = verify_future_schedule()
+        scheduled = verify_future_schedule(schedule=run.payload.schedule_datetime) if run.payload else verify_future_schedule()
         trace.agent_event('sms_schedule_in_future', role='controller', scheduled=scheduled.isoformat())
     except V2Stop as error:
         schedule_status = error.code
@@ -314,9 +390,8 @@ async def preflight(browser, binding, directory, run, *, review=None, execute=No
         return {**evidence, 'status': name_status, 'message': 'Exact campaign name already exists. Supply a replacement name.'}
     attestation = (execute is not None and payload is not None
                    and getattr(run, 'operator_confirmed_unused_name', None) == payload.campaign_name
-                   and (name_status in DUPLICATE_CHECK_UNAVAILABLE or name_status == 'CAMPAIGN_NAME_UNUSED'))
-    best_effort = execute is not None and payload is not None and name_status in DUPLICATE_CHECK_UNAVAILABLE
-    if name_status != 'CAMPAIGN_NAME_UNUSED' and not (attestation or best_effort or investigation):
+                   and name_status in DUPLICATE_CHECK_UNAVAILABLE)
+    if name_status != 'CAMPAIGN_NAME_UNUSED' and not (attestation or investigation):
         return {**evidence, 'status': 'SMS_EXACT_NAME_CHECK_BLOCKED',
                 'message': f"Campaigns search could not verify exact name {(payload.campaign_name if payload else CAMPAIGN_NAME)!r}."}
     if attestation:

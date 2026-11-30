@@ -1,0 +1,232 @@
+"""Read-only verification for the protected RCS campaign."""
+import asyncio
+import json
+
+from time import monotonic
+
+from stagehand.rpc_client import RPCError
+
+from browser.observed_control import protected_document
+from browser.protected_tabs import bound_tab_observable
+from modules.rcs.contract import STAGE_FIELDS, approved_values, campaign_route, tenant_route
+from modules.rcs.surface import SURFACE
+from modules.whatsapp.browser_baseline import reject_security_negatives
+from modules.whatsapp.contract import V2Stop
+from modules.whatsapp.destination import cdp_frame_url, navigation_url_difference
+from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
+
+
+class Observer:
+    def __init__(self, browser, binding, payload, *, dashboard):
+        self.browser = browser
+        self.binding = binding
+        self.dashboard = dashboard
+        self.page = browser.page
+        self.stop_code = None
+        self.coherence = []
+        self.last_coherent_document = None
+        self.payload = payload
+        self.browser.setup_binding = binding
+        self.browser.setup_page = browser.page
+        self.blank_document = protected_document(browser)
+        self.session = self.blank_document[:3]
+        previous = browser.guard.navigation_observer
+
+        def watch_navigation(kind, session, url, **kwargs):
+            if (session == binding.session and not self.stop_code and url != 'about:blank'
+                    and kind in ('DOCUMENT_REQUEST', 'DOCUMENT_COMMITTED', 'SAME_DOCUMENT_NAVIGATION')
+                    and not tenant_route(url)):
+                self.stop_code = 'RCS_CAMPAIGN_TENANT_OR_ORIGIN_CHANGED'
+            if previous:
+                previous(kind, session, url, **kwargs)
+
+        browser.guard.navigation_observer = watch_navigation
+        self.stage = 'entry'
+        self.original_ttl = None
+        self.last = {}
+        self.schedule_document = None
+        self.schedule_seen_at = None
+        self.schedule_signature = None
+        self.schedule_unchanged_since = None
+
+    def owned_tab_current(self):
+        browser = self.browser
+        return (browser.page is self.page and browser.setup_page is self.page
+                and browser.setup_binding is self.binding and browser.browser is self.dashboard.browser
+                and self.dashboard.same_owning_session(browser.guard) and not self.stop_code
+                and bound_tab_observable(browser.guard, self.binding))
+
+    def coherence_event(self, state, failed, **details):
+        facts = {'stage': self.stage, 'status': state, 'failed_predicates': failed, **details}
+        ref = self.browser.trace.agent_event('rcs_document_coherence', role='observer', **facts)
+        self.coherence.append({'evidence_ref': ref, **facts})
+
+    def require_owned(self):
+        if self.stop_code:
+            self.coherence_event('STOP', ['campaign_tenant_and_origin_retained'], code=self.stop_code)
+            raise V2Stop(self.stop_code, owner='authorization', unsafe=True)
+        if not self.owned_tab_current():
+            self.coherence_event('STOP', ['confirmed_dashboard_and_campaign_target_retained'])
+            raise V2Stop('RCS_PROTECTED_TAB_OWNERSHIP_CHANGED', owner='browser', unsafe=True)
+
+    async def document_url(self):
+        try:
+            return await self.page.evaluate('location.href')
+        except RPCError as error:
+            message = str(error).casefold()
+            if any(text in message for text in ('execution context was destroyed',
+                    'cannot find context with specified id', 'execution context is not available')):
+                return None
+            raise
+
+    async def protect(self, *, allow_source=None, settling=False):
+        browser = self.browser
+        deadline = monotonic() + (8 if settling else 1)
+        prior_failure = None
+        while True:
+            self.require_owned()
+            await browser.guard.ensure_observable()
+            browser.budget()
+            before = protected_document(browser)
+            # Stagehand's cached URL can omit the fragment on both initial navigation and SPA transitions.
+            first = await self.document_url()
+            response = await browser.guard.send('Page.getFrameTree', session=before[1])
+            frame = response.get('frameTree', {}).get('frame', {})
+            frame_url = cdp_frame_url(frame)
+            active = await browser.browser.context.active_page()
+            last = await self.document_url()
+            self.require_owned()
+            if not active or active.page_id != self.page.page_id:
+                self.coherence_event('STOP', ['sdk_campaign_tab_active'])
+                raise V2Stop('RCS_CAMPAIGN_TAB_NOT_ACTIVE', owner='browser', unsafe=True)
+            differences = navigation_url_difference(last, frame_url) if last != frame_url else []
+            observed_url = frame_url
+            if differences == ['fragment'] and first == last and frame.get('id') == before[4]:
+                # Chromium's frame tree can lag a same-document fragment update.
+                # Read location in the bound top-level document and keep the frame and loader checks.
+                result = await browser.guard.send('Runtime.evaluate', {
+                    'expression': 'location.href', 'returnByValue': True,
+                }, before[1])
+                observed_url = result.get('result', {}).get('value')
+            for address in (first, last, frame_url, observed_url):
+                if address and address != 'about:blank' and not (
+                        tenant_route(address) and browser.policy.permits(address)):
+                    self.coherence_event('STOP', ['tenant_and_origin_match'])
+                    raise V2Stop('RCS_PROTECTED_ROUTE_CHANGED', owner='authorization', unsafe=True)
+
+            entry = self.stage == 'entry'
+            route_ok = bool(last) and (
+                last == 'about:blank' if entry else campaign_route(last, self.stage) or last == allow_source)
+            after = protected_document(browser)
+            checks = {
+                'owned_campaign_target_session_generation': before[:3] == after[:3] == self.session,
+                'protected_document_stable': before == after,
+                'sdk_document_url_available': bool(first and last),
+                'sdk_url_stable': first == last,
+                'cdp_top_frame_url_present': bool(frame_url),
+                'sdk_and_cdp_document_url_agree': bool(observed_url) and last == observed_url,
+                'cdp_top_frame_id_matches': bool(frame.get('id')) and frame['id'] == before[4],
+                'cdp_loader_id_matches': (frame.get('loaderId') or None) == before[5],
+                'approved_stage_route': route_ok,
+                'expected_blank_or_committed_document': (before == self.blank_document) == entry,
+            }
+            failed = [name for name, passed in checks.items() if not passed]
+            if not failed:
+                if not entry:
+                    await reject_security_negatives(browser)
+                    self.require_owned()
+                    if protected_document(browser) != before or await self.document_url() != last:
+                        failed = ['document_stable_during_security_read']
+                if not failed:
+                    document = (*before, last)
+                    if prior_failure is not None:
+                        self.coherence_event('STABILIZED', [], previous_failed_predicates=prior_failure)
+                    elif self.last_coherent_document != document:
+                        self.coherence_event('BOUND', [], generation=before[2], document_generation=before[3])
+                    self.last_coherent_document = document
+                    return document
+            if failed != prior_failure:
+                self.coherence_event('WAIT_READ_ONLY', failed, sdk_cdp_url_differences=differences)
+                prior_failure = failed
+            if monotonic() >= deadline:
+                self.coherence_event('STOP', failed, code='RCS_PROTECTED_DOCUMENT_NOT_COHERENT')
+                raise V2Stop('RCS_PROTECTED_DOCUMENT_NOT_COHERENT', owner='browser', unsafe=True)
+            await asyncio.sleep(.25)
+
+    async def sample(self, *, picker=None, allow_source=None):
+        document = await self.protect(allow_source=allow_source)
+        settings = {'stage': self.stage, 'fields': STAGE_FIELDS[self.stage],
+                    'values': approved_values(self.payload), 'picker': picker}
+        facts = await self.browser.page.evaluate(SURFACE.replace('SETTINGS', json.dumps(settings)))
+        if document != await self.protect(allow_source=allow_source):
+            raise V2Stop('RCS_OBSERVATION_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+        if facts['duplicate']:
+            raise V2Stop('RCS_DUPLICATE_CAMPAIGN_NAME', owner='application', unsafe=True)
+        return facts, document
+
+    @staticmethod
+    def selected(facts, field):
+        return facts['fields'].get(field, {}).get('selected') is True
+
+    def schedule_readiness(self, facts, document):
+        now = monotonic()
+        row = facts['fields'].get('send_later', {})
+        loading = facts['schedule_loading']
+        bound = bool(facts['visible_stage'] and row.get('target'))
+        if document != self.schedule_document:
+            self.schedule_document = document
+            self.schedule_seen_at = now
+            self.schedule_signature = None
+        signature = None
+        if bound and not loading:
+            rect = tuple(round(value) for value in row['rect'].values())
+            signature = (row['control'], row['target'], row['selected'], rect)
+        if signature != self.schedule_signature or self.schedule_unchanged_since is None:
+            self.schedule_signature = signature
+            self.schedule_unchanged_since = now
+        elapsed = now - self.schedule_seen_at
+        stable = signature is not None and now - self.schedule_unchanged_since >= .25
+        return {'ready': elapsed >= 2.5 and stable, 'control_bound_enabled': bound, 'stable': stable,
+                'loading': loading, 'settle_elapsed_seconds': round(elapsed, 3)}
+
+    def readback(self, facts):
+        fields = {key: self.selected(facts, key) for key in STAGE_FIELDS[self.stage]}
+        summary = {key: value for key, value in facts['summary'].items() if key in fields}
+        result = {'stage': self.stage, 'visible': facts['visible_stage'], 'fields': fields,
+                  'bound_controls': list(facts['fields']), 'summary': summary,
+                  'message_populated': facts['message_populated'], 'validation_count': facts['validation_count'],
+                  'summary_status': {key: value for key, value in facts['summary_status'].items() if key in fields},
+                  'ga_diagnostics': facts['ga_diagnostics'],
+                  'setup_popup_count': facts['popup']['count']}
+        self.last = result
+        return result
+
+    def ttl_expiry(self, raw):
+        from datetime import datetime
+
+        if not raw or len(raw) > 72:
+            return None
+        parsed = _parse_display(raw)
+        if parsed:
+            return parsed
+        try:
+            return datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+
+    def preview(self, facts, scheduled):
+        rows = facts['preview']
+        required = ('campaign_name', 'bot_name', 'tags', 'google_analytics_tracking',
+                    'include', 'exclude', 'template_name', 'send_later')
+        fields = {key: rows.get(key) is True for key in required}
+        setup_fields = ('audience_type', 'exclude_enabled')
+        earlier = [key for key in setup_fields if rows.get(key) is None]
+        fields.update({key: rows[key] is True for key in setup_fields if key not in earlier})
+        fields['schedule'] = _parse_display(rows.get('schedule')) == scheduled.replace(tzinfo=None)
+        fields['timezone'] = _zone_matches(rows.get('timezone'), self.payload['schedule']['timezone'])
+        ttl = self.ttl_expiry(rows.get('ttl'))
+        fields['ttl'] = self.original_ttl is not None and ttl == self.original_ttl
+        missing = sorted(field for field, ok in fields.items() if not ok)
+        return {'stage': 'preview', 'visible': facts['visible_stage'], 'fields': fields,
+                'ttl': ttl.isoformat() if ttl else None, 'unverified_fields': missing,
+                'not_displayed_at_preview': earlier, 'preview_verified': facts['visible_stage'] and not missing}

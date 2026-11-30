@@ -760,8 +760,18 @@ def readonly_whatsapp_destination(source,destination,origin):
 class V2BrowserTools:
     """Canonical task tools. Model arguments never contain values or selectors."""
 
-    def __init__(self,browser,payload=None,ui=None,authorization=None,directory=None,*,diagnostic_origin=None):
+    def __init__(self,browser,payload=None,ui=None,authorization=None,directory=None,*,diagnostic_origin=None,channel=None):
         from pathlib import Path
+        self.channel = channel
+        if channel is not None:
+            from types import SimpleNamespace
+            from urllib.parse import urlsplit
+            from modules.whatsapp.contract import ReviewedUI
+
+            payload = channel.payload
+            origin = urlsplit(channel.route)
+            ui = ReviewedUI(origin=f'{origin.scheme}://{origin.netloc}', tenant=payload.tenant)
+            authorization = SimpleNamespace(edits=True, manual_form_test=False, persistence=False)
         self.diagnostic_mode=diagnostic_origin is not None
         if getattr(self,'diagnostic_mode',False):
             from urllib.parse import urlsplit
@@ -790,7 +800,7 @@ class V2BrowserTools:
         self.reviewed_stages=set() if self.diagnostic_mode else set(ui.stage_selectors) if ui.reviewed else set()
         self.observed_bindings={}
         self.preview_identity=None
-        if self.diagnostic_mode:
+        if self.diagnostic_mode or channel is not None:
             self.baseline=None
             return
         from modules.whatsapp.browser_baseline import BrowserBaseline
@@ -810,7 +820,8 @@ class V2BrowserTools:
           if(window.__netcoreV2Guard)return true;window.__netcoreV2Guard=true;
           const deny=e=>{e.preventDefault();e.stopImmediatePropagation();};
           document.addEventListener('click',e=>{const n=e.target.closest('button,a,input[type=submit],[role=button]');
-            if(!n)return;const t=(n.textContent||n.value||'').trim();
+            if(!n)return;const content=(n.textContent||n.value||'').trim();
+            const t=(content||(window.__netcoreRcsGuard?n.getAttribute('aria-label'):'')||'').trim();
             if(/publish|activate|send\s+(test|now)|finish\s+later/i.test(t))return deny(e);
             if((/next\s+step|save|schedule\s+now/i.test(t)||n.type==='submit')&&!window.__netcoreV2Advance){
               const grant=window.__netcoreV2Page1Next;
@@ -838,6 +849,17 @@ class V2BrowserTools:
         from modules.whatsapp.browser_baseline import reject_security_negatives
         from urllib.parse import urlsplit
         if self.terminal:raise V2Stop(self.terminal,owner=getattr(self,'terminal_owner','browser'),unsafe=True)
+        channel = getattr(self, 'channel', None)
+        if channel is not None:
+            document = await channel.protect()
+            if getattr(self, '_protected_route_document', None) != document or self.stage != channel.stage:
+                self.references.clear()
+                self.images.clear()
+                self.observed_bindings.clear()
+                self.ui = self.ui.model_copy(update={'fields': {}, 'stage_selectors': {}})
+                self._protected_route_document = document
+                self.stage = channel.stage
+            return document
         binding = getattr(self.browser, 'setup_binding', None)
         operator_binding = getattr(self, 'operator_setup_binding', None)
         if operator_binding is not None:
@@ -927,11 +949,27 @@ class V2BrowserTools:
             !e.closest('nav,[role=navigation],header,[role=banner],[role=alert],[role=dialog],dialog')&&
             /\bwhats\s*app\b/i.test((e.textContent||'').trim())))()''')
 
-    async def observe(self,*,strategy=None):
+    async def observe(self,*,strategy=None,discovery=False):
         from modules.whatsapp.observation import explore_v2,wait_for_setup_change
         document=await self.protect()
         if strategy:self.observation_strategy=strategy
         strategy=strategy or getattr(self,'observation_strategy',None)
+        if getattr(self, 'channel', None) is not None:
+            data = await self.channel.shared_observation(strategy or 'semantic', discovery=discovery)
+            if await self.protect() != document:
+                from modules.whatsapp.contract import V2Stop
+                raise V2Stop('OBSERVATION_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            bindings = data.pop('bindings')
+            nodes = data.pop('nodes')
+            scope = data.pop('scope_selector')
+            self.ui = self.ui.model_copy(update={'fields': bindings,
+                                                'stage_selectors': {self.stage: scope} if scope else {}})
+            self.reviewed_fields = set(bindings)
+            result = {**data, 'controls': await self.issue_references(nodes)}
+            result['evidence_ref'] = self.browser.trace.agent_event('shared_browser_observation', role='doer',
+                                                                  stage=self.stage, **{k: v for k, v in result.items() if k != 'stage'})
+            self.last_observation = result
+            return result
         extra={'strategy':strategy} if strategy else {}
         campaign_stage = getattr(self, 'campaign_verified_stage', None)
         if campaign_stage == self.stage and campaign_stage in {'audience', 'content'}:
@@ -1032,22 +1070,13 @@ class V2BrowserTools:
             elif data.get('content_preview_selector') and not self.ui.content_preview_selector:
                 patch['content_preview_selector'] = data['content_preview_selector']
         self.ui=self.ui.model_copy(update=patch)
-        self.references={};public=[]
-        for node in data['nodes']:
-            reference=uuid4().hex
-            try:identity=await identify(node['selector'], node['part'], node.get('field'), reference)
-            except SetupStop as error:
-                if error.code!='CONTROL_IDENTITY_NOT_UNIQUE':raise
-                current_proofs.pop(node.get('field'),None)
-                self.observed_bindings.pop(node.get('field'),None)
-                self.browser.trace.agent_event('observation_control_skipped',role='observer',
-                    stage=self.stage,reason=error.code,field_bound=False)
-                continue
-            self.references[reference]={**node,'identity':identity,'stage':self.stage}
-            public.append({'reference':reference,**{k:node[k] for k in
-                ('field','part','tag','role','type','label','enabled','expanded','exact','create',
-                 'selected_exact','checked','value_present','selected_count','invalid',
-                 'validation_error_present','option_facts') if k in node}})
+        def skip_ambiguous(node, error):
+            current_proofs.pop(node.get('field'), None)
+            self.observed_bindings.pop(node.get('field'), None)
+            self.browser.trace.agent_event('observation_control_skipped', role='observer',
+                                           stage=self.stage, reason=error.code, field_bound=False)
+
+        public = await self.issue_references(data['nodes'], identify=identify, skipped=skip_ambiguous)
         result={'stage':self.stage,'stage_visible':data['stage_visible'],'controls':public,
             'truncated':data.get('truncated',False),'pending_write':self.pending_write,
             'read_only_discovery':self.read_only,'field_evidence':sorted(current_proofs),
@@ -1160,6 +1189,28 @@ class V2BrowserTools:
         if value_present is False:return 'EMPTY'
         return 'UNKNOWN_REDACTED'
 
+    async def issue_references(self, nodes, *, identify=None, skipped=None):
+        self.references = {}
+        public = []
+        for node in nodes:
+            reference = uuid4().hex
+            try:
+                identity = (await identify(node['selector'], node['part'], node.get('field'), reference)
+                            if identify else await observed_node(self.browser, node['selector']))
+            except SetupStop as error:
+                if error.code != 'CONTROL_IDENTITY_NOT_UNIQUE':
+                    raise
+                if skipped:
+                    skipped(node, error)
+                continue
+            self.references[reference] = {**node, 'identity': identity, 'stage': self.stage}
+            public.append({'reference': reference, **{key: node[key] for key in (
+                'field', 'part', 'tag', 'role', 'type', 'label', 'enabled', 'expanded', 'exact', 'create',
+                'closed', 'selected_exact', 'checked', 'evidence', 'kind', 'value_present', 'selected_count',
+                'invalid', 'validation_error_present', 'option_facts', 'in_viewport',
+                'permitted_preparation') if key in node}})
+        return public
+
     async def control_state(self,reference,entry):
         from modules.whatsapp.contract import V2Stop
         document=await self.protect()
@@ -1183,6 +1234,7 @@ class V2BrowserTools:
           const checked=typeof e.checked==='boolean'?e.checked:
             e.getAttribute('aria-checked')==='true'?true:e.getAttribute('aria-checked')==='false'?false:null;
           return {tag:e.tagName,role:e.getAttribute('role'),type:e.type||null,label,visible,
+            in_viewport:visible&&rect.right>0&&rect.bottom>0&&rect.left<innerWidth&&rect.top<innerHeight,
             enabled:!e.disabled&&!e.readOnly&&e.getAttribute('aria-disabled')!=='true'&&!e.closest('[inert]'),
             checked:e.type==='checkbox'||e.type==='radio'||['checkbox','switch','radio'].includes(e.getAttribute('role'))?checked:null,
             expanded:e.getAttribute('aria-expanded')==='true',value_present:valuePresent,
@@ -1214,6 +1266,10 @@ class V2BrowserTools:
             'selected_count':raw.get('selected_count') if type(raw.get('selected_count')) is int else None,
             'invalid':raw.get('invalid') is True,
             'validation_error_present':raw.get('validation_error_present') is True}
+        if getattr(self, 'channel', None) is not None and 'evidence' in entry:
+            result['evidence'] = entry['evidence']
+        if getattr(self, 'channel', None) is not None:
+            result['in_viewport'] = raw.get('in_viewport') is True
         result['evidence_ref']=self.browser.trace.agent_event('control_state_readback',
             role='observer' if self.browser.trace.agent_phase=='observer' else 'doer',
             result={k:v for k,v in result.items() if k!='reference'},
@@ -1279,6 +1335,9 @@ class V2BrowserTools:
         from modules.whatsapp.contract import V2Stop
         await self.protect();entry=self.references.get(reference)
         if not entry or entry['stage']!=self.stage:raise V2Stop('FRESH_OBSERVED_REFERENCE_REQUIRED',owner='recognition')
+        if entry.get('basis') == 'discovery':
+            await self.channel.validate_shared_reference(entry)
+            return entry, None
         if await observed_node(self.browser,entry['selector'])!=entry['identity']:
             if (self.stage == 'content' and getattr(self, 'campaign_verified_stage', None) == 'content'
                     and entry.get('field') == 'template' and entry.get('part') == 'option'):
@@ -1290,6 +1349,9 @@ class V2BrowserTools:
                     or entry.get('field') != 'audience_type' or entry.get('part') != 'control'):
                 raise V2Stop('TARGET_NOT_VISIBLE',owner='recognition')
             loc = await self.audience_radio_label(entry)
+        if getattr(self, 'channel', None) is not None:
+            await self.channel.validate_shared_reference(entry)
+            return entry, loc
         if entry.get('field'):
             binding=await self.verify_binding(entry['field'])
             stage_template = (self.stage == 'content' and entry['field'] == 'template'
@@ -1327,17 +1389,13 @@ class V2BrowserTools:
     async def audience_radio_label(self, entry):
         from modules.whatsapp.contract import V2Stop
         from modules.whatsapp.page1_transition import CAMPAIGN_DOM
-        from modules.whatsapp.observation import V2_LABEL_HELPERS
+        from modules.whatsapp.observation import CAMPAIGN_RADIO_LABEL_HELPER, V2_LABEL_HELPERS
 
         settings = {'input': entry['selector'], 'scope': self.ui.stage_selectors['audience'],
                     'value': self.payload.audience_type}
-        expression = (r'''(s=>{''' + V2_LABEL_HELPERS + CAMPAIGN_DOM + r'''
-          const input=one(s.input), scope=one(s.scope);
-          if(input?.type!=='radio'||!scope?.contains(input)||input.disabled||input.matches(':disabled'))return null;
-          const labels=[...input.labels].filter(e=>scope.contains(e)&&actionable(e)&&e.control===input&&
-            e.innerText.replace(/\s+/g,' ').trim()===s.value&&!e.querySelector('a,button,select,textarea')&&
-            [...e.querySelectorAll('input')].every(n=>n===input));
-          return labels.length===1?cssPath(labels[0]):null;
+        expression = (r'''(s=>{''' + V2_LABEL_HELPERS + CAMPAIGN_DOM + CAMPAIGN_RADIO_LABEL_HELPER + r'''
+          const label=campaignRadioLabel(one(s.input),one(s.scope),s.value);
+          return label?cssPath(label):null;
         })(SETTINGS)''').replace('SETTINGS', json.dumps(settings))
         selector = await self.browser.page.evaluate(expression)
         if not selector:
@@ -1355,6 +1413,9 @@ class V2BrowserTools:
 
     async def authorize_write(self):
         from modules.whatsapp.contract import V2Stop
+        if getattr(self, 'channel', None) is not None:
+            await self.channel.authorize_shared_write()
+            return
         draft = getattr(self, 'draft_approval', None)
         if draft is not None:
             draft.require(self, self.stage)
@@ -1455,10 +1516,46 @@ class V2BrowserTools:
             if (self.last_observation.get('ga_card_evidence') or {}).get('advanced_regions') == 1:
                 return
 
-    async def screenshot(self):
+    async def screenshot(self, reference=None):
         import struct
         from time import monotonic
         from modules.whatsapp.contract import V2Stop
+        if getattr(self, 'channel', None) is not None:
+            self.images = {}
+            document = await self.protect()
+            stale_focus = False
+            try:
+                capture = await self.channel.shared_screenshot(reference)
+            except V2Stop as error:
+                if (not reference or error.unsafe or error.owner != 'recognition' or error.code not in {
+                        'FRESH_OBSERVED_REFERENCE_REQUIRED', 'SMS_SHARED_REFERENCE_STALE'}):
+                    raise
+                if await self.protect() != document:
+                    raise V2Stop('SCREENSHOT_DOCUMENT_CHANGED', owner='browser', unsafe=True) from error
+                stale_focus = True
+                capture = await self.channel.shared_screenshot(None)
+            if not capture:
+                raise V2Stop('SMS_PROTECTED_CROP_UNAVAILABLE', owner='recognition')
+            png, shot = capture
+            if await self.protect() != document or shot['document'] != document:
+                raise V2Stop('SCREENSHOT_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            x, y, width, height, _ = shot['region']
+            scroll_x, scroll_y = shot['scroll']
+            key = uuid4().hex
+            pixel_width, pixel_height = shot['size']
+            actionable = not stale_focus and not shot.get('diagnostic_only')
+            stage_view = bool(not stale_focus and shot.get('stage_view'))
+            self.images = {key: {'document': document, 'time': monotonic(), 'width': pixel_width,
+                                 'height': pixel_height, 'geometry': {'x': x, 'y': y, 'width': width,
+                                 'height': height, 'scrollX': scroll_x, 'scrollY': scroll_y},
+                                 'stage_view': shot if stage_view else None, 'lifetime': 20 if stage_view else 8}} if actionable or stage_view else {}
+            metadata = {'width': pixel_width, 'height': pixel_height, 'visual_click_allowed': actionable,
+                        'stage_pointer_allowed': stage_view, 'storage': 'TRANSIENT_REDACTED_IMAGE'}
+            if stale_focus:
+                metadata['focus_status'] = 'STALE_REFERENCE_STAGE_FALLBACK'
+            if actionable or stage_view:
+                metadata.update(screenshot_id=key, expires_seconds=20 if stage_view else 8)
+            return metadata, base64.b64encode(png).decode('ascii')
         if getattr(self,'diagnostic_mode',False):
             raise V2Stop('READONLY_DIAGNOSTIC_SCREENSHOT_NOT_AUTHORIZED',owner='authorization')
         if not self.authorization.vision or not self.ui.visual_scope_selector or not self.ui.stage_selectors.get(self.stage):
@@ -1483,6 +1580,121 @@ class V2BrowserTools:
             'storage':'TRANSIENT_IMAGE_NOT_PERSISTED'}
         metadata['evidence_ref']=self.browser.trace.agent_event('scoped_screenshot',result=metadata)
         return metadata,result['data']
+
+    async def visual_stage_input(self, data, event):
+        from time import monotonic
+        from modules.sms.picker_preparation import current_picker
+        from modules.sms.vision import STAGE_CROP
+        from modules.whatsapp.contract import V2Stop
+
+        channel = self.channel
+        shot = self.images.get(data.screenshot_id, {})
+        view = shot.get('stage_view')
+        document = await self.protect()
+        if not view or monotonic() - shot['time'] > 20 or shot['document'] != document:
+            raise V2Stop('STALE_SCREENSHOT', owner='recognition')
+        facts, bound = await channel.snapshot()
+        picker = await current_picker(channel, document) if channel.stage == 'content' else None
+        scope = picker['selector'] if picker else facts.get('discovery_anchor')
+        if (bound != document or not scope or view['popup'] != scope
+                or await observed_node(self.browser, scope) != view['identity']):
+            raise V2Stop('SCREENSHOT_STAGE_SCOPE_CHANGED', owner='recognition')
+        region = await self.browser.page.evaluate(STAGE_CROP.replace('SELECTOR', json.dumps(scope)))
+        viewport = await self.browser.page.evaluate('[innerWidth,innerHeight,scrollX,scrollY]')
+        if region != view['region'] or tuple(viewport) != (*view['viewport'], *view['scroll']):
+            raise V2Stop('SCREENSHOT_VIEWPORT_CHANGED', owner='recognition')
+        if await self.protect() != document or monotonic() - shot['time'] > 20:
+            raise V2Stop('STALE_SCREENSHOT', owner='recognition')
+
+        if data.action == 'key':
+            focus = await self.browser.page.evaluate(r'''(q=>{
+                const r=document.querySelector(q),n=document.activeElement;
+                return {inside:!!r?.contains(n), neutral:n===document.body || n===r};
+            })(''' + json.dumps(scope) + ')')
+            if data.key == 'Escape':
+                if not picker or not focus['inside']:
+                    raise V2Stop('SMS_KEY_REQUIRES_OWNED_PICKER_FOCUS', owner='recognition')
+                await channel.authorize_shared_write()
+                self.images.clear()
+                await self.dispatch_action(event, lambda: self.browser.page.key_press(data.key))
+                for _ in range(8):
+                    if not await current_picker(channel, document):
+                        after, bound = await channel.snapshot()
+                        if bound == document and all(after['fields'].get(field, {}).get('matched') is True
+                                for field in ('channel', 'sender_id', 'custom_domain')):
+                            channel.terminal = False
+                            return {'picker_closed': True}
+                    await asyncio.sleep(.15)
+                raise V2Stop('SMS_PICKER_DISMISSAL_UNVERIFIED', owner='observer', unsafe=True)
+            if not focus['neutral']:
+                raise V2Stop('SMS_KEY_REQUIRES_NEUTRAL_FOCUS', owner='recognition')
+            self.images.clear()
+            await self.browser.page.key_press(data.key)
+            await asyncio.sleep(.18)
+            if await self.protect() != document:
+                raise V2Stop('SCREENSHOT_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            after = await self.browser.page.evaluate('[scrollX,scrollY]')
+            event.update(attempted=True, progress=after != viewport[2:])
+            return {'scrolled': event['progress'], 'before': viewport[2:], 'after': after}
+
+        if not 0 <= data.x < shot['width'] or not 0 <= data.y < shot['height']:
+            raise V2Stop('COORDINATES_OUT_OF_BOUNDS', owner='recognition')
+        x, y, width, height, _ = region
+        point = (x + data.x * width / shot['width'], y + data.y * height / shot['height'])
+        template = facts['fields'].get('template', {}) if channel.stage == 'content' else {}
+        opener = template.get('gallery_search_toggle') if not template.get('gallery_search', {}).get('search_count') else None
+        targets = [*template.get('pagination', ()), *([opener] if opener else [])]
+        settings = {'scope': scope, 'x': point[0], 'y': point[1], 'targets': targets, 'delta': data.delta_y}
+        probe = r'''(s=>{
+          const root=document.querySelector(s.scope),hit=document.elementFromPoint(s.x,s.y);
+          if(!root?.contains(hit) || hit.closest('iframe,[inert],[aria-hidden=true],input[type=password]'))return null;
+          let scroller=hit;
+          while(scroller && scroller!==document.body && !(
+              /^(auto|scroll|overlay)$/.test(getComputedStyle(scroller).overflowY) &&
+              scroller.scrollHeight>scroller.clientHeight+1))scroller=scroller.parentElement;
+          const nested=!!scroller&&scroller!==document.body&&scroller!==document.scrollingElement;
+          if(!nested)scroller=document.scrollingElement;
+          const top=scroller.scrollTop,max=scroller.scrollHeight-scroller.clientHeight;
+          return {nested,top,max,can_scroll:s.delta<0 ? top>0 : top<max-1,
+            target:s.targets.find(q=>document.querySelector(q)?.contains(hit)) || null};
+        })(''' + json.dumps(settings) + ')'
+        before = await self.browser.page.evaluate(probe)
+        if not before or await self.protect() != document or monotonic() - shot['time'] > 20:
+            raise V2Stop('VISUAL_TARGET_NOT_CONFIRMED', owner='recognition')
+        self.images.clear()
+        if data.gesture == 'click':
+            if not before['target']:
+                raise V2Stop('SMS_VISUAL_CLICK_ACTION_UNVERIFIED', owner='recognition')
+            if before['target'] == opener:
+                entry = {'selector': opener, 'identity': await observed_node(self.browser, opener),
+                         'scope': scope, 'scope_id': view['identity'], 'document': document,
+                         'basis': 'discovery', 'field': 'template', 'preparation': 'opener'}
+                result = await channel.prepare_picker('click', entry, lambda op: self.dispatch_action(event, op),
+                                                     click_at=point)
+                result['observation'] = await self.observe(strategy='dom', discovery=True)
+                return result
+            return await channel.visual_gallery_click(facts, document, before['target'], point,
+                                                      lambda op: self.dispatch_action(event, op))
+        if data.gesture == 'wheel' and not before['can_scroll']:
+            return {'scrolled': False, 'nested': before['nested'], 'at_limit': True}
+        event.update(attempted=True, valid_approach=True)
+        if data.gesture == 'move':
+            await self.browser.page.hover(*point)
+        else:
+            await self.browser.page.scroll(*point, 0, data.delta_y)
+        if await self.protect() != document:
+            raise V2Stop('SCREENSHOT_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+        if data.gesture == 'move':
+            return {'hovered': True}
+        for _ in range(4):
+            await asyncio.sleep(.12)
+            after = await self.browser.page.evaluate(probe)
+            if not after or after['top'] != before['top']:
+                break
+        moved = bool(after and after['top'] != before['top'])
+        event['progress'] = moved
+        return {'scrolled': moved, 'nested': before['nested'], 'before': before['top'],
+                'after': after['top'] if after else None, 'at_limit': bool(after and not after['can_scroll'])}
 
     async def records(self,*,on_login=False):
         """Independent reviewed GET, reduced in-page; never export response bodies."""
@@ -1528,9 +1740,13 @@ class V2BrowserTools:
             raise V2Stop('READONLY_DIAGNOSTIC_NO_PERSISTENCE',owner='authorization')
         import hashlib
         from pathlib import Path
-        from app.config import ROOT
+        from app.config import PRIVATE_STATE, ROOT
         key=hashlib.sha256((self.ui.tenant+'\0'+self.payload.campaign_name).encode()).hexdigest()
-        path=ROOT/'outputs'/'whatsapp-v2'/'persistence'/(key+'.json')
+        relative=Path('whatsapp-v2')/'persistence'/(key+'.json')
+        path=PRIVATE_STATE/relative
+        if (ROOT/'outputs'/relative).exists():
+            from modules.whatsapp.contract import V2Stop
+            raise V2Stop('PRIOR_PERSISTENT_WRITE_UNCERTAIN',owner='uncertain_write',unsafe=True)
         path.parent.mkdir(parents=True,exist_ok=True)
         if path.exists():
             previous=json.loads(path.read_text())
@@ -1671,8 +1887,10 @@ class V2BrowserTools:
         from modules.whatsapp.observer import deterministic_readback
         from time import monotonic
         diagnostic=getattr(self,'diagnostic_mode',False)
+        channel=getattr(self,'channel',None)
         manual=getattr(getattr(self,'authorization',None),'manual_form_test',False)
-        active_fields = getattr(self, 'ga_setup_fields', None) or STAGE_FIELDS[self.stage]
+        active_fields = (channel.shared_fields() if channel is not None else
+                         getattr(self, 'ga_setup_fields', None) or STAGE_FIELDS[self.stage])
         try:
             data = self.action_schema().model_validate(arguments)
         except (ValueError, TypeError):
@@ -1683,16 +1901,21 @@ class V2BrowserTools:
             if entry and data.action in V2_CAPABILITIES:
                 field=data.field or entry.get('field')
                 try:
-                    if field not in active_fields or data.field and data.field!=entry.get('field'):
-                        raise V2Stop('FIELD_REFERENCE_SCOPE_MISMATCH',owner='authorization')
-                    binding=self.binding(field)
-                    validate_v2_capability(data.action,binding.kind,entry.get('part'))
+                    if channel and entry.get('basis') == 'discovery':
+                        if (channel.picker_preparation_action(entry) != data.action or data.screenshot_id
+                                or data.field and data.field != entry.get('field')):
+                            raise V2Stop('SMS_DISCOVERY_REFERENCE_READ_ONLY', owner='authorization')
+                    else:
+                        if field not in active_fields or data.field and data.field!=entry.get('field'):
+                            raise V2Stop('FIELD_REFERENCE_SCOPE_MISMATCH',owner='authorization')
+                        binding=self.binding(field)
+                        validate_v2_capability(data.action,binding.kind,entry.get('part'))
                 except V2Stop as error:
                     self.browser.trace.agent_event('browser_action_rejected',role='doer',tool='browser_action',
                         error=error.code,field=field,browser_interaction=False)
                     return {'ok':False,'error':error.code,'owner':error.owner,'retry_safe':True},None
         image_data=None;result=None;started=monotonic()
-        event={'id':str(len(self.events)),'stage':self.stage,'action':data.action,
+        event={'id':str(len(self.events)),'stage':channel.stage if channel else self.stage,'action':data.action,
             'field':getattr(data,'field',None),'method':'visual' if getattr(data,'screenshot_id',None) or data.action=='screenshot' else 'semantic',
             'preparation':'DIRECT','attempted':False,'valid_approach':False,'ok':False,'progress':False,
             'arguments':self.browser.trace.safe_tool_arguments('browser_action',arguments),'evidence_refs':[]}
@@ -1701,7 +1924,12 @@ class V2BrowserTools:
         self.events.append(event)
         async with self.lock:
             try:
-                async with asyncio.timeout(getattr(self,'operation_timeout_ms',10000)/1000):
+                timeout_ms = getattr(self, 'operation_timeout_ms', 10000)
+                if channel and channel.stage == 'audience' and data.action in {'click', 'search', 'select'}:
+                    timeout_ms += 7000
+                if channel and channel.stage in {'content', 'schedule'} and data.action == 'screenshot':
+                    timeout_ms += 10000
+                async with asyncio.timeout(timeout_ms / 1000):
                     if getattr(self, 'terminal', None):
                         raise V2Stop(self.terminal, owner=getattr(self, 'terminal_owner', 'browser'),
                                      unsafe=getattr(self, 'terminal_unsafe', True))
@@ -1728,7 +1956,7 @@ class V2BrowserTools:
                     elif data.action in {'observe','dom'}:
                         method='dom' if data.action=='dom' else 'semantic'
                         event.update(method=method,approach=method,valid_approach=True,attempted=True)
-                        result=await self.observe(strategy=method)
+                        result=await self.observe(strategy=method, discovery=True) if channel else await self.observe(strategy=method)
                         unresolved=result.get('unresolved_fields',[])
                         for missing in unresolved:
                             self.failed_approaches.setdefault((self.stage,missing),set()).add('discovery:'+method)
@@ -1743,18 +1971,39 @@ class V2BrowserTools:
                         event['progress']=bool(result.get('field_evidence'))
                         if unresolved:
                             result={**result,'recognition_status':'PARTIAL' if event['progress'] else 'UNRESOLVED',
-                                'permitted_next_operations':['dom' if method=='semantic' else 'observe','wait','inspect'],
+                                'permitted_next_operations':['dom' if method=='semantic' else 'observe','wait','inspect'] +
+                                    (['scroll', 'screenshot'] if channel else []),
                                 'remaining_predicates':unresolved}
                     elif not diagnostic and data.action=='wait':
                         from modules.whatsapp.observation import wait_for_setup_change
                         await wait_for_setup_change(self.browser)
-                        result=await self.observe()
-                    elif not diagnostic and data.action=='screenshot':result,image_data=await self.screenshot()
+                        result=await self.observe(discovery=True) if channel else await self.observe()
+                    elif not diagnostic and data.action=='screenshot':
+                        result,image_data=await self.screenshot(data.reference) if channel else await self.screenshot()
+                    elif channel and data.action in {'pointer', 'key'}:
+                        result = await self.visual_stage_input(data, event)
+                    elif channel and data.action == 'scroll' and (not data.reference or
+                            self.references.get(data.reference, {}).get('basis') == 'discovery'):
+                        self.images.clear()
+                        result = await channel.scroll_discovery(data.reference, data.delta_y)
+                        event.update(progress=result['scrolled'], valid_approach=True, approach='scoped_scroll',
+                                     scroll_sample=result)
+                    elif (channel and entry and data.action in {'click', 'search'}
+                          and channel.picker_preparation_action(entry) == data.action):
+                        event.update(field=entry['field'], basis='discovery', target_part=entry['preparation'],
+                                     approach='owned_picker_preparation')
+                        result = await channel.prepare_picker(data.action, entry,
+                                                              lambda operation: self.dispatch_action(event, operation))
+                        event['progress'] = True
+                        result['observation'] = await self.observe(strategy='dom', discovery=True)
                     elif not diagnostic and data.action=='navigate':result=await self.navigate_readonly(data.reference,event)
                     elif not diagnostic:
                         entry,loc=await self.resolve(data.reference)
                         field=data.field or entry.get('field')
                         event['field']=field
+                        if channel:
+                            event['basis'] = entry.get('basis')
+                            event['target_part'] = entry.get('part')
                         event['preparation']=self.preparations.get((self.stage,field),'DIRECT')
                         if event['method']!='visual' and (event['preparation']=='DOM' or getattr(self,'observation_strategy',None)=='dom'):
                             event['method']='dom'
@@ -1781,9 +2030,15 @@ class V2BrowserTools:
                             if field not in active_fields:raise V2Stop('CURRENT_STAGE_FIELD_REQUIRED',owner='authorization')
                             validate_v2_capability(data.action,self.binding(field).kind,entry['part'])
                         if data.action in {'inspect','options'}:
-                            result=await self.inspect_options(entry) if data.action=='options' else await self.control_state(data.reference,entry)
-                        elif data.action=='verify':result=await deterministic_readback(self,[field])
+                            if entry.get('basis') == 'discovery':
+                                result = await channel.inspect_discovery(entry)
+                            else:
+                                result = await self.inspect_options(entry) if data.action == 'options' else await self.control_state(data.reference,entry)
+                        elif data.action=='verify':
+                            result=await channel.shared_readback() if channel else await deterministic_readback(self,[field])
                         elif data.action=='scroll':
+                            if channel:
+                                self.images.clear()
                             before=await self.browser.page.evaluate('(q=>{const r=document.querySelector(q).getBoundingClientRect();return [scrollX,scrollY,r.x,r.y]})('+json.dumps(entry['selector'])+')')
                             if data.delta_y is None:
                                 await self.browser.guard.send('DOM.scrollIntoViewIfNeeded',{'backendNodeId':entry['identity'][-1]},entry['identity'][1])
@@ -1826,12 +2081,27 @@ class V2BrowserTools:
                                     and event.get('verification', {}).get('actual_match') is True
                                     for event in self.events):
                                     raise V2Stop('WRITE_AND_VERIFY_CAMPAIGN_NAME_FIRST', owner='recognition')
-                            if self.mutations >= 1:
+                            if channel is None and self.mutations >= 1:
                                 raise V2Stop('TURN_MUTATION_LIMIT', owner='controller')
                             if not field or field not in active_fields or entry.get('create'):raise V2Stop('UNAUTHORIZED_CONTROL',owner='authorization')
                             if not self.authorization.edits or not entry['enabled']:raise V2Stop('CONTROL_NOT_ACTIONABLE',owner='authorization')
                             await self.authorize_write()
                             entry,loc=await self.resolve(data.reference)
+                            dismiss_sms_picker = False
+                            sms_picker_before = None
+                            if channel:
+                                dismiss_sms_picker = await channel.prepare_shared_operation(data.action, entry)
+                                if dismiss_sms_picker:
+                                    if data.screenshot_id:
+                                        raise V2Stop('SMS_AUDIENCE_DISMISSAL_USE_CURRENT_REFERENCE', owner='recognition')
+                                    result = await channel.dismiss_audience_popup(
+                                        entry['trigger_id'], lambda operation: self.dispatch_action(event, operation))
+                                    event.update(ok=True, progress=result['picker_closed'])
+                                    self.images.clear()
+                                    return {'ok': True, **result}, None
+                                if channel.stage == 'content' and data.action == 'click' and entry['part'] == 'control':
+                                    sms_picker_before = await channel.content_picker_checkpoint()
+                                    await channel.validate_shared_reference(entry)
                             current=await self.browser.page.evaluate('(q=>{const e=document.querySelector(q);return !!e&&!e.disabled&&!e.readOnly&&!e.matches(":disabled")&&!e.closest("[inert],[aria-disabled=true]")})('+json.dumps(entry['selector'])+')')
                             if current is not True:raise V2Stop('CONTROL_NOT_CURRENTLY_ENABLED',owner='recognition')
                             if data.action=='click' and entry['part'] not in {'control','search'}:raise V2Stop('USE_EXACT_OPTION_SELECTION',owner='authorization')
@@ -1840,7 +2110,7 @@ class V2BrowserTools:
                                 raise V2Stop('TEXT_INPUT_KIND_NOT_SUPPORTED',owner='recognition')
                             campaign_picker = (getattr(self, 'campaign_verified_stage', None) == self.stage
                                 and field in {'include_audience', 'exclude_audience', 'template'})
-                            if (data.action=='select' and self.ui.fields[field].kind=='combobox'
+                            if (channel is None and data.action=='select' and self.ui.fields[field].kind=='combobox'
                                     and getattr(self, 'page1_current_field', None) != 'tag' and not campaign_picker):
                                 # A popup option that disappears on selection cannot
                                 # independently prove the resulting selected state.
@@ -1873,7 +2143,7 @@ class V2BrowserTools:
                                 raise V2Stop('NATIVE_OPEN_ALREADY_ATTEMPTED_INSPECT_OR_SELECT',owner='recognition')
                             before_field = None
                             if value_change:
-                                before_state = await deterministic_readback(self, [field])
+                                before_state = await channel.shared_readback() if channel else await deterministic_readback(self, [field])
                                 before_field = before_state['fields'].get(field)
                                 if (getattr(self, 'mcp_campaign_name_write', False)
                                         and before_state.get('observed_states', {}).get('campaign_name', {}).get('state') != 'EMPTY'):
@@ -1890,7 +2160,7 @@ class V2BrowserTools:
                                 self.mutations += 1
                             if data.screenshot_id:
                                 shot=self.images.get(data.screenshot_id)
-                                if not shot or monotonic()-shot['time']>8 or shot['document']!=await self.protect():raise V2Stop('STALE_SCREENSHOT',owner='recognition')
+                                if not shot or monotonic()-shot['time']>shot.get('lifetime',8) or shot['document']!=await self.protect():raise V2Stop('STALE_SCREENSHOT',owner='recognition')
                                 import math
                                 if not all(math.isfinite(v) for v in (data.x,data.y)) or not (0<=data.x<shot['width'] and 0<=data.y<shot['height']):raise V2Stop('COORDINATES_OUT_OF_BOUNDS')
                                 geometry=shot['geometry']
@@ -1901,8 +2171,8 @@ class V2BrowserTools:
                                 hit=await self.browser.page.evaluate('(s=>{const e=document.querySelector(s.q),h=document.elementFromPoint(s.x,s.y);return !!e&&(e===h||e.contains(h))})('+json.dumps({'q':entry['selector'],'x':x,'y':y})+')')
                                 if hit is not True:raise V2Stop('VISUAL_TARGET_NOT_CONFIRMED',owner='recognition')
                                 await self.resolve(data.reference)
-                                if monotonic()-shot['time']>8:raise V2Stop('STALE_SCREENSHOT',owner='recognition')
-                                event['valid_approach']=True;event['attempted']=True;await self.browser.page.click(x,y)
+                                if monotonic()-shot['time']>shot.get('lifetime',8):raise V2Stop('STALE_SCREENSHOT',owner='recognition')
+                                await self.dispatch_action(event, lambda: self.browser.page.click(x,y))
                             elif data.action=='click':
                                 event['valid_approach']=True;event['attempted']=True
                                 if event['method']=='keyboard':
@@ -1930,10 +2200,10 @@ class V2BrowserTools:
                                         await self.browser.page.key_press('Enter')
                                     else:
                                         event['attempted']=False
-                                elif event['method']=='dom':
+                                elif event['method']=='dom' and channel is None:
                                     await loc.send_click_event(bubbles=True,cancelable=True,composed=True,
                                         timeout=getattr(self,'operation_timeout_ms',3000))
-                                else:await loc.click(timeout=getattr(self,'operation_timeout_ms',3000))
+                                else:await self.dispatch_action(event, lambda: loc.click(timeout=getattr(self,'operation_timeout_ms',3000)))
                             if data.action=='click' and self.ui.fields[field].kind=='native_select':self.native_open_attempts.add((self.stage,field))
                             if data.action in {'type','search'}:
                                 value=self.expected_value(field)
@@ -1958,7 +2228,7 @@ class V2BrowserTools:
                                     for selector,text,identity in prepared:
                                         target=await stagehand_locator(self.browser,selector,identity)
                                         event['valid_approach']=True;event['attempted']=True;await target.fill(text,timeout=getattr(self,'operation_timeout_ms',3000))
-                                elif field=='campaign_name' and data.action=='type' and not self.authorization.manual_form_test:
+                                elif channel is None and field=='campaign_name' and data.action=='type' and not self.authorization.manual_form_test:
                                     from modules.whatsapp.browser_baseline import field_reference
                                     discovery=await self.baseline.discover()
                                     reference=field_reference(discovery,'campaign_name')
@@ -1969,23 +2239,32 @@ class V2BrowserTools:
                                 elif (data.action == 'search' and field == 'tag' and
                                       getattr(self, 'page1_current_field', None) == 'tag' and before_search == value):
                                     pass  # The verified Page 1 picker search already matches.
+                                elif data.action == 'search' and channel and before_search == value:
+                                    pass  # Keep the current owned search when its value already matches.
                                 else:
                                     if field=='schedule_datetime':value=self.payload.scheduled_local().strftime(self.ui.fields[field].datetime_format)
-                                    event['valid_approach']=True;event['attempted']=True;await loc.fill(value,timeout=getattr(self,'operation_timeout_ms',3000))
+                                    await self.dispatch_action(event, lambda: loc.fill(value,timeout=getattr(self,'operation_timeout_ms',3000)))
                             elif data.action=='select':
                                 await self.select(entry,loc,field,event)
                                 if field=='waba':self.waba_selected=True
                             elif data.action!='click':raise V2Stop('UNSUPPORTED_ACTION',owner='tool')
                             self.images.clear()
                             if data.action in {'type','select'}:
-                                current_observation = await self.observe()
-                                result=await deterministic_readback(self,[field])
+                                current_observation = None if channel else await self.observe()
+                                if channel and event['attempted']:
+                                    await channel.finish_mutation('browser_' + data.action, field)
+                                    event['observer_action_ref'] = channel.actions[-1][-1]
+                                result=await channel.shared_readback() if channel else await deterministic_readback(self,[field])
                                 if result['fields'].get(field) is not True:raise V2Stop('FIELD_WRITE_UNCERTAIN_NO_RETRY',owner='uncertain_write',unsafe=True)
                                 event['progress']=before_field is not True
                                 if manual:
-                                    result['observation'] = current_observation
+                                    result['observation'] = current_observation or await self.observe()
                             elif data.action=='search':
                                 if await loc.input_value(timeout=2000)!=self.expected_value(field):raise V2Stop('SEARCH_READBACK_FAILED',owner='recognition')
+                                if channel:
+                                    await channel.validate_shared_reference(entry)
+                                    if field == 'include_audience':
+                                        await channel.audience_selection_evidence('after-search')
                                 event['progress']=before_search!=self.expected_value(field)
                                 self.preparations[(self.stage,field)]='SEARCHED_EXISTING'
                                 result={'search_text_verified':True,'selection_verified':False}
@@ -1994,7 +2273,7 @@ class V2BrowserTools:
                                 result={'focused':focused is True,'selection_verified':False}
                                 if not focused:raise V2Stop('INPUT_FOCUS_NOT_VERIFIED',owner='recognition')
                             else:
-                                attempts = 3 if field in {'waba','template'} and getattr(self, 'page1_current_field', None) == field else 1
+                                attempts = 6 if channel else 3 if field in {'waba','template'} and getattr(self, 'page1_current_field', None) == field else 1
                                 for poll in range(attempts):
                                     if poll:
                                         await asyncio.sleep(.25)
@@ -2006,16 +2285,43 @@ class V2BrowserTools:
                                 event['progress']=(opened and not entry['expanded']) or (options and not entry['expanded'])
                                 if opened or options:
                                     self.preparations[(self.stage,field)]='DROPDOWN_OPENED'
+                                    if channel and field == 'include_audience':
+                                        await channel.capture_audience_crop('after-open')
                                 if field=='waba' and (opened or options or self.ui.fields[field].kind=='native_select'):
                                     self.waba_opened=True
                                 result={'interaction_returned':True,'dropdown_open_verified':opened or options,
                                     'selection_verified':False,'observation':fresh}
+                                if channel and field == 'include_audience':
+                                    result['observation'] = {**fresh, 'controls': [control for control in fresh['controls']
+                                        if control.get('field') == field and
+                                        (control.get('part') in {'control', 'search'} or control.get('exact'))]}
+                                if not (opened or options) and sms_picker_before:
+                                    after = await channel.content_picker_checkpoint()
+                                    unchanged = after and after[:2] == sms_picker_before[:2]
+                                    if unchanged and after[2] == sms_picker_before[2]:
+                                        channel.terminal = False
+                                        self.browser.trace.agent_event('sms_picker_preparation_no_effect', role='observer',
+                                            stage=self.stage, field=field, selection_state_unchanged=True,
+                                            persistence_claim_retained=channel.possible_persistence)
+                                    if (unchanged and len(sms_picker_before[2]) == 1
+                                            and field not in sms_picker_before[2] and not after[2]):
+                                        event['progress'] = True
+                                        result['other_picker_dismissed'] = True
+                                        result['selection_state_unchanged'] = True
+                                        self.browser.trace.agent_event('sms_picker_dismissal_observed', role='observer',
+                                            stage=self.stage, field=field, closed=sorted(sms_picker_before[2]),
+                                            selection_state_unchanged=True, persistence_claim_retained=True)
+                                        channel.terminal = False
+                                        event['ok'] = True
+                                        return {'ok': True, **result}, image_data
                                 if not (opened or options):
                                     if self.ui.fields[field].kind=='combobox':raise V2Stop('DROPDOWN_OPEN_NOT_VERIFIED',owner='recognition')
                                     result['native_popup_visibility']='UNAVAILABLE_USE_OPTIONS_AND_SELECT'
                     if (event.get('field') and data.action in {'type', 'select', 'verify'}
                             and result.get('fields', {}).get(event['field']) is True):
                         self.failed_approaches.pop((self.stage,event['field']),None)
+                    if channel and event['attempted'] and data.action in {'click', 'search'}:
+                        channel.terminal = False
                     event['ok']=True
                     return {'ok':True,**result},image_data
             except asyncio.CancelledError:
@@ -2040,7 +2346,8 @@ class V2BrowserTools:
                 import re
                 raw_code=getattr(error,'code',None)
                 code='CODE_FIX_REQUIRED' if defect else raw_code if isinstance(raw_code,str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}',raw_code) else 'BROWSER_OPERATION_TIMEOUT' if isinstance(error,TimeoutError) else 'BROWSER_OPERATION_FAILED'
-                unsafe=bool(getattr(error,'unsafe',False)) or (event['attempted'] and data.action in {'type','select','advance'})
+                unsafe=(bool(getattr(error,'unsafe',False)) or (event['attempted'] and data.action in {'type','select','advance'})
+                        or bool(channel and channel.terminal))
                 owner='tool' if defect else getattr(error,'owner','browser')
                 if unsafe or defect or owner in {'authorization','browser','authentication'}:
                     self.terminal=code;self.terminal_owner=owner;self.terminal_unsafe=unsafe
@@ -2050,6 +2357,8 @@ class V2BrowserTools:
                 if event['valid_approach'] and not unsafe and not self.terminal and code!='IDENTICAL_FAILED_APPROACH_USE_DIFFERENT_METHOD':
                     self.failed_approaches.setdefault((self.stage,event['field']),set()).add(event['approach'])
                 result={'ok':False,'error':code,'owner':owner,'terminal':bool(self.terminal),'retry_safe':not self.terminal}
+                if channel and not self.terminal:
+                    channel.last_blocker = code
                 return result,None
             finally:
                 event['duration_ms']=round((monotonic()-started)*1000,3)
@@ -2082,6 +2391,13 @@ class V2BrowserTools:
                 event['trace_ref']=self.browser.trace.agent_event('browser_action',role='doer',tool='browser_action',
                     invocation_id=call,event_id=event['id'],**{k:v for k,v in event.items() if k!='id'})
 
+    async def dispatch_action(self, event, operation):
+        event['valid_approach'] = event['attempted'] = True
+        if getattr(self, 'channel', None) is not None:
+            await self.channel.write(operation, interaction='browser_' + event['action'])
+        else:
+            await operation()
+
     def expected_value(self, field):
         current = getattr(self, 'audience_option', None)
         if current and self.stage == 'audience' and current[0] == field:
@@ -2097,6 +2413,13 @@ class V2BrowserTools:
         if not field:raise V2Stop('DROPDOWN_FIELD_REQUIRED')
         await self.observe()
         binding=self.ui.fields[field]
+        if getattr(self, 'channel', None) is not None and field == 'channel' and binding.kind == 'combobox':
+            identity = next((row.get('option_facts') for row in self.references.values()
+                             if row.get('field') == field and row.get('part') == 'control'), None)
+            return {'options': [{'reference': ref, 'exact': row['exact'], 'existing': not row['create']}
+                                for ref, row in self.references.items()
+                                if row['field'] == field and row['part'] == 'option'],
+                    'owned_search_result_identity': identity, 'selection_verified': False}
         if binding.kind=='native_select':
             options=await self.browser.page.evaluate('(s=>{const a=document.querySelectorAll(s.q);if(a.length!==1||a[0].tagName!=="SELECT")return null;'+
                 'return [...a[0].options].map((o,i)=>({index:i,exact:o.value===s.v||o.textContent.trim()===s.v,enabled:!o.disabled,existing:true}));})('+json.dumps({'q':binding.selector,'v':self.expected_value(field)})+')')
@@ -2122,14 +2445,15 @@ class V2BrowserTools:
                 'return e.getAttribute("aria-checked")==="true"?true:e.getAttribute("aria-checked")==="false"?false:null;return null;})('+
                 json.dumps(entry['selector'])+')')
             if type(checked) is not bool:raise V2Stop('RADIO_STATE_UNVERIFIED',owner='recognition')
-            if not checked:event['attempted']=True;await loc.click(timeout=getattr(self,'operation_timeout_ms',3000))
+            if not checked:
+                await self.dispatch_action(event, lambda: loc.click(timeout=getattr(self,'operation_timeout_ms',3000)))
         elif binding.kind=='native_select':
             # Resolve the option's actual value from this current observed select.
             options=await self.browser.page.evaluate('(s=>{const e=document.querySelector(s.q);return e?.tagName==="SELECT"?'+
                 '[...e.options].filter(o=>!o.disabled&&(o.textContent.trim()===s.v||o.value===s.v)).map(o=>o.value):[]})('+json.dumps({'q':binding.selector,'v':value})+')')
             event['valid_approach']=True
             if len(options)!=1:raise V2Stop('EXACT_EXISTING_OPTION_UNAVAILABLE',owner='recognition')
-            event['attempted']=True;await loc.select_option([options[0]],timeout=getattr(self,'operation_timeout_ms',3000))
+            await self.dispatch_action(event, lambda: loc.select_option([options[0]],timeout=getattr(self,'operation_timeout_ms',3000)))
         elif binding.kind=='combobox' and entry['part']=='option' and entry['exact'] and not entry['create']:
             if not binding.option_selector:raise V2Stop('REVIEWED_EXISTING_OPTION_EVIDENCE_REQUIRED',owner='recognition')
             if field == 'tag' and getattr(self, 'page1_current_field', None) == 'tag':
@@ -2144,20 +2468,23 @@ class V2BrowserTools:
                   const control=controls[0];
                   const ids=((control.getAttribute('aria-controls')||'')+' '+(control.getAttribute('aria-owns')||''))
                     .split(/\s+/).filter(Boolean);
-                  const rows=new Set(ids.flatMap(id=>[...document.getElementById(id)?.querySelectorAll(s.options)||[]]));
-                  const matches=[...rows].map(row=>({row,chip:chipParts(row,'+')}))
-                    .filter(item=>item.chip.label===s.value&&item.chip.action);
+                  const rows=new Set(ids.flatMap(id=>{
+                    const popup=document.getElementById(id);
+                    return popup?ownedTagRows(popup,s.options):[];
+                  }));
+                  const matches=[...rows].map(row=>({row,action:exactTagAddAction(row,s.value)}))
+                    .filter(item=>item.action);
                   if(matches.length!==1||matches[0].row!==e)return null;
-                  const {chip}=matches[0];
-                  if(chip.action===e)return s.q;
+                  const {action}=matches[0];
+                  if(action===e)return s.q;
                   const path=[];
-                  for(let n=chip.action;n&&n!==e;n=n.parentElement){
+                  for(let n=action;n&&n!==e;n=n.parentElement){
                     const order=[...n.parentElement.children].indexOf(n)+1;
                     path.unshift(':nth-child('+order+')');
                   }
                   const selector=s.q+' > '+path.join(' > ');
                   return path.length&&document.querySelectorAll(selector).length===1&&
-                      document.querySelector(selector)===chip.action?selector:null;
+                      document.querySelector(selector)===action?selector:null;
                 })(SETTINGS)'''
                 settings = {'q': entry['selector'], 'options': binding.option_selector, 'value': value,
                             'control': binding.selector}
@@ -2173,7 +2500,11 @@ class V2BrowserTools:
                 event['valid_approach'] = event['attempted'] = True
                 await target.click(timeout=getattr(self, 'operation_timeout_ms', 3000))
                 return
-            if (getattr(self, 'campaign_verified_stage', None) == self.stage
+            if getattr(self, 'channel', None) is not None:
+                fresh = await self.channel.validate_shared_reference(entry)
+                await self.channel.bind_selection_readback(field, entry, fresh)
+                permitted = True
+            elif (getattr(self, 'campaign_verified_stage', None) == self.stage
                     and field in {'include_audience', 'exclude_audience', 'template'}):
                 from modules.whatsapp.observation import CAMPAIGN_PICKER_HELPERS
                 expression = r'''(s=>{''' + CAMPAIGN_PICKER_HELPERS + r'''
@@ -2194,14 +2525,16 @@ class V2BrowserTools:
             if field == 'template' and getattr(self, 'campaign_verified_stage', None) == 'content':
                 if await observed_node(self.browser, entry['selector']) != entry['identity']:
                     raise SetupStop('STALE_CONTROL_REFERENCE')
-            event['attempted']=True;await loc.click(timeout=getattr(self,'operation_timeout_ms',3000))
+            await self.dispatch_action(event, lambda: loc.click(timeout=getattr(self,'operation_timeout_ms',3000)))
         else:raise V2Stop('EXACT_EXISTING_OPTION_REQUIRED',owner='recognition')
 
     def action_schema(self):
         from modules.whatsapp.contract import (V2Action, V2DiagnosticAction, V2DiscoveryAction,
             V2DiscoveryNoVisionAction, V2ManualAction, V2ManualNoVisionAction, V2SetupReadOnlyAction,
-            V2CampaignAudienceAction, V2CampaignContentAction, V2GATrackingAction, V2GADisabledAction)
+            V2CampaignAudienceAction, V2CampaignContentAction, V2GATrackingAction, V2GADisabledAction, V2SMSAction)
 
+        if getattr(self, 'channel', None) is not None:
+            return V2SMSAction
         if getattr(self, 'diagnostic_mode', False):
             return V2DiagnosticAction
         authorization = getattr(self, 'authorization', None)

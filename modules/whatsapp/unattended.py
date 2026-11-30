@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.config import PRIVATE_STATE, ROOT
 from modules.whatsapp.contract import SETUP_URL, V2Stop
 
 
@@ -40,7 +41,11 @@ class DraftLaunch(BaseModel):
 
 def save_claim_path(outputs, launch, payload):
     key = hashlib.sha256('\0'.join((launch.origin, launch.tenant, payload.campaign_name)).encode()).hexdigest()
-    return Path(outputs) / 'whatsapp-v2' / 'draft-attempts' / (key + '.json')
+    relative = Path('whatsapp-v2') / 'draft-attempts' / (key + '.json')
+    legacy = ROOT / 'outputs' / relative
+    if Path(outputs) == PRIVATE_STATE and legacy.exists():
+        return legacy
+    return Path(outputs) / relative
 
 
 def claim_save(outputs, launch, payload, run_id):

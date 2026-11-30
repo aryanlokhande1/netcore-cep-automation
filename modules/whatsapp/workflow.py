@@ -5,7 +5,8 @@ import json
 import re
 from pathlib import Path
 from time import monotonic
-from app.config import ROOT,OriginPolicy,ConfigurationError
+from app.config import PRIVATE_STATE,ROOT,OriginPolicy,ConfigurationError
+from app.console import ConsolePresenter
 from app.safety import authorize_live
 from app.state import Result
 from app.trace import Trace
@@ -20,6 +21,7 @@ from modules.whatsapp.session import TaskSession,Phase1Budget,PocGrant,confirm_p
 from modules.whatsapp.tools import SetupTools
 from modules.whatsapp.agent import create_setup_doer
 from modules.whatsapp.persistence import PersistenceObserver
+from modules.whatsapp.reconciliation import record_reconciliation_event
 from modules.whatsapp.review import WhatsAppReviewAdapter
 
 
@@ -131,6 +133,9 @@ def task_invocation_observed(events):
     activities=[event.get('agent_execution') or event for event in source_events(events)]
     return any(e.get('kind')=='task_doer_invoked' or
         e.get('kind')=='model_invocation' and e.get('phase')=='task_doer' for e in activities)
+
+
+LOGIN_RESOURCE_STOPS = frozenset({'MODEL_BUDGET_EXHAUSTED', 'TOTAL_TOKEN_BUDGET_EXHAUSTED'})
 
 
 def login_execution_stop(result):
@@ -1046,6 +1051,8 @@ async def run_v2(args):
         private_values += list(ui.stage_selectors.values())+list(ui.next_selectors.values())
         private_values += [v for binding in ui.fields.values() for key,v in binding.model_dump().items() if key.endswith('selector') and isinstance(v,str)]
         trace.enable_agent_trace(private_values=private_values)
+        trace.agent_event_sink = ConsolePresenter(getattr(args, 'console_verbosity', 'normal'),
+                                                   redact=trace.redact_agent).emit
         trace.agent_event('graph_node_started',node='start')
         ctx['trace']=trace;seen_sessions.add(trace.run_id)
         directory=ROOT/'outputs'/'whatsapp-v2'/trace.run_id;directory.mkdir(parents=True,exist_ok=False);ctx['directory']=directory
@@ -1442,7 +1449,10 @@ async def run_v2(args):
     for name in nodes:graph.add_conditional_edges(name,choose_route,{**{n:n for n in nodes},'end':END})
     compiled=graph.compile(checkpointer=InMemorySaver())
     from uuid import uuid4
-    lock=ROOT/'outputs'/'whatsapp-v2'/'controller.lock';lock.parent.mkdir(parents=True,exist_ok=True)
+    relative_lock=Path('whatsapp-v2')/'controller.lock'
+    if (ROOT/'outputs'/relative_lock).exists():
+        raise V2Stop('ANOTHER_OR_UNCLEAN_V2_RUN_REQUIRES_REVIEW',owner='authorization')
+    lock=PRIVATE_STATE/relative_lock;lock.parent.mkdir(parents=True,exist_ok=True)
     try:
         handle=lock.open('x',encoding='utf-8')
     except FileExistsError:raise V2Stop('ANOTHER_OR_UNCLEAN_V2_RUN_REQUIRES_REVIEW',owner='authorization') from None
@@ -1647,6 +1657,13 @@ def human_assisted_review_kind(state, evaluation):
 async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashboard_handoff=None):
     """Run one Login attempt, then route to verified or separately consented read-only Doer."""
     sms_launch = getattr(args, 'command', None) == 'sms-preflight' and after_dashboard_handoff is not None
+    phase2_sms = sms_launch and getattr(args, 'phase2_sms', False)
+    rcs_launch = getattr(args, 'command', None) == 'rcs' and after_dashboard_handoff is not None
+    supervised_campaign = phase2_sms or rcs_launch
+    if phase2_sms:
+        from modules.sms.workflow import phase2_provider_usage as role_usage
+    else:
+        role_usage = request_usage
     import sys
     from dataclasses import replace
     from urllib.parse import urlsplit
@@ -1776,7 +1793,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         raise ConfigurationError('Reconciliation requires one operator-confirmed read-only run')
     if reconcile_run:
         from modules.whatsapp.reconciliation import prior_save_source
-        reconciled_at, reconciliation_digest = prior_save_source(ROOT/'outputs'/'human-assisted',reconcile_run)
+        reconciled_at, reconciliation_digest = prior_save_source(PRIVATE_STATE/'reconciliation',reconcile_run)
     through_schedule = getattr(args, 'through_schedule', False)
     through_audience = getattr(args, 'through_audience', False)
     save_schedule_draft = getattr(args, 'save_schedule_draft', False)
@@ -1839,13 +1856,20 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
     terminal_log_path=artifact_dir/'live-terminal.log'
     terminal_log_path.write_text('',encoding='utf-8')
     quiet_terminal = False
+    presenter = ConsolePresenter(getattr(args, 'console_verbosity', 'normal'), redact=trace.redact_agent)
 
     def stream_event(event):
         line=append_live_terminal_event(terminal_log_path,event,trace)
+        record_reconciliation_event(PRIVATE_STATE / 'reconciliation', trace.run_id, event)
+        if not quiet_terminal and not draft_label:
+            fallback = None
+            if sms_launch and getattr(args, 'sms_terminal_progress', False):
+                from modules.sms.preflight import sms_terminal_progress
+
+                fallback = sms_terminal_progress(event)
+            presenter.emit(event, raw_line=line, fallback=fallback)
         if sms_launch:
             return
-        if line and not quiet_terminal and not draft_label:
-            print(line.rstrip(),flush=True)
         if draft_label and not quiet_terminal:
             kind = event.get('kind')
             field = event.get('field')
@@ -1877,6 +1901,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                           action=unattended.action, payload_sha256=unattended.payload_sha256)
     elif reconcile_run:
         print('Read-only campaign reconciliation. Confirm the tenant after the Login Doer signs in.', flush=True)
+    elif phase2_sms and not getattr(args, 'sms_terminal_progress', False):
+        print('Starting supervised Login. Confirm successful Login and the tenant in the owned Chromium window.', flush=True)
     elif operator_login and evidence is None:
         print('Starting manual sign-in. Setup requires independently verified tenant and authenticated access.', flush=True)
     if evidence is None and not operator_login and not sms_launch:
@@ -1892,6 +1918,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         teacher_output_reserve=caps['teacher'] * settings.teacher_output)
     config=human_assisted_browser_config(config,session_seconds=session_seconds,
         evidence_file=private_evidence_path,browser_actions=getattr(args,'browser_actions',300))
+    if supervised_campaign:
+        config = replace(config, incognito=True)
     permit=authorize_live(config,True,caps['login'])
     credentials=LocalCredentials.load()
     if unattended:
@@ -1942,7 +1970,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         from modules.whatsapp.unattended import DraftLaunch, claim_save, save_claim_path
         rehearsal_claim = DraftLaunch(origin=setup_ui.origin, tenant=setup_ui.tenant,
                                       action='SAVE_AND_PREVIEW', payload_sha256=digest)
-        if save_claim_path(ROOT/'outputs', rehearsal_claim, payload).exists():
+        if save_claim_path(PRIVATE_STATE, rehearsal_claim, payload).exists():
             raise V2Stop('PRIOR_DRAFT_SAVE_ATTEMPT_REQUIRES_READ_ONLY_RECONCILIATION', owner='uncertain_write')
     if unattended_write:
         skill = whatsapp_skill(task_digest=digest, ui=setup_ui)
@@ -1959,7 +1987,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             'campaign_name': payload.campaign_name, 'fields': {k: getattr(payload, k) for k in ga_fields[1:]}}), flush=True)
         trace.agent_event('ga_setup_payload', role='controller', payload_sha256=digest,
                           candidate_scope_sha256=strategy_task_digest, fields=ga_fields)
-    prior_claim = unattended_write and save_claim_path(ROOT/'outputs', unattended, payload).exists()
+    prior_claim = unattended_write and save_claim_path(PRIVATE_STATE, unattended, payload).exists()
     if unattended_read_only and payload.schedule_datetime is None:
         raise V2Stop('SCHEDULE_DATETIME_REQUIRED', owner='authorization')
     if save_schedule_draft and not unattended_write:
@@ -2017,6 +2045,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         evidence is None or evidence.authenticated_value_sha256 is not None)
     browser.rendering_diagnostics_enabled=False
     login_tools=HandoffLoginTools(browser,CredentialBroker(browser,credentials))
+    if supervised_campaign:
+        login_tools.supervised_confirmation = True
     login_tools.strategy=Strategy()
     context={
         'browser':browser,'login_tools':login_tools,'login_result':None,
@@ -2178,6 +2208,16 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         from modules.whatsapp.browser_baseline import reject_security_negatives
         from modules.whatsapp.destination import landing_route_parts, navigation_url_difference
 
+        if supervised_campaign:
+            current_url = await browser.page.url()
+            if not browser.policy.permits(current_url):
+                raise V2Stop('SUPERVISED_LOGIN_ORIGIN_UNEXPECTED', owner='authorization', unsafe=True)
+            if current_url.startswith(config.login_url):
+                raise V2Stop('SUPERVISED_LOGIN_STILL_AT_SIGN_IN', owner='authentication', unsafe=True)
+            if urlsplit(current_url).hostname != config.expected_host:
+                raise V2Stop('SUPERVISED_LOGIN_ORIGIN_UNEXPECTED', owner='authorization', unsafe=True)
+            if not operator_tenant_route_allowed(current_url):
+                raise V2Stop('OPERATOR_TENANT_ROUTE_NOT_ALLOWED', owner='authorization', unsafe=True)
         binding = bind_confirmed_primary_tab(browser, route_allowed=operator_tenant_route_allowed)
         deadline = monotonic() + min(review_seconds, human_assisted_remaining_seconds(session_seconds, context['started']))
         context['last_verified_step'] = 'PROTECTED_TENANT_ROUTE_OBSERVED'
@@ -2225,11 +2265,20 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                           if before.get(key) != after.get(key)]
             return properties + ['url_' + key for key in navigation_url_difference(old_url, new_url)]
 
+        def require_supervised_samples(before, after):
+            failed = list(dict.fromkeys(before[1]['failed_predicates'] + after[1]['failed_predicates']
+                                        + changes(before, after)))
+            if failed:
+                context['login_failed_predicates'] = failed
+                raise V2Stop('SUPERVISED_LOGIN_SESSION_NOT_STABLE', owner='browser', unsafe=True)
+
         while monotonic() < (campaigns_wait if mcp_ga_setup else deadline):
             before = await sample()
             await asyncio.sleep(min(config.login_stable_seconds, max(0, deadline - monotonic())))
             after = await sample()
-            if changes(before, after) or not after[1]['diagnostic_session_safe']:
+            if supervised_campaign:
+                require_supervised_samples(before, after)
+            elif changes(before, after) or not after[1]['diagnostic_session_safe']:
                 continue
             if mcp_ga_setup:
                 url, proof = after
@@ -2254,6 +2303,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 trace.agent_event('campaigns_handoff_ready', role='observer', **ready)
                 print('CAMPAIGNS_READY ' + json.dumps(ready), flush=True)
             await reject_security_negatives(browser)
+            if supervised_campaign:
+                require_supervised_samples(after, await sample())
             # Show the checked origin and path locally. Query content may hold private session data.
             url, proof = after
             parsed = urlsplit(url)
@@ -2265,7 +2316,10 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             try:
                 if sms_launch:
                     tenant = parsed.path.split('/')[1]
-                    decision = await console.confirm_sms_tenant(tenant, seconds) if seconds > 0 else 'timeout'
+                    if phase2_sms:
+                        decision = await console.confirm_sms_login(tenant, seconds) if seconds > 0 else 'timeout'
+                    else:
+                        decision = await console.confirm_sms_tenant(tenant, seconds) if seconds > 0 else 'timeout'
                 else:
                     confirm = console.confirm_page1_setup if page1 and not one_approval_draft else console.confirm_tenant_route
                     decision = await confirm(display_url, seconds) if seconds > 0 else 'timeout'
@@ -2292,6 +2346,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                     'changed_properties': changed, 'failed_predicates': current[1]['failed_predicates']}), flush=True)
                 continue
             await reject_security_negatives(browser)
+            if supervised_campaign:
+                require_supervised_samples(after, await sample())
             await binding.require_current(browser)
             verified_url = await browser.page.url()
             if verified_url != url:
@@ -2312,7 +2368,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                                   payload_sha256=digest, authentication_verified=False)
             trace.agent_event('login_verification', role='operator', verification='OPERATOR_CONFIRMED',
                               authentication_verified=False, session_safe=True, page_context=proof['page_context'])
-            print(f'Netcore tenant {tenant} confirmed.' if sms_launch else 'LOGIN_VERIFICATION OPERATOR_CONFIRMED', flush=True)
+            if not getattr(args, 'sms_terminal_progress', False):
+                print(f'Netcore tenant {tenant} confirmed.' if sms_launch else 'LOGIN_VERIFICATION OPERATOR_CONFIRMED', flush=True)
             return
         if mcp_ga_setup:
             result = {'code': 'CAMPAIGNS_NOT_READY', 'dom_evidence': last_campaigns_facts,
@@ -2330,6 +2387,47 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             raise V2Stop('LOGIN_SESSION_BINDING_CHANGED',owner='browser',unsafe=True)
         from browser.diagnostics import owned_window_observation
         trace.agent_event('browser_window_observation',role='controller',**owned_window_observation(browser))
+        if supervised_campaign:
+            if browser.page is None or browser.guard is None or browser.guard.failed:
+                raise V2Stop('CURRENT_PROTECTED_LOGIN_DOCUMENT_UNAVAILABLE', owner='browser', unsafe=True)
+            if browser.guard.blocking_hosts:
+                raise V2Stop('UNAPPROVED_ORIGIN_APPROVAL_REQUIRED', owner='authorization', unsafe=True)
+            if not browser.guard.primary_observable():
+                raise V2Stop('OPERATOR_CONFIRMED_TAB_UNAVAILABLE', owner='browser', unsafe=True)
+            browser.login_page = browser.page
+            latched = [key for key, present in browser.login_security_negatives.items() if present is True]
+            if latched:
+                context['login_failed_predicates'] = latched
+                raise V2Stop('POST_LOGIN_SECURITY_NEGATIVE', owner='authentication', unsafe=True)
+            reason = login_result.get('reason_code')
+            verification = login_result.get('verification')
+            if reason in {'INCORRECT_TENANT', 'ACCOUNT_RESTRICTED', 'AUTHENTICATION_REJECTED'}:
+                raise V2Stop(reason, owner='authentication', unsafe=True)
+            if verification in {str(Result.AUTH_FAILED), str(Result.SESSION_EXPIRED)}:
+                raise V2Stop(verification, owner='authentication', unsafe=True)
+            if active_tools.terminal_error:
+                code = next((event['stop_code'] for event in reversed(trace.events) if 'stop_code' in event),
+                            'LOGIN_TERMINAL_POLICY_STOP')
+                raise V2Stop(code, owner='authentication', unsafe=True)
+            error = login_result.get('error')
+            if error in LOGIN_RESOURCE_STOPS and not browser.login_submissions:
+                # An expected credential form may still be present before any submission.
+                from modules.whatsapp.browser_baseline import reject_security_negatives
+
+                current_url = await browser.page.url()
+                if current_url != 'about:blank':
+                    if not browser.policy.permits(current_url):
+                        raise V2Stop('SUPERVISED_LOGIN_ORIGIN_UNEXPECTED', owner='authorization', unsafe=True)
+                    await reject_security_negatives(browser, allow_credential_form=True)
+                raise V2Stop(error, owner='controller')
+            if not active_tools.supervised_submission_completed():
+                raise V2Stop('LOGIN_DOER_SINGLE_SUBMISSION_NOT_ESTABLISHED', owner='authentication', unsafe=True)
+            if login_result.get('verification') == str(Result.HUMAN_ACTION_REQUIRED):
+                raise V2Stop('HUMAN_ACTION_REQUIRED', owner='authentication', unsafe=True)
+            if error and error not in LOGIN_RESOURCE_STOPS:
+                raise login_execution_stop(login_result)
+            await confirm_operator_tenant()
+            return
         if browser.page is None or browser.guard is None or browser.guard.failed or browser.guard.blocking_hosts:
             context['session_safe']=False
             if unattended:
@@ -2567,6 +2665,21 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             except Exception as error:
                 code=getattr(error,'code',None) or ('CODE_FIX_REQUIRED' if isinstance(error,(TypeError,AttributeError,NameError)) else 'LOGIN_HANDOFF_FAILED')
                 context['handoff_failure']={'code':code,'owner':getattr(error,'owner','controller'),'unsafe':getattr(error,'unsafe',False)}
+                if supervised_campaign:
+                    from browser.protected_tabs import TabProtectionError
+                    from modules.whatsapp.browser_baseline import BaselineStop
+
+                    failure = context['handoff_failure']
+                    if isinstance(error, BaselineStop):
+                        failure.update(owner='authentication', unsafe=True)
+                    elif not isinstance(error, V2Stop):
+                        failure.update(owner='browser' if isinstance(error, (TabProtectionError, TimeoutError, RuntimeError)) else 'controller',
+                                       unsafe=True)
+                    failed = getattr(error, 'diagnostic', {}).get('failed_predicates') or context.get('login_failed_predicates')
+                    if failed:
+                        failure['failed_predicates'] = failed
+                    trace.agent_event('supervised_handoff_failed', role='controller', error_class=type(error).__name__, **failure)
+                    return
                 if manual_requested:
                     failed_checks = getattr(error, 'diagnostic', {}).get('failed_predicates', [])
                     suffix = ' ' + json.dumps(failed_checks) if failed_checks else ''
@@ -2580,17 +2693,24 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 trace.agent_event('login_doer_started',role='doer',credential_submission_limit=1)
                 login_model = openai_model('doer', settings, trace, budget, login=True)
                 login_task = DEFAULT_TASK
-                if login_doer_required:
+                if supervised_campaign:
+                    login_task = ('Use the approved Login skill and trusted broker for one Netcore sign-in submission. '
+                                  'The controller checks the protected current browser and asks the operator to confirm Login and tenant.')
+                elif login_doer_required:
                     login_task += (' Once the single sign-in submission reaches the Netcore application, '
                                    'finish the Login Doer and report independent evidence accurately. '
                                    + ('The controller will verify the authenticated tenant.' if unattended else
                                       'The controller will ask the operator to confirm the dashboard tenant.'))
+                login_skill = SkillStore().snapshot()
+                if supervised_campaign and login_skill is None:
+                    raise V2Stop('APPROVED_LOGIN_SKILL_UNAVAILABLE', owner='authorization', unsafe=True)
                 result=await _execute_doer(browser,login_tools,login_task,login_model,budget,False,
-                    SkillStore().snapshot(),close_session=False,login_timeout=session_seconds,
+                    login_skill,close_session=False,login_timeout=session_seconds,
+                    **({'login_skill_artifact': artifact_dir / 'loaded-login-skill.md'} if supervised_campaign else {}),
                     after_login=supervised_review,
                     after_browser_start=campaigns_diagnostic.start if campaigns_diagnostic else before_dashboard_handoff)
         finally:
-            context['login_usage']=request_usage(trace,login_start,role='doer')
+            context['login_usage']=role_usage(trace,login_start,role='doer')
         context['login_result']=result
         if context.get('handoff_failure'):
             failure=context['handoff_failure']
@@ -2641,14 +2761,15 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                                                          task_request_limit=caps['task'])
                 if evidence.get('task_doer_invoked'):
                     context['task_doer_invoked'] = True
-                    context['task_usage'] = request_usage(trace, usage_start, role='doer')
+                    context['task_usage'] = role_usage(trace, usage_start, role='doer')
                 if evidence.get('teacher_review'):
                     context['teacher_review'] = evidence['teacher_review']
                     context['candidate_result'] = evidence['teacher_review'].get('candidate')
                 context['dashboard_handoff_evidence'] = evidence
                 context['last_verified_step'] = evidence['last_verified_step']
                 return {'status': evidence['status'], 'route': route, 'authentication_verified': False,
-                        'task_doer_invoked': bool(evidence.get('task_doer_invoked')), 'persistence_allowed': False}
+                        'task_doer_invoked': bool(evidence.get('task_doer_invoked')), 'persistence_allowed': False,
+                        **({'failure': evidence['failure']} if supervised_campaign and evidence.get('failure') else {})}
             seconds = min(300, int(human_assisted_remaining_seconds(session_seconds, context['started'])))
             if seconds <= 0:
                 raise V2Stop('DASHBOARD_HOLD_EXPIRED', owner='controller')
@@ -3507,9 +3628,9 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                                     if one_approval_draft:
                                         tools.draft_approval.begin(tools,'schedule','preview')
                                     if unattended:
-                                        claim_save(ROOT/'outputs', unattended, payload, trace.run_id)
+                                        claim_save(PRIVATE_STATE, unattended, payload, trace.run_id)
                                     elif draft_label:
-                                        claim_save(ROOT/'outputs', rehearsal_claim, payload, trace.run_id)
+                                        claim_save(PRIVATE_STATE, rehearsal_claim, payload, trace.run_id)
                                     context['campaign_transition_source'] = 'schedule'
                                     context['campaign_transition_destination'] = 'preview'
                                 context['schedule_draft_preview'] = await schedule.save_and_preview(
@@ -3579,6 +3700,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         session_remaining_seconds=round(session_remaining,3),
         browser_actions_used=trace.actions,browser_actions_limit=browser.config.max_actions)
     session_timeout=asyncio.timeout(session_remaining)
+    if phase2_sms:
+        browser.sms_session_timeout = session_timeout
     try:
         async with session_timeout:
             final_state=await graph.ainvoke({},{
@@ -3620,6 +3743,10 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         status = 'BLOCKED_SECURITY_OR_SCOPE' if error.unsafe else 'BLOCKED_WHATSAPP_TOOLS'
         if operator_login and error.code == 'OPERATOR_SIGN_IN_TIMEOUT':
             status = error.code
+        if supervised_campaign and context.get('failure_stage') == 'login_handoff':
+            failure.update(context.get('handoff_failure') or {})
+            if error.code in LOGIN_RESOURCE_STOPS and not error.unsafe:
+                status = 'BLOCKED_LOGIN_RESOURCE_EXHAUSTED'
         final_state={'status':status,
             'authentication_verified':context.get('route')=='VERIFIED',
             'task_doer_invoked':context['task_doer_invoked'],
@@ -3638,7 +3765,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         trace.agent_event('graph_failed',role='controller',**failure)
     finally:
         try:
-            if context['task_doer_invoked'] or (context['tools'] is not None and context.get('page_observations')):
+            if context['tools'] is not None and (context['task_doer_invoked'] or context.get('page_observations')):
                 from modules.whatsapp.diagnostic_artifacts import save_setup_evidence
                 tools = context['tools']
                 failure = final_state.get('failure') or {}
@@ -3725,6 +3852,19 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                     trace.cleanup_result='CLEANUP_UNCONFIRMED'
                     trace.agent_event('browser_cleanup',role='controller',
                         status='CLEANUP_UNCONFIRMED',error=type(error).__name__)
+        if phase2_sms and getattr(after_dashboard_handoff, 'after_campaign_cleanup', None):
+            evidence = context.get('dashboard_handoff_evidence')
+            if evidence is not None:
+                if trace.cleanup_result == 'CLOSED_AND_PROFILE_REMOVED':
+                    try:
+                        review = await after_dashboard_handoff.after_campaign_cleanup()
+                    except Exception as error:
+                        review = {'status': 'ANALYSIS_UNAVAILABLE', 'error': type(error).__name__}
+                        trace.teacher_result = review['status']
+                        trace.agent_event('sms_teacher_result', role='teacher', **review)
+                else:
+                    review = {'status': 'ANALYSIS_DEFERRED_CLEANUP_UNCONFIRMED'}
+                evidence['teacher_review'] = context['teacher_review'] = review
         if context.get('live_teacher_review_state'):
             from modules.whatsapp.diagnostic_artifacts import show_setup_candidate
 
@@ -3768,7 +3908,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 trace.teacher_result = 'NOT_ELIGIBLE_UNSAFE_OR_NO_SETUP_VERDICT' if not review_kind else 'DEFERRED_CLEANUP_UNCONFIRMED'
         if 'candidate_review' not in context:
             context['candidate_review'] = {'status': 'NO_CANDIDATE', 'reason': trace.teacher_result}
-            print('SETUP_CANDIDATE ' + json.dumps(context['candidate_review']), flush=True)
+            if not getattr(args, 'sms_terminal_progress', False):
+                print('SETUP_CANDIDATE ' + json.dumps(context['candidate_review']), flush=True)
         trace.final_outcome=final_state.get('status','BLOCKED_SECURITY_OR_SCOPE')
         trace.agent_event('workflow_finished',role='controller',
             status=trace.final_outcome,
@@ -3776,7 +3917,12 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             diagnostic_consent=context['diagnostic_consent'],
             login_submissions=browser.login_submissions,
             cleanup=trace.cleanup_result)
-        trace.write(ROOT/'outputs')
+        try:
+            trace.write(ROOT/'outputs')
+        except Exception as error:
+            if not supervised_campaign:
+                raise
+            context['reporting_error'] = {'component': 'workflow_trace', 'error': type(error).__name__}
 
     result={
         'workflow':'human_assisted_login_whatsapp',
@@ -3795,7 +3941,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                                'SETUP_FIELD_READBACK' if (context.get('evaluation') or {}).get('verified_fields')
                                else context.get('last_verified_step', 'NOT_ESTABLISHED')),
         'login_doer_outcome': ({key: (context.get('login_result') or {}).get(key)
-                               for key in ('verification', 'reason_code', 'error', 'skill_digest', 'skill_loaded')}
+                               for key in ('verification', 'reason_code', 'error', 'skill_digest', 'skill_loaded', 'skill_content_sha256')}
                               if page1 or dashboard_handoff_only or mcp_discovery else None),
         'audience_transition': context.get('audience_transition', {'click_attempted': bool(context.get('page1_transition_attempted'))})
                                if page1 else None,
@@ -3825,7 +3971,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         'pre_cleanup_evidence':context.get('pre_cleanup_evidence'),
         'token_reservations':{'input_reserved':budget.reserved_input, 'output_reserved':budget.reserved_output,
                               'input_limit':budget.max_input_tokens, 'output_limit':budget.max_output_tokens},
-        'teacher_usage':request_usage(trace,role='teacher'),
+        'teacher_usage':role_usage(trace,role='teacher'),
         'teacher_review':context.get('teacher_review'),
         'candidate':context.get('candidate_result'),
         'evaluation':context.get('evaluation'),
@@ -3846,22 +3992,29 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
     }
     if after_dashboard_handoff is not None:
         result['dashboard_handoff_evidence'] = context.get('dashboard_handoff_evidence')
+    if context.get('reporting_error'):
+        result['reporting_error'] = context['reporting_error']
     page_observations={
         'status':'CAPTURED' if context.get('page_observations') is not None else 'NOT_CAPTURED',
         'latest_observation':context.get('page_observations'),
         'operator_navigation_candidates':context['candidate_evidence'].get('navigation',[]),
     }
-    artifact_dir=write_human_assisted_artifacts(
-        artifact_root,trace=trace,result=result,
-        operator_decisions=context['operator_decisions'],
-        candidate_evidence=context['candidate_evidence'],
-        resource_evidence=context['resource_evidence'],
-        shadow_scope=context['shadow_scope'],
-        page_observations=page_observations,
-        terminal_log=terminal_log_path.read_text(encoding='utf-8'),
-    )
-    from modules.whatsapp.diagnostic_artifacts import classify_human_assisted_outcome
-    result['outcome']=classify_human_assisted_outcome(result,
-        [event['agent_execution'] for event in trace.events if 'agent_execution' in event])
+    try:
+        artifact_dir=write_human_assisted_artifacts(
+            artifact_root,trace=trace,result=result,
+            operator_decisions=context['operator_decisions'],
+            candidate_evidence=context['candidate_evidence'],
+            resource_evidence=context['resource_evidence'],
+            shadow_scope=context['shadow_scope'],
+            page_observations=page_observations,
+            terminal_log=terminal_log_path.read_text(encoding='utf-8'),
+        )
+        from modules.whatsapp.diagnostic_artifacts import classify_human_assisted_outcome
+        result['outcome']=classify_human_assisted_outcome(result,
+            [event['agent_execution'] for event in trace.events if 'agent_execution' in event])
+    except Exception as error:
+        if not supervised_campaign:
+            raise
+        result.setdefault('reporting_error', {'component': 'human_assisted_artifacts', 'error': type(error).__name__})
     result['artifact_directory']=str(artifact_dir)
     return trace.redact_agent(result)

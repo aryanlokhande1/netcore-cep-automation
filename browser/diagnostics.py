@@ -39,27 +39,80 @@ def owned_window_observation(browser):
     return result
 
 _MASK_PROBE = r'''(settings=>{''' + DOCUMENT_HELPERS + OPEN_ROOT_HELPERS + r'''
- const masks=[];let limited=false,unsupported=false,credential=false;
+ const masks=[],unsupportedPaint={filter:0,text_shadow:0,generated_content:0};
+ let limited=false,unsupported=false,credential=false;
+ const approvedText=new Set(settings.approved_visual_text || []);
+ const visualScope=settings.visual_scope ? document.querySelector(settings.visual_scope) : null;
+ const approvedControls=(settings.approved_visual_controls || []).map(q=>{
+   const found=document.querySelectorAll(q);return found.length===1?found[0]:null;
+ }).filter(Boolean);
+ const approvedControl=e=>approvedControls.some(control=>control.contains(e));
+ const decorativeSvg=e=>e.localName==='svg' && approvedControl(e) &&
+   [...e.querySelectorAll('*')].every(n=>['g','path','circle','ellipse','line','rect','polygon','polyline'].includes(n.localName));
  const add=r=>{if(!r||r.width<=0||r.height<=0)return;
    if(masks.length>=20000){limited=true;return;}
    masks.push([r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10));};
+ const coveredEffect=e=>{
+   if(!settings.bounded_effect_masks)return false;
+   // Only an explicit paint-containment boundary proves all descendant paint
+   // stays within its box. Mask the entire box, including generated content.
+   for(let n=e?.parentElement;n;n=n.parentElement){
+     const s=getComputedStyle(n);
+     if(!/^(?:content|strict)$|(?:^|\s)paint(?:\s|$)/.test(s.contain))continue;
+     if(s.filter!=='none'||s.backdropFilter!=='none'||s.boxShadow!=='none'||
+        s.textShadow!=='none'||s.overflowClipMargin!=='0px')return false;
+     const r=n.getBoundingClientRect();
+     if(r.width<=0||r.height<=0)return false;
+     add(r);
+     return true;
+   }
+   return false;
+ };
+ const stablePaintFilter=value=>settings.bounded_effect_masks&&
+   /^(?:(?:brightness|contrast|grayscale|invert|opacity|saturate|sepia|hue-rotate)\([-+.0-9%a-z]+\)\s*)+$/i.test(value);
+ // A single fixed UI glyph carries no field or customer text.
+ const approvedGlyph=(content,style)=>settings.bounded_effect_masks&&(
+   /^["'][+\u00d7\u2715\u2713\u203a\u2039\u2026\u2022\u2212-]["']$/u.test(content)||
+   /^["'][\uE000-\uF8FF]["']$/u.test(content)&&
+   /^(?:["'])?(?:Material Icons(?: Outlined| Round| Sharp| Two Tone)?|FontAwesome|Font Awesome [456] (?:Free|Brands))(?:["'])?(?:,|$)/i
+     .test(style.fontFamily) ||
+   /^["'](?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|close|check|search|more_horiz|more_vert)["']$/.test(content) &&
+   /^(?:["'])?Material Icons(?: Outlined| Round| Sharp| Two Tone)?(?:["'])?(?:,|$)/i.test(style.fontFamily));
+ const colorOnly=a=>{
+   if(!settings.bounded_effect_masks||!a.effect?.getKeyframes)return false;
+   const frames=a.effect.getKeyframes();
+   return frames.length>0&&frames.every(frame=>Object.keys(frame).every(key=>
+     /^(?:offset|computedOffset|easing|composite|backgroundColor|border(?:Top|Right|Bottom|Left)?Color|color|opacity)$/.test(key)));
+ };
  for(const {doc,path,nodes} of scopes){
    if(path.length)continue; // Every frame viewport is masked as a whole below.
    for(const e of nodes){
      if(!visible(e))continue;
      const style=getComputedStyle(e);
-     if((style.filter&&style.filter!=='none')||(style.textShadow&&style.textShadow!=='none'))unsupported=true;
-     const pseudo=['::before','::after'].some(p=>{const c=getComputedStyle(e,p).content;return c&&!['none','normal','""',"''"].includes(c)&&c.replace(/[\s"']/g,'')!=='';});
-     if(pseudo)unsupported=true;
+     const unboundedFilter=style.filter&&style.filter!=='none'&&!stablePaintFilter(style.filter);
+     const unboundedShadow=style.textShadow&&style.textShadow!=='none';
+     if((unboundedFilter||unboundedShadow)&&!coveredEffect(e)){
+       unsupported=true;
+       if(unboundedFilter)unsupportedPaint.filter++;
+       if(unboundedShadow)unsupportedPaint.text_shadow++;
+     }
+     const pseudo=['::before','::after'].some(p=>{const generated=getComputedStyle(e,p),c=generated.content;return generated.visibility!=='hidden'&&c&&
+       !['none','normal','""',"''"].includes(c)&&c.replace(/[\s"']/g,'')!==''&&!approvedGlyph(c,generated);});
+     if(pseudo&&!coveredEffect(e)){unsupported=true;unsupportedPaint.generated_content++;}
      if(e.matches('input[type=password],input[autocomplete=one-time-code]'))credential=true;
-     if(e.matches('input,textarea,select,img,svg,canvas,video,object,embed,iframe,frame,[contenteditable]')||style.backgroundImage.includes('url('))add(e.getBoundingClientRect());
+     if((e.matches('input,textarea,select,img,svg,canvas,video,object,embed,iframe,frame,[contenteditable]') &&
+         !decorativeSvg(e)) || style.backgroundImage.includes('url('))add(e.getBoundingClientRect());
      for(const n of e.childNodes){if(n.nodeType!==3)continue;
+       const label=n.textContent.trim().replace(/\s+/g,' ').toLowerCase();
+       if((visualScope?.contains(e)||approvedControl(e)) && !e.closest('input,textarea,[contenteditable]') &&
+          (approvedText.has(label)||approvedControl(e)&&/^category(?: ?\(\d+\))?$/.test(label)))continue;
        const range=e.ownerDocument.createRange();range.selectNodeContents(n);
        for(const rect of range.getClientRects())add(rect);range.detach();}
    }
  }
- const animations=typeof document.getAnimations==='function'?document.getAnimations().some(a=>a.playState==='running'):true;
- return {masks,width:innerWidth,height:innerHeight,scrollX,scrollY,animations,credential,unsupported,
+ const animations=typeof document.getAnimations==='function'?
+   document.getAnimations().filter(a=>a.playState==='running'&&!colorOnly(a)).map(a=>coveredEffect(a.effect?.target)).includes(false):true;
+ return {masks,width:innerWidth,height:innerHeight,scrollX,scrollY,animations,credential,unsupported,unsupported_paint:unsupportedPaint,
    complete:!limited&&!coverage.node_limit_reached&&!coverage.shadow_limit_reached&&!coverage.shadow_roots_uninspected&&
      !inventory.permitted_frames_unavailable&&!inventory.document_limit_reached};
 })(SETTINGS)'''

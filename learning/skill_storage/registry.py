@@ -6,7 +6,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 import yaml
-from app.config import ROOT
+from app.config import PRIVATE_STATE, ROOT
 from learning.policies import Strategy
 
 
@@ -64,8 +64,11 @@ def validate_skill_directory(directory):
     return metadata
 
 def history_root():
-    path=Path(os.getenv('NETCORE_SKILL_HISTORY_DIR') or ROOT/'outputs'/'skill_history'/'login')
-    return (path if path.is_absolute() else ROOT/path).resolve()
+    default = PRIVATE_STATE / 'skill_history' / 'login'
+    path = Path(os.getenv('NETCORE_SKILL_HISTORY_DIR') or default)
+    path = (path if path.is_absolute() else ROOT / path).resolve()
+    legacy = ROOT / 'outputs' / 'skill_history' / 'login'
+    return default if path == legacy else path
 
 class SkillStore:
     def __init__(self,root=None):
@@ -240,7 +243,7 @@ class SkillStore:
 # WhatsApp uses this existing storage module and immutable backend, not Login's
 # netcore-login bundle namespace. No model receives filesystem tools.
 def whatsapp_history():
-    return ROOT/'outputs'/'skill_history'/'whatsapp'
+    return PRIVATE_STATE/'skill_history'/'whatsapp'
 
 
 def whatsapp_procedure_text(steps,ui,*,ga_switch_only=False):

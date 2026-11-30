@@ -106,9 +106,40 @@ class OperatorConsole:
         return await self._confirm_async(timeout_seconds, prompt_id='sms_tenant_confirmation',
             prompt=f'Confirm Netcore tenant {tenant}? [y/N] ', receipt='')
 
-    async def confirm_sms_payload(self, summary, timeout_seconds):
+    async def confirm_sms_login(self, tenant, timeout_seconds):
+        return await self._confirm_async(timeout_seconds, prompt_id='sms_tenant_confirmation',
+            prompt=f'Confirm successful Login and correct Netcore tenant {tenant} in the owned Chromium window? [y/N] ',
+            receipt='')
+
+    async def confirm_sms_payload(self, summary, timeout_seconds, *, content_diagnostic=False):
+        endpoint = 'the Content diagnostic' if content_diagnostic else 'Preview'
         return await self._confirm_async(timeout_seconds, prompt_id='sms_payload_confirmation',
-            prompt=summary + '\nApply this SMS payload through Preview? [y/N] ', receipt='')
+            prompt=summary + f'\nApply this SMS payload through {endpoint}? [y/N] ', receipt='')
+
+    async def confirm_sms_content_demonstration(self, timeout_seconds, *, done=False):
+        if done:
+            return await self._confirm_async(timeout_seconds, prompt_id='sms_content_demonstration_done',
+                prompt='Inspect the existing Template gallery in Chromium. You have up to 10 minutes. '
+                       'Leave the result or relevant gallery view visible and return here. '
+                       'Press y and Enter to capture and close, or n and Enter to end. [y/N] ', receipt='')
+        return await self._confirm_async(timeout_seconds, prompt_id='sms_content_demonstration',
+            prompt='Take over the protected Content gallery for the Template availability diagnostic? [y/N] ',
+            receipt='')
+
+    async def confirm_sms_handoff(self, stage, instruction, timeout_seconds, *, done=False):
+        prompt_id = f'sms_{stage}_handoff'
+        if not done:
+            return await self._confirm_async(timeout_seconds, prompt_id=prompt_id,
+                prompt=f'Take over the owned Chromium tab? {instruction} [y/N] ', receipt='')
+        if not self._custom_reader and os.name == 'nt':
+            self._discard_queued_windows_keys()
+        prompt = (f'{instruction}\nReturn to this console when finished. '
+                  'Enter y to verify, then return focus to Chromium. Enter n to stop or e for one extension. ')
+        for answer in self._setup_write_answers(timeout_seconds, prompt_id=prompt_id + '_done',
+                                                prompt=prompt, receipt='', extend_once=True):
+            if answer is not None:
+                return answer
+            await asyncio.sleep(.05)
 
     async def _confirm_async(self, timeout_seconds, *, prompt_id, prompt, receipt):
         if not self._custom_reader and os.name == 'nt':
@@ -128,15 +159,23 @@ class OperatorConsole:
         raise RuntimeError('SETUP_CONSOLE_INPUT_BUFFER_NOT_CLEAR')
 
     def _setup_write_answers(self, timeout_seconds, *, prompt_id='whatsapp_setup_write',
-                             prompt='Write the approved WhatsApp Setup fields? [y/N] ', receipt=None):
+                             prompt='Write the approved WhatsApp Setup fields? [y/N] ', receipt=None, extend_once=False):
         if not self._custom_reader and not sys.stdin.isatty():
             raise RuntimeError('INTERACTIVE_TERMINAL_REQUIRED')
         started = self.clock()
         answer = ''
         extended_key = False
+        deadline = started + timeout_seconds
+        extensions = 0
+        warned = False
         self._write(prompt)
         self._record(prompt_id, 'prompt_open', started, 0, 0, timeout_seconds=timeout_seconds)
-        while self.clock() - started < timeout_seconds:
+        while self.clock() < deadline:
+            if extend_once and not warned and deadline - self.clock() <= min(60, timeout_seconds // 2):
+                options = 'Enter e to extend once. ' if not extensions else ''
+                self._write(f'\nHandoff expires in {int(deadline - self.clock()) + 1}s. {options}Enter y when done. ')
+                self._record(prompt_id, 'timeout_warning', started, 0, extensions)
+                warned = True
             key = self.read_key()
             if key is None:
                 yield None
@@ -150,8 +189,16 @@ class OperatorConsole:
             if key in ('\r', '\n'):
                 normalized = answer.strip().lower()
                 self._write('\n')
+                if extend_once and normalized == 'e' and not extensions:
+                    extensions = 1
+                    deadline = self.clock() + timeout_seconds
+                    warned = False
+                    answer = ''
+                    self._write(f'Handoff extended by {timeout_seconds}s. Enter y when done or n to stop. ')
+                    self._record(prompt_id, 'timeout_extended', started, 0, extensions, timeout_seconds=timeout_seconds)
+                    continue
                 if receipt is not None and normalized not in ('', 'y', 'n'):
-                    self._record(prompt_id, 'input_invalid', started, 1, 0,
+                    self._record(prompt_id, 'input_invalid', started, 1, extensions,
                                  valid=False, reason='EXPECTED_Y_OR_N')
                     self._write('Type y or n, then press Enter. ')
                     answer = ''
@@ -159,7 +206,7 @@ class OperatorConsole:
                 choice = 'yes' if normalized == 'y' else 'no'
                 if choice == 'yes' and receipt:
                     self._write(receipt + '\n')
-                self._record(prompt_id, 'input_valid', started, 0, 0, choice=choice, status='SELECTED')
+                self._record(prompt_id, 'input_valid', started, 0, extensions, choice=choice, status='SELECTED')
                 yield choice
                 return
             if key in ('\b', '\x7f'):
@@ -167,7 +214,7 @@ class OperatorConsole:
             elif len(answer) < 64:
                 answer += key
         self._write('\n')
-        self._record(prompt_id, 'timeout', started, 0, 0, status='TIMED_OUT')
+        self._record(prompt_id, 'timeout', started, 0, extensions, status='TIMED_OUT')
         yield 'timeout'
 
     def __init__(self, *, read_key=None, clock=monotonic, sleep=_sleep, output=None, event_sink=None):

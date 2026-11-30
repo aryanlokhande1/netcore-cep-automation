@@ -48,6 +48,7 @@ class InferenceBudget:
 
     teacher_reserve_input:int=0
     teacher_reserve_output:int=0
+    reconcile_reported_usage: bool = False
 
     def token_operands(self, input_bound, output_cap, *, role):
         pool = self.token_pool
@@ -78,6 +79,25 @@ class InferenceBudget:
             raise RuntimeError('TOTAL_TOKEN_BUDGET_EXHAUSTED')
         if self.token_pool:self.token_pool.reserve(input_bound,output_cap)
         self.reserved_input+=input_bound;self.reserved_output+=output_cap
+
+    def settle_tokens(self, diagnostic):
+        reservation = diagnostic.get('token_reservation')
+        if not self.reconcile_reported_usage or not reservation or diagnostic.get('tokens_settled'):
+            return None
+        actual = (diagnostic.get('input_tokens'), diagnostic.get('output_tokens'))
+        if not diagnostic.get('usage_recorded') or any(type(value) is not int or value < 0 for value in actual):
+            return None
+        input_delta = actual[0] - reservation['input']
+        output_delta = actual[1] - reservation['output']
+        self.reserved_input += input_delta
+        self.reserved_output += output_delta
+        if self.token_pool:
+            self.token_pool.input_reserved += input_delta
+            self.token_pool.output_reserved += output_delta
+        diagnostic['tokens_settled'] = True
+        return {'reserved_input': reservation['input'], 'reserved_output': reservation['output'],
+                'actual_input': actual[0], 'actual_output': actual[1],
+                'charged_input': self.reserved_input, 'charged_output': self.reserved_output}
 
     def claim(self,role='doer'):
         if role not in {'doer','teacher','observer'}:raise ValueError('Unknown model role')
@@ -121,6 +141,8 @@ def record_provider_messages(trace,diagnostic,messages):
 def model_failure_details(error,diagnostic=None):
     """Safe model/parser diagnostics: never exception text or validation inputs."""
     import hashlib,json
+    from openai import APITimeoutError
+
     safe_fields={'owner','finding','evidence_refs','code_fix_required','safe_next_iteration',
         'instructions','change_summary','recommended_code_repairs','execution_facts',
         'browser_creation_observed','login_tool_calls','task_tool_calls',
@@ -141,6 +163,8 @@ def model_failure_details(error,diagnostic=None):
         if current is None or id(current) in seen:break
         seen.add(id(current))
         details['cause_classes'].append(type(current).__name__)
+        if isinstance(current, APITimeoutError):
+            details['code'] = 'PROVIDER_READ_TIMEOUT'
         args=getattr(current,'args',())
         if details['code']=='MODEL_OR_CONTROLLER_EXCEPTION' and len(args)==1 and isinstance(args[0],str) and args[0] in internal:
             details['code']=args[0]
@@ -207,6 +231,10 @@ class PermissionMiddleware(AgentMiddleware):
                 status='FAILED',error=type(error).__name__,failure=diagnostic['failure'],duration_ms=round((monotonic()-started)*1000,3))
             raise
         record_provider_messages(self.trace,diagnostic,getattr(response,'result',[]))
+        settlement = self.budget.settle_tokens(diagnostic) if getattr(self.budget, 'reconcile_reported_usage', False) else None
+        if settlement:
+            self.trace.agent_event('provider_tokens_settled', role=self.role,
+                                   invocation_id=diagnostic.get('invocation_id'), **settlement)
         code=('OUTPUT_LIMIT_INCOMPLETE' if diagnostic.get('incomplete_reason')=='max_output_tokens' or diagnostic.get('finish_status')=='length'
               else 'PROVIDER_RESPONSE_INCOMPLETE' if diagnostic.get('finish_status') in {'incomplete','failed','content_filter'} else None)
         if code:

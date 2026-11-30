@@ -121,8 +121,8 @@ def tab_diagnostic(browser,state,**facts):
     browser.trace.lifecycle('TAB_BINDING',{'state':state,**facts})
 
 
-async def create_protected_tab(browser):
-    try:return await _create_protected_tab(browser)
+async def create_protected_tab(browser, *, explicit_context=False):
+    try:return await _create_protected_tab(browser, explicit_context=explicit_context)
     except Exception as error:
         stage=getattr(browser,'tab_binding_stage','SOURCE_VALIDATION')
         code=error.code if isinstance(error,TabProtectionError) else 'TAB_READINESS_TIMEOUT' if isinstance(error,TimeoutError) else 'TAB_BINDING_OPERATION_FAILED'
@@ -130,7 +130,7 @@ async def create_protected_tab(browser):
         raise
 
 
-async def _create_protected_tab(browser):
+async def _create_protected_tab(browser, *, explicit_context=False):
     guard=browser.guard;context=browser.browser.context;original=browser.page
     await guard.ensure_observable()
     source=guard.session_states.get(guard.primary_session)
@@ -147,7 +147,38 @@ async def _create_protected_tab(browser):
     # Installed Stagehand uses its own extension blank when no URL is supplied.
     # Request the local about document explicitly; never accept the SDK bootstrap
     # (or another extension/origin) as the authorized blank page.
-    page=await asyncio.wait_for(context.new_page('about:blank'),5)
+    created_target = None
+    if explicit_context:
+        if not source_context:
+            raise TabProtectionError('SOURCE_BROWSER_CONTEXT_ID_UNAVAILABLE')
+        # Native Incognito contexts are not CDP-created BrowserContexts.
+        # Open the local blank from the proven source page, then prove its context
+        # and Stagehand identity before admitting it for application navigation.
+        opened = await guard.send('Runtime.evaluate', {
+            'expression': 'void window.open("about:blank", "_blank", "noopener")',
+            'userGesture': True,
+        }, source.session)
+        if opened.get('exceptionDetails'):
+            raise TabProtectionError('SOURCE_CONTEXT_TAB_OPEN_FAILED')
+        async with asyncio.timeout(5):
+            while True:
+                current = await guard.send('Target.getTargets')
+                new = [t for t in current['targetInfos'] if t['type'] == 'page' and t['targetId'] not in targets]
+                if len(new) > 1:
+                    raise TabProtectionError('AMBIGUOUS_NEW_PAGE_TARGET')
+                if new:
+                    candidate = new[0]
+                    if (candidate.get('browserContextId') != source_context
+                            or candidate.get('openerId') != source.target):
+                        raise TabProtectionError('NEW_TARGET_CONTEXT_OR_OPENER_MISMATCH')
+                    created_target = candidate['targetId']
+                    page = next((entry for entry in await context.pages()
+                                 if entry.page_id == created_target), None)
+                    if page is not None:
+                        break
+                await asyncio.sleep(.1)
+    else:
+        page=await asyncio.wait_for(context.new_page('about:blank'),5)
     returned_url=await page.url()
     tab_diagnostic(browser,'TAB_CREATED',returned_new_reference=page.page_id not in known_page_ids,
         url_category=url_category(returned_url))
@@ -167,6 +198,8 @@ async def _create_protected_tab(browser):
             if len(new)>1:raise TabProtectionError('AMBIGUOUS_NEW_PAGE_TARGET')
             if new:
                 target=new[0]
+                if explicit_context and target['targetId'] != created_target:
+                    raise TabProtectionError('CREATED_TARGET_ID_MISMATCH')
                 if target.get('browserContextId')!=source_context:raise TabProtectionError('NEW_TARGET_CONTEXT_OR_DOCUMENT_MISMATCH')
                 if url_category(target.get('url',''))=='UNEXPECTED_DOCUMENT':raise TabProtectionError('NEW_TARGET_CONTEXT_OR_DOCUMENT_MISMATCH')
                 owner=guard.session_states.get(guard.current_sessions.get(target['targetId']))

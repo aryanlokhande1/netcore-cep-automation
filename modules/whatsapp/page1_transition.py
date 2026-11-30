@@ -13,15 +13,35 @@ def audience_route(url, expected=SETUP_URL):
     return campaign_step_route(url, 'audience', expected)
 
 
+CAMPAIGN_HEADER_BINDING = r'''
+ const actionLabel=e=>String(e.innerText||e.value||e.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim().toLowerCase();
+ const actionable=e=>visible(e)&&!e.disabled&&!e.matches(':disabled')&&
+   !e.closest('[aria-disabled=true],[inert]')&&!e.matches('a[href]');
+ const actionKind='button,[role=button],input[type=submit]';
+ const headerBinding=scope=>{
+   const actions=[...document.querySelectorAll(actionKind)].filter(visible);
+   const next=actions.filter(e=>actionLabel(e)==='next step');
+   const finish=actions.filter(e=>actionLabel(e)==='finish later');
+   const result={visible_next:next.length,visible_finish_later:finish.length,
+     next_inside_field_scope:next.length===1&&scope.contains(next[0]),header_pair:false,enabled:false,target:null};
+   if(next.length!==1||finish.length!==1)return result;
+   const target=next[0],neighbor=finish[0];
+   const parents=[];
+   for(let n=target.parentElement;n&&n!==document.body&&parents.length<5;n=n.parentElement)parents.push(n);
+   result.header_pair=parents.some(n=>n.contains(neighbor)&&!n.contains(scope));
+   result.enabled=actionable(target);
+   if(result.enabled&&(result.header_pair||result.next_inside_field_scope))result.target=target;
+   return result;
+ };
+'''
+
+
 CAMPAIGN_DOM = r'''
  const norm=x=>String(x??'').replace(/\s+/g,' ').trim().toLowerCase();
  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility==='visible'&&
    !e.closest('[aria-hidden=true],[inert]');
  const one=q=>{if(!q)return null;const rows=document.querySelectorAll(q);return rows.length===1?rows[0]:null};
- const actionLabel=e=>norm(e.innerText||e.value||e.getAttribute('aria-label'));
- const actionable=e=>visible(e)&&!e.disabled&&!e.matches(':disabled')&&
-   !e.closest('[aria-disabled=true],[inert]')&&!e.matches('a[href]');
- const actionKind='button,[role=button],input[type=submit]';
+''' + CAMPAIGN_HEADER_BINDING + r'''
  const active=[...document.querySelectorAll('[aria-current="step"],[aria-selected="true"],[role="tab"].active,.mat-step-header[aria-selected=true]')]
    .filter(visible).map(e=>norm(e.getAttribute('aria-label')||e.innerText));
  const stageNames=['setup','audience','content','schedule'];
@@ -45,21 +65,6 @@ CAMPAIGN_DOM = r'''
    }
    return match(['send later','schedule date','schedule time','schedule date and time','frequency cap','contact limit'])?
      'SCHEDULE_CONTROL':null;
- };
- const headerBinding=scope=>{
-   const actions=[...document.querySelectorAll(actionKind)].filter(visible);
-   const next=actions.filter(e=>actionLabel(e)==='next step');
-   const finish=actions.filter(e=>actionLabel(e)==='finish later');
-   const result={visible_next:next.length,visible_finish_later:finish.length,
-     next_inside_field_scope:next.length===1&&scope.contains(next[0]),header_pair:false,enabled:false,target:null};
-   if(next.length!==1||finish.length!==1)return result;
-   const target=next[0],neighbor=finish[0];
-   const parents=[];
-   for(let n=target.parentElement;n&&n!==document.body&&parents.length<5;n=n.parentElement)parents.push(n);
-   result.header_pair=parents.some(n=>n.contains(neighbor)&&!n.contains(scope));
-   result.enabled=actionable(target);
-   if(result.enabled&&(result.header_pair||result.next_inside_field_scope))result.target=target;
-   return result;
  };
  const cssPath=e=>{
    if(e.id){const q='#'+CSS.escape(e.id);if(one(q)===e)return q;}

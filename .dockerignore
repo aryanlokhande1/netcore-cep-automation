@@ -23,6 +23,7 @@
 **/secrets
 **/profiles
 **/outputs
+**/.runtime-state
 **/*cookies*
 **/*storage_state*
 **/*.log

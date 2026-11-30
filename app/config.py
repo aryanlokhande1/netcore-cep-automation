@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_STATE = ROOT / '.runtime-state'
 
 
 class ConfigurationError(ValueError):
@@ -31,6 +32,7 @@ class Config:
     login_stable_seconds: float = 1.
     login_ready_seconds: float = 30.
     login_ready_max_seconds: float = 45.
+    incognito: bool = False
 
     def __post_init__(self):
         if not (0 < self.login_poll_seconds <= self.login_stable_seconds <
