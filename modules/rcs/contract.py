@@ -18,7 +18,8 @@ HOST = 'tprappin2r.netcoresmartech.com'
 ROUTE = f'https://{HOST}/{TENANT}/admin/index.php/campaign/campaign/create/rcs/regular#setup'
 PAYLOAD_FILE = Path(__file__).with_name('payload.json')
 STAGES = ('setup', 'audience', 'content', 'schedule', 'preview')
-APPROVED_DIGEST = 'fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f'
+APPROVED_DIGEST = 'd1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d'
+SCHEDULE_RENEWAL_FROM = 'fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f'
 FIRST_ATTEMPT = UUID('0c197905-ea25-44f4-9785-715074ff7db7')
 
 

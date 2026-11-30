@@ -51,7 +51,74 @@ TRANSITION_DISPATCH = r'''(s=>{''' + CAMPAIGN_DOM + TRANSITION_BINDING + r'''
  finally {delete window.__netcoreV2Page1Next;}
 })(SETTINGS)'''
 
-SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_HELPERS + GA_TRACKING_HELPERS + CAMPAIGN_DOM + TRANSITION_BINDING + r'''
+TTL_DISCOVERY = r'''
+ // A TTL heading owns a configuration section, not the send-schedule input.
+ const rcsTtlState=()=>{
+   const text=n=>campaignText(n?.innerText||n?.textContent||'');
+   const title=n=>/^(?:time to live|ttl)$/i.test(text(n).replace(/[\s:*]+$/g,''));
+   const painted=n=>visible(n)&&!n.closest('header,nav,aside,[role=navigation],[role=dialog],.md-drppicker');
+   const headingQuery='h1,h2,h3,h4,h5,h6,[role=heading],legend,mat-card-title,label,strong,span,div';
+   const all=[...document.querySelectorAll(headingQuery)].filter(n=>painted(n)&&title(n));
+   const headings=all.filter(n=>!all.some(other=>other!==n&&n.contains(other)));
+   const state={status:'SECTION_MISSING',section:null,control:null,mode:null,value:null,
+     diagnostics:{heading_count:headings.length,section_count:0,mode_count:0,selected_mode_count:0,control_count:0,controls:[]}};
+   if(!headings.length)return state;
+   const modeQuery='input[type=radio],[role=radio]';
+   const inputQuery='input:not([type=hidden]):not([type=password]):not([type=radio]):not([type=checkbox]):not([type=button]):not([type=submit]),select,[role=combobox]';
+   const roots=[...new Set(headings.map(heading=>{
+     for(let n=heading.parentElement,depth=0;n&&n!==document.body&&depth<7;n=n.parentElement,depth++){
+       // Never climb into the send card, global form, Summary or page root.
+       if(n.matches('main,[role=main],form')||[...n.querySelectorAll(headingQuery)].some(e=>
+         painted(e)&&/^(?:when to send|summary|campaign summary)$/i.test(text(e))))break;
+       if(n.querySelector(modeQuery)||n.matches('section,fieldset,mat-card,[role=group],[role=region]'))return n;
+     }
+     return null;
+   }).filter(Boolean))];
+   state.diagnostics.section_count=roots.length;
+   if(!roots.length)return state;
+   if(roots.length>8)return {...state,status:'SECTION_AMBIGUOUS',
+     diagnostics:{...state.diagnostics,candidate_limit:true}};
+   const owned=n=>visible(n)&&!n.closest('.md-drppicker,[role=dialog],[role=listbox]');
+   const inspected=roots.map(root=>{
+     const radioNodes=[...root.querySelectorAll(modeQuery)].filter(n=>
+       visible(n)||n.type==='radio'&&[...(n.labels||[])].some(visible));
+     // Material radio wrappers may describe the same native input.
+     const modes=radioNodes.filter(n=>!radioNodes.some(other=>other!==n&&n.contains(other)));
+     const selected=modes.filter(n=>n.type==='radio'?n.checked:n.getAttribute('aria-checked')==='true');
+     const modeNode=selected.length===1?selected[0]:null;
+     const mode=modeNode?campaignText(fieldLabel(modeNode,'dom')).slice(0,120):null;
+     const controls=[...root.querySelectorAll(inputQuery)].filter(owned);
+     const candidates=controls.filter(n=>!controls.some(other=>other!==n&&n.contains(other)));
+     const controlNode=candidates.length===1?candidates[0]:null;
+     const diagnostics={mode_count:modes.length,selected_mode_count:selected.length,control_count:candidates.length,
+       controls:candidates.slice(0,6).map(n=>({tag:n.tagName,role:n.getAttribute('role'),
+         label:campaignText(fieldLabel(n,'dom')||n.getAttribute('placeholder')||'').slice(0,120),
+         disabled:!!n.disabled||n.getAttribute('aria-disabled')==='true',readonly:!!n.readOnly}))};
+     const status=!candidates.length?'CONTROL_MISSING':candidates.length!==1?'CONTROL_AMBIGUOUS':
+       !modeNode||!/^specific date and time$/i.test(mode||'')?'MODE_UNVERIFIED':
+       controlNode.disabled||controlNode.getAttribute('aria-disabled')==='true'?'CONTROL_DISABLED':'BOUND';
+     return {root,modeNode,controlNode,status,mode,diagnostics};
+   });
+   // A Summary label has no mode control. Nested aliases count once only when
+   // they bind the exact same checked radio and expiry node, never just equal text.
+   const configurations=inspected.filter(row=>row.diagnostics.mode_count>0).filter(row=>
+     !inspected.some(other=>other!==row&&row.status==='BOUND'&&other.status==='BOUND'&&
+       row.modeNode===other.modeNode&&row.controlNode===other.controlNode&&row.root.contains(other.root)));
+   state.diagnostics.configuration_count=configurations.length;
+   state.diagnostics.candidates=inspected.map((row,index)=>({candidate:index,status:row.status,
+     tag:row.root.tagName,role:row.root.getAttribute('role'),mode:row.mode,...row.diagnostics,
+     nested_in:inspected.flatMap((other,i)=>other!==row&&other.root.contains(row.root)?[i]:[])}));
+   if(configurations.length>1||!configurations.length&&inspected.length>1)return {...state,status:'SECTION_AMBIGUOUS'};
+   const chosen=configurations.length===1?configurations[0]:inspected[0]; // Unique scope only.
+   const control=chosen.controlNode;
+   return {...state,status:chosen.status,section:cssPath(chosen.root),control:control?cssPath(control):null,
+     mode:chosen.mode,value:chosen.status==='BOUND'?campaignText(control.matches('select')?
+       control.selectedOptions[0]?.textContent:control.value??control.innerText):null,
+     diagnostics:{...state.diagnostics,...chosen.diagnostics}};
+ };
+'''
+
+SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_HELPERS + GA_TRACKING_HELPERS + CAMPAIGN_DOM + TRANSITION_BINDING + TTL_DISCOVERY + r'''
  const clean=value=>campaignText(value).replace(/[\s:*]+$/g,'');
  const exact=(x,names)=>names.some(name=>norm(clean(x))===norm(name));
  const list=(root,query)=>[...root.querySelectorAll(query)].filter(visible);
@@ -269,11 +336,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    else if(['audience_type','exclude_enabled'].includes(key)&&actual===null)previewRows[key]=null;
    else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
  }
- const ttlLabels=summaryLabels.ttl;
- const ttlFields=list(document,'input:not([type=hidden]):not([type=password]),select,[role=combobox]').filter(n=>exact(label(n),ttlLabels));
- const ttl=oneOf(ttlFields);
- const ttlValue=ttl?campaignText(ttl.matches('select')?ttl.selectedOptions[0]?.textContent:ttl.value??ttl.innerText)
-   :uniqueValue(rows(summaryAreas,ttlLabels));
+ const ttlState=s.stage==='schedule'?rcsTtlState():null;
+ const ttlValue=ttlState?.status==='BOUND'?ttlState.value:null;
  const preview=campaignPreviewRegion();
  const messagePopulated=!!preview&&(
    campaignText(preview.innerText).replace(/^(?:template|message|rcs|live)?\s*preview\s*/i,'').length>0||
@@ -300,7 +364,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    preview:!!finalHeading&&!!finalRoot&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
  }[s.stage]===true;
  return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
-   advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,
+   advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,
    summary_status:summaryStatus,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
      card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},
    ga_expand:ga?.advanced.toggle?cssPath(ga.advanced.toggle):null,

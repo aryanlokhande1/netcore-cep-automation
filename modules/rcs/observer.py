@@ -43,6 +43,7 @@ class Observer:
         browser.guard.navigation_observer = watch_navigation
         self.stage = 'entry'
         self.original_ttl = None
+        self.original_ttl_mode = None
         self.last = {}
         self.schedule_document = None
         self.schedule_seen_at = None
@@ -186,7 +187,7 @@ class Observer:
             self.schedule_unchanged_since = now
         elapsed = now - self.schedule_seen_at
         stable = signature is not None and now - self.schedule_unchanged_since >= .25
-        return {'ready': elapsed >= 2.5 and stable, 'control_bound_enabled': bound, 'stable': stable,
+        return {'ready': elapsed >= 5.0 and stable, 'control_bound_enabled': bound, 'stable': stable,
                 'loading': loading, 'settle_elapsed_seconds': round(elapsed, 3)}
 
     def readback(self, facts):
@@ -203,8 +204,9 @@ class Observer:
 
     def ttl_expiry(self, raw):
         from datetime import datetime
+        import re
 
-        if not raw or len(raw) > 72:
+        if not isinstance(raw, str) or len(raw) > 72 or not re.search(r'[ T]\d{1,2}:\d\d', raw):
             return None
         parsed = _parse_display(raw)
         if parsed:
@@ -213,6 +215,40 @@ class Observer:
             return datetime.fromisoformat(raw)
         except ValueError:
             return None
+
+    def ttl_check(self, facts, scheduled, *, remember=False):
+        """Read the actual owned expiry; never derive it from duration help text."""
+        import re
+
+        state = facts.get('ttl_state') or {'status': 'SECTION_MISSING'}
+        result = {'status': state['status'], **state.get('diagnostics', {}), 'mode': state.get('mode')}
+        if state['status'] != 'BOUND':
+            return result
+        raw = state.get('value')
+        if not isinstance(raw, str) or not raw.strip():
+            return {**result, 'status': 'VALUE_UNREADABLE'}
+        # Retain date-shaped configuration text for parser diagnosis, never arbitrary input text.
+        date_text = re.fullmatch(r'(?:[\d\s:/.,+TZ-]|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|'
+                                 r'Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|'
+                                 r'Nov(?:ember)?|Dec(?:ember)?|AM|PM)+', raw, re.I)
+        if len(raw) <= 72 and date_text:
+            result['displayed_value'] = raw
+        # Only the date control's value reaches the parser, never surrounding prose.
+        expiry = self.ttl_expiry(raw)
+        if expiry is None:
+            date_shape = re.fullmatch(r'(?:[A-Za-z]{3,9} \d{1,2}, \d{4}|\d{1,2} [A-Za-z]{3,9} \d{4}|'
+                                     r'\d{4}-\d\d-\d\d)[ T]+\d{1,2}:\d\d.*', raw)
+            return {**result, 'status': 'EXPIRY_INVALID' if date_shape else 'FORMAT_UNSUPPORTED',
+                    'value_length': len(raw)}
+        aware = expiry.replace(tzinfo=scheduled.tzinfo) if expiry.tzinfo is None else expiry
+        if aware <= scheduled:
+            return {**result, 'status': 'EXPIRY_INVALID', 'expiry': expiry.isoformat()}
+        if self.original_ttl is not None and (expiry != self.original_ttl or state.get('mode') != self.original_ttl_mode):
+            return {**result, 'status': 'DEFAULT_CHANGED', 'expiry': expiry.isoformat()}
+        if remember and self.original_ttl is None:
+            self.original_ttl = expiry
+            self.original_ttl_mode = state['mode']
+        return {**result, 'status': 'VERIFIED', 'expiry': expiry.isoformat()}
 
     def preview(self, facts, scheduled):
         rows = facts['preview']

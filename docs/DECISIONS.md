@@ -18,6 +18,15 @@
 - Use the exact approved payload digest, and check schedule eligibility at preparation, iteration start, campaign entry and final progression. Preserve the application TTL. If its validity cannot be established, stop before Save and Preview.
 - Retain per-attempt persistence claims, evidence, and verified outcome receipts. A same-name lock prevents concurrent runs. An explicitly authorized independent RCS test draft may use a fresh UUID while a prior uncertain-write claim remains unresolved, provided the exact payload grant, linked claim and outcome, sealed evidence integrity, and confirmed prior cleanup are established. The reservation records the preserved historical claim and outcome hashes. Ordinary execution still requires reconciliation. Each independent execution starts a fresh campaign creation session.
 
+### RCS schedule-only renewal, 30 November 2026
+
+- The operator approved changing only the send date from 30 November to 1 December 2026, retaining 16:00 Asia/Kolkata and every other payload value. The new exact-byte grant is `d1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d`. Only independent attempts may link historical grant `fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f` to this exact replacement. Original claim/outcome digest and identity agreement, sealed-evidence integrity and identity, confirmed cleanup, fresh UUIDs and the same-name lock remain mandatory. Historical records are not rewritten. No general payload-revision exception is authorized.
+- TTL discovery uses the owned Time to live section, selected mode and associated expiry control, independently of the send calendar. Preserve the original mode and actual expiry. Missing or ambiguous sections/controls, unverified mode, unreadable values, unsupported formats, invalid expiry and changed defaults block calendar dispatch. A bounded read-only recovery captures section/control diagnostics without clicking, changing TTL, inferring duration from help text or clearing pending writes.
+
+### RCS scoped Schedule recovery, 30 November 2026
+
+- The operator explicitly authorized scoped Schedule assistance after two distinct safe autonomous approaches fail before dispatch. It may select Send later and apply only the approved payload date/time. Capture and independently verify the actual complete default TTL before the date phase; December 30 alone is not expiry evidence. Keep the owned protected document, mutation claim, guarded input scope and independent readback. Block Save, Save and Preview, Publish, Activate, Send and unrelated changes during assistance. Any uncertain manual outcome stops. The continuous Campaign Doer resumes normal MCP progression afterward. Mark assistance and do not represent it as autonomous composed-procedure success or graduation. No budget or shared MCP timeout increase is authorized.
+
 ## P0 supervised SMS learning
 
 - The owned attempt closes before Teacher analysis. Preserve captured evidence and apply new strategy bytes in a fresh authorized execution.

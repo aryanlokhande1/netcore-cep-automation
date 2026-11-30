@@ -1,0 +1,102 @@
+"""Read-only eligibility for the explicitly authorized SMS schedule-only renewal.
+
+The named predecessor remains unresolved. Its evidence supports isolation of this
+independent execution, never reconciliation or permission to retry its writes.
+"""
+from hashlib import sha256
+import json
+from uuid import UUID
+
+from app.config import ConfigurationError, PRIVATE_STATE, ROOT
+from modules.sms.contract import load_sms_payload
+from modules.sms.preflight import verify_future_schedule
+
+PAYLOAD_FILE = ROOT / 'modules/sms/payload.json'
+APPROVED_DIGEST = 'aeebe367b8c3ab4ea5e0b304725886ddfb5abc67ef32c4374cbe0aee46f72b7a'
+RENEWAL_FROM = 'ac5fa2839308f569eec35097cd0a6093074c414c76068bdf1a2029961245571d'
+HISTORICAL_ATTEMPT = 'b5e98717-5a2a-410c-847a-1f83d2d45c49'
+
+
+def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity):
+    try:
+        claim_raw = claim_path.read_bytes()
+        claim = json.loads(claim_raw)
+        reserved_raw = claim_path.with_suffix('.reserved').read_bytes()
+        reserved = json.loads(reserved_raw)
+        attempt = str(UUID(claim_path.stem))
+        run_id = claim['run_id']
+        if len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id):
+            raise ValueError
+        directory = root / 'outputs/human-assisted' / ('login-whatsapp-' + run_id)
+        outcome_raw = (directory / 'sms-result.json').read_bytes()
+        outcome = json.loads(outcome_raw)
+        evidence = outcome['dashboard_handoff_evidence']
+        approval = evidence['payload_approval']
+        seal_raw = (directory / 'sms-attempt-evidence.json').read_bytes()
+        seal = json.loads(seal_raw)
+        cleanup_raw = (root / 'outputs' / (run_id + '-summary.json')).read_bytes()
+        cleanup = json.loads(cleanup_raw)['cleanup_diagnostic']
+        if (claim['status'] != 'PREVIEW_ATTEMPT_CLAIMED'
+                or claim['action'] not in {'Campaign mutation', 'Next Step', 'Preview'}
+                or claim['payload_sha256'] != expected_digest
+                or reserved['payload_sha256'] != expected_digest
+                or outcome['payload_sha256'] != expected_digest
+                or approval['payload_sha256'] != expected_digest
+                or seal['payload_sha256'] != expected_digest
+                or outcome['run_id'] != run_id or seal['run_id'] != run_id
+                or any(record['independent_attempt_id'] != attempt for record in (claim, reserved, outcome, approval))
+                or any(reserved[key] != value for key, value in expected_identity.items())
+                or any(approval[key] != expected_identity[key] for key in ('tenant', 'campaign_name'))
+                or approval['accepted'] is not True or approval.get('duplicate_uncertainty_accepted') is not True
+                or evidence['attempt_evidence']['file'] != 'sms-attempt-evidence.json'
+                or sha256(seal_raw).hexdigest() != evidence['attempt_evidence']['sha256']
+                or outcome['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED'
+                or cleanup['state'] != 'CONFIRMED'
+                or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
+            raise ValueError
+        # This renewal isolates this exact known observer stop; it does not
+        # create a generic exception for security, transport or target failures.
+        if (outcome['failure']['owner'] != 'observer'
+                or outcome['failure']['code'] != 'SMS_WRITE_READBACK_MISMATCH'
+                or seal['failure']['code'] != outcome['failure']['code']):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified') from None
+    return {'independent_attempt_id': attempt, 'run_id': run_id, 'payload_sha256': expected_digest,
+            'claim_sha256': sha256(claim_raw).hexdigest(), 'reservation_sha256': sha256(reserved_raw).hexdigest(),
+            'outcome_sha256': sha256(outcome_raw).hexdigest(), 'sealed_evidence_sha256': sha256(seal_raw).hexdigest(),
+            'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': False}
+
+
+def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
+    from modules.sms.workflow import independent_attempt_claim_path, preview_claim_path
+
+    payload, digest = load_sms_payload(path, approved_digest=digest)
+    if digest != APPROVED_DIGEST:
+        raise ConfigurationError('SMS schedule-only renewal requires the exact approved replacement grant')
+    scheduled = verify_future_schedule(now, schedule=payload.schedule_datetime)
+    if not 1 <= len(ids) <= 3 or len(set(ids)) != len(ids) or any(UUID(str(value)).version != 4 for value in ids):
+        raise ConfigurationError('Supply one to three distinct version-4 independent SMS UUIDs')
+    for value in ids:
+        claim = independent_attempt_claim_path(PRIVATE_STATE, value)
+        if claim.exists() or claim.with_suffix('.reserved').exists():
+            raise ConfigurationError('SMS independent UUID already reserved or claimed')
+    lock = preview_claim_path(PRIVATE_STATE, payload).with_suffix('.lock')
+    if lock.exists() and lock != owned_lock:
+        raise ConfigurationError('SMS same-name execution is already locked')
+    previous = PRIVATE_STATE / 'sms-preview/independent-attempts' / (HISTORICAL_ATTEMPT + '.json')
+    identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    link = historical_link(previous, expected_identity=identity)
+    # The named predecessor never authorizes ignoring a later renewal execution.
+    # Retain every new-grant claim and require its original linked stop/cleanup
+    # proof too. Security, identity and incomplete outcomes still fail closed.
+    for reservation in (PRIVATE_STATE / 'sms-preview/independent-attempts').glob('*.reserved'):
+        try:
+            record = json.loads(reservation.read_bytes())
+        except (OSError, ValueError):
+            raise ConfigurationError('SMS historical reservation unreadable') from None
+        if record.get('payload_sha256') == digest and record.get('campaign_name') == payload.campaign_name:
+            historical_link(reservation.with_suffix('.json'), expected_digest=digest, expected_identity=identity)
+    return {'status': 'SMS_CHECK_PASSED', 'payload_sha256': digest, 'future_schedule': scheduled.isoformat(),
+            'independent_attempt_ids': [str(value) for value in ids], 'historical_link': link,
+            'attempt_reserved': False, 'live_execution': 'NOT_EXECUTED', 'provider_inference': 'NOT_EXECUTED'}

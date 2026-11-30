@@ -1,0 +1,17 @@
+{
+  "tenant": "bajajfinservmarket",
+  "create_url": "https://tprappin2r.netcoresmartech.com/bajajfinservmarket/admin/index.php/campaign/sms_campaign/create/sms/regular",
+  "campaign_name": "25nov_sms_final_testing",
+  "tag": "test",
+  "audience_type": "Segments/Lists",
+  "include_audience": "agent_test",
+  "channel": "bajajfinservmarket_bajajfinservdirect",
+  "sender_id": "BFDLPS",
+  "custom_domain": "http://m.bmkts.in/",
+  "template": "LP_SEC_HLF_SMS_RTCS_SEPT_24NOV",
+  "template_id": 16683,
+  "send_type": "Send later",
+  "schedule_datetime": "2026-12-01T16:00:00+05:30",
+  "timezone": "Asia/Kolkata",
+  "final_action": "Preview"
+}

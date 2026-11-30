@@ -240,13 +240,15 @@ SURFACE = r'''(config => {
          (menu.getAttribute(k)||'').split(/\s+/).filter(Boolean)));
        const associated = [...linked].map(id=>unique([...document.querySelectorAll('#'+CSS.escape(id))]))
          .filter(n=>templateVisible(n) && n.matches('[role=menu]'));
-       const nearby = menu.getAttribute('aria-expanded')==='true' ? [...document.querySelectorAll('[role=menu]')]
+       const opened = config.template_menu_context;
+       const newlyOpened = opened?.trigger===selector(menu) ? [...document.querySelectorAll('[role=menu]')]
+         .filter(n=>templateVisible(n)&&!opened.prior.includes(selector(n))) : [];
+       const nearby = menu.getAttribute('aria-expanded')==='true' && newlyOpened.length===1 ? newlyOpened
          .filter(n=>{
            if(!templateVisible(n))return false;
            const a=menu.getBoundingClientRect(), b=n.getBoundingClientRect();
-           const names=safeActions(n).flatMap(labels);
            return b.left<=a.right+60 && b.right>=a.left-60 && b.top<=a.bottom+60 && b.bottom>=a.top-60 &&
-             ['use','edit','duplicate'].every(label=>names.includes(label));
+             safeActions(n).some(action=>labels(action).includes('use'));
          }) : [];
        popup = unique(associated.length ? associated : nearby);
        use = unique([...new Set([...actions,...(popup ? safeActions(popup) : [])])].filter(n=>
@@ -305,6 +307,7 @@ SURFACE = r'''(config => {
      gallery_ids:ids.map(idOf), pagination:pagination.map(selector),
      gallery_search_toggle:selector(searchToggle), gallery_category:selector(galleryCategory(root)),
      gallery_menu_popup:selector(popup),
+     visible_menus:[...document.querySelectorAll('[role=menu]')].filter(templateVisible).map(selector),
      gallery_search:{search:selector(search), by_id:byId, search_count:searches.length,
        search_exact:!!search && search.value===(byId ? String(config.template_id) : wanted)},
      matched: selectedMatch};
@@ -350,7 +353,20 @@ SURFACE = r'''(config => {
      tag_checks.initial_binding=true;
      const chips=[...grid.querySelectorAll('mat-chip-row,mat-chip,mat-chip-option')].filter(visible);
      const chip=unique(chips);
-     const chipLabel=chip && unique([...chip.querySelectorAll('.mat-mdc-chip-action-label,.mdc-evolution-chip__text-label')].filter(visible));
+     const chipLabels=chip ? [...chip.querySelectorAll('.mat-mdc-chip-action-label,.mdc-evolution-chip__text-label')].filter(visible) : [];
+     // Material nests the text label inside its action label. Collapse only
+     // labels on one containment chain; sibling labels remain ambiguous.
+     const labelLeaves=chipLabels.filter(n=>!chipLabels.some(other=>other!==n&&n.contains(other)));
+     const chipLabel=unique(labelLeaves);
+     const labelAgrees=!!chipLabel&&chipLabels.every(n=>n===chipLabel||
+       n.contains(chipLabel)&&text(n)===text(chipLabel));
+     const selectedMatches=!!chip&&(chipLabels.length ? labelAgrees&&text(chipLabel)===wanted : text(chip)===wanted);
+     Object.assign(tag_checks,{selected_chip_count:chips.length,selected_label_count:chipLabels.length,
+       selected_label_leaf_count:labelLeaves.length,selected_label_chain_agrees:labelAgrees,
+       selected_label_matches:selectedMatches,
+       selected_chips:chips.slice(0,4).map(n=>({tag:n.localName,role:n.getAttribute('role'),
+         label_nodes:n.querySelectorAll('.mat-mdc-chip-action-label,.mdc-evolution-chip__text-label').length,
+         button_count:n.querySelectorAll('button,[role=button]').length,whole_text_matches:text(n)===wanted}))});
      const ids=[...new Set(tagOwners(input))], id=unique(ids);
      const list=id && unique([...document.querySelectorAll('#'+CSS.escape(id))]);
      const contested=id && [...document.querySelectorAll('[aria-controls],[aria-owns]')]
@@ -375,7 +391,7 @@ SURFACE = r'''(config => {
        owned_option_count:rows.length, exact_action_count:classified.filter(x=>x.action).length,
        options:classified.slice(0,20).map(x=>x.facts), option_evidence_truncated:rows.length>20});
      return {...state(input), widget:'chip_combobox', group:selector(group), grid:selector(grid),
-       selected_count:chips.length, matched:!!chip && text(chipLabel||chip)===wanted,
+       selected_count:chips.length, matched:selectedMatches,
        query_empty:input.value==='', query_matches_payload:input.value===wanted,
        expanded:input.getAttribute('aria-expanded')==='true', popup:owned?selector(list):null, option:state(option)};
    }
@@ -601,7 +617,8 @@ SURFACE = r'''(config => {
      summary_matches:!!summary && text(summary)===config.values.schedule_datetime,
      matched:!!summary && text(summary)===config.values.schedule_datetime && dateMatches && timeMatches && zoneMatches};
  }
- const scopedNext = buttons(scope,title==='schedule' ? ['preview'] : ['next step'],true);
+ const previewActions = ['preview','save and preview','save & preview'];
+ const scopedNext = buttons(scope,title==='schedule' ? previewActions : ['next step'],true);
  const {target:headerNext,...headerChecks} = ['setup','audience','content'].includes(title)&&!scopedNext ?
    headerBinding(scope) : {};
  const nextControl = scopedNext || (headerNext && enabled(headerNext) && !headerNext.closest('a,[formaction]') ?
@@ -612,7 +629,8 @@ SURFACE = r'''(config => {
  const semanticCandidates = config.semantic_transition ? [...scope.querySelectorAll(actionKind+',input[type=button]')]
    .filter(n=>actionable(n) && !n.closest('a,[formaction]') &&
      ![actionLabel(n), norm(n.getAttribute('aria-label')).toLowerCase()].some(label=>
-       /\b(?:finish later|save|publish|activate|send)\b/.test(label))).slice(0,33)
+       /\b(?:finish later|save|publish|activate|send)\b/.test(label) &&
+       !(title==='schedule' && previewActions.includes(label)))).slice(0,33)
    .map(n=>({...state(n), native_form_submission:!!n.form && n.type==='submit',
      form_method:n.form && n.type==='submit' ? n.form.method.toUpperCase() : null})) : [];
  const preview = {};
@@ -643,7 +661,7 @@ SURFACE = r'''(config => {
 DISCOVERY_LABELS = tuple(sorted({
     *(label for spec in FIELDS.values() for label in spec.labels),
     'apply', 'cancel', 'clear', 'close', 'content', 'date', 'dialog', 'more actions',
-    'more options', 'next step', 'preview', 'schedule', 'schedule date', 'schedule time',
+    'more options', 'next step', 'preview', 'save and preview', 'save & preview', 'schedule', 'schedule date', 'schedule time',
     'search', 'search template', 'search templates', 'select a template', 'select template',
     'send later', 'template id', 'templates', 'time', 'time zone', 'timezone', 'use',
     'use template', 'choose template', 'sms templates',
@@ -769,6 +787,7 @@ class SMSExecutor:
         self.template_picker = None
         self.template_opener_dispatched = False
         self.template_search_dispatched = False
+        self.template_menu_context = None
         self.browser, self.binding, self.payload = browser, binding, payload
         self.route = route or payload.create_url
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -859,7 +878,8 @@ class SMSExecutor:
                   'values': self.values, 'template_id': self.payload.template_id, 'date': self.date, 'time': self.time,
                   'zone_labels': [self.payload.timezone, 'Asia/Calcutta'], 'preview_labels': preview_labels,
                   'semantic_transition': semantic_transition, 'audience_picker_names': AUDIENCE_PICKER_NAMES,
-                  'audience_picker_approach': audience_picker_approach or self.audience_picker_approach}
+                  'audience_picker_approach': audience_picker_approach or self.audience_picker_approach,
+                  'template_menu_context': self.template_menu_context}
 
     async def snapshot(self, *, settling_setup=False, semantic_transition=False, opening_setup=False,
                        audience_picker_approach=None, settling_transition=False):
@@ -893,7 +913,7 @@ class SMSExecutor:
                 raise V2Stop('SMS_PICKER_OWNERSHIP_CHANGED', owner='browser', unsafe=True)
             current = await self.protect(settling_setup=settling_setup)
             if current == bound:
-                if self.stage == 'schedule' and getattr(self, 'operator_schedule_readback', False):
+                if self.stage == 'schedule':
                     await self.read_operator_schedule(facts, current)
                 return facts, bound
             # Discard samples that span the expected same-document route change.
@@ -938,6 +958,8 @@ class SMSExecutor:
             return
         zone = observed['timezone']
         zone_matches = len(zone) == 1 and zone[0] in {self.payload.timezone, 'Asia/Calcutta'}
+        schedule.update(zone_matches=zone_matches, zone_name=zone[0] if len(zone)==1 else None,
+                        zone_control_count=len(zone))
         wall_time = when.replace(tzinfo=None)
         exact = _parse_display(observed['date_value']) == wall_time
         summary_matches = _summary_matches(observed['summary'], wall_time, self.payload.timezone)
@@ -1372,6 +1394,10 @@ class SMSExecutor:
                 or self.terminal or self.stop):
             raise V2Stop('SMS_SHARED_WRITE_NOT_AUTHORIZED', owner='authorization')
         await self.protect()
+        if self.stage == 'schedule':
+            from modules.sms.schedule import require_schedule_ready
+
+            await require_schedule_ready(self)
 
     def picker_preparation_action(self, entry):
         if self.content_diagnostic or entry.get('basis') != 'discovery':
@@ -2053,6 +2079,7 @@ class SMSExecutor:
         if retry_safe and field == 'audience_type' and len(self.audience_mode_attempts) >= 2:
             raise V2Stop('SMS_STUCK_AFTER_TWO_VALID_APPROACHES', owner='recognition')
         return {'ok': False, 'code': code, 'field': field, 'stage': self.stage,
+                'retry_safe': retry_safe, 'dispatch_uncertain': self.terminal,
                 'supported_operations': self.stage_operations(), **checks}
 
     async def mutate(self, action, field):
@@ -2062,13 +2089,8 @@ class SMSExecutor:
             raise V2Stop('SMS_PAYLOAD_APPROVAL_REQUIRED', owner='authorization')
         shortcut = self.continuous and action in {'use_sms_template', 'apply_sms_schedule'}
         progress = (self.mutation_count, len(self.discovery_states))
-        if shortcut and self.shortcut_failures.get((action, field)) == progress:
-            self.browser.trace.agent_event('sms_shortcut_retry_blocked', role='doer', stage=self.stage,
-                                           action=action, field=field, code=self.last_blocker,
-                                           retry_safe=True)
-            return {'ok': False, 'code': 'SMS_SHORTCUT_REQUIRES_NEW_DISCOVERY', 'field': field,
-                    'failed_predicate': self.last_blocker, 'retry_safe': True,
-                    'next': ['browser_dom', 'browser_observe', 'browser_scroll', 'browser_screenshot']}
+        # A failed pre-dispatch binding does not blacklist a fresh read of the
+        # same operation. The middleware bounds unchanged calls independently.
         facts, document = await self.snapshot()
         entry = facts['fields'].get(field)
         owned_template_view = field == 'template' and facts.get('owned_template_picker') is True
@@ -2085,6 +2107,12 @@ class SMSExecutor:
             if missing:
                 return self.blocked_field(action, field, 'SMS_CONTENT_PREREQUISITE_UNVERIFIED',
                                           {'unverified_prerequisites': missing})
+        if self.stage == 'schedule':
+            from modules.sms.schedule import require_schedule_ready
+
+            await require_schedule_ready(self)
+            facts, document = await self.snapshot()
+            entry = facts['fields'].get(field)
         if entry['matched']:
             if not self.continuous:
                 return {'ok': True, 'field': field, 'already_matching': True}
@@ -2660,13 +2688,20 @@ class SMSExecutor:
         elif not search.get('search_exact'):
             raise V2Stop('SMS_TEMPLATE_GALLERY_SEARCH_UNBOUND', owner='recognition')
 
+        previous = None
         for attempt in range(10):
             facts, current = await self.snapshot()
             if current != document:
                 raise V2Stop('SMS_PICKER_DOCUMENT_CHANGED', owner='browser', unsafe=True)
             template = facts['fields'].get('template', {})
             if template.get('selector') and template.get('enabled'):
-                return template
+                identity = await observed_node(self.browser, template['selector'])
+                signature = (identity, tuple(template.get('gallery_ids', [])))
+                if signature == previous:
+                    return template
+                previous = signature
+            else:
+                previous = None
             if attempt < 9:
                 await asyncio.sleep(.25)
         raise V2Stop('SMS_TEMPLATE_EXACT_SEARCH_RESULT_UNBOUND', owner='recognition')
@@ -2691,23 +2726,42 @@ class SMSExecutor:
             raise V2Stop('SMS_TEMPLATE_HOVER_TARGET_UNVERIFIED', owner='recognition')
         await self.browser.guard.send('Input.dispatchMouseEvent',
             {'type': 'mouseMoved', 'x': point[0], 'y': point[1], 'button': 'none', 'buttons': 0}, identity[1])
-        facts, current = await self.snapshot()
-        bound = facts['fields'].get('template', {})
-        if current != document or bound.get('selector') != entry['selector']:
-            raise V2Stop('SMS_TEMPLATE_CARD_CHANGED_AFTER_HOVER', owner='recognition')
-        if not bound.get('menu', {}).get('enabled'):
-            raise V2Stop('SMS_TEMPLATE_MENU_NOT_VISIBLE_AFTER_HOVER', owner='recognition')
-        await self.locator(entry, document)
-        if await observed_node(self.browser, entry['selector']) != identity:
-            raise V2Stop('SMS_TEMPLATE_CARD_CHANGED', owner='browser', unsafe=True)
+        # Rebind after scrolling/hover: Angular can replace nodes while exposing
+        # the card actions. No Use dispatch has occurred in this readiness window.
+        bound, identity = await self.wait_template_action('menu', document)
+        self.template_menu_context = {'trigger': bound['menu']['selector'],
+                                      'prior': bound.get('visible_menus', [])}
         await self.click_template_action('menu', bound, document, identity)
-        facts, current = await self.snapshot()
-        bound = facts['fields'].get('template', {})
-        if (current != document or bound.get('selector') != entry['selector']
-                or await observed_node(self.browser, entry['selector']) != identity):
-            raise V2Stop('SMS_TEMPLATE_MENU_OWNERSHIP_UNVERIFIED', owner='browser', unsafe=True)
+        bound, identity = await self.wait_template_action('use', document,
+                                                        card_selector=bound['selector'], card_id=identity)
         await self.click_template_action('use', bound, document, identity)
         await self.confirm_write('template')
+
+    async def wait_template_action(self, action, document, *, card_selector=None, card_id=None):
+        for attempt in range(12):
+            facts, current = await self.snapshot()
+            bound = facts['fields'].get('template', {})
+            if current != document:
+                raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            selector = bound.get('selector')
+            if card_selector and (selector != card_selector or
+                    await observed_node(self.browser, selector) != card_id):
+                raise V2Stop('SMS_TEMPLATE_MENU_OWNERSHIP_UNVERIFIED', owner='recognition')
+            target = bound.get(action, {})
+            if selector and target.get('enabled') and await self.template_hit(target['selector']):
+                return bound, await observed_node(self.browser, selector)
+            if attempt < 11:
+                await asyncio.sleep(.25)
+        raise V2Stop('SMS_TEMPLATE_' + action.upper() + '_NOT_READY', owner='recognition')
+
+    async def template_hit(self, selector):
+        return await self.browser.page.evaluate(r'''(q=>{
+          const n=document.querySelector(q),r=n?.getBoundingClientRect();
+          if(!r||r.width<=0||r.height<=0)return false;
+          const x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2;
+          const y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
+          return x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&n.contains(document.elementFromPoint(x,y));
+        })(''' + json.dumps(selector) + ')')
 
     async def click_template_action(self, action, bound, document, card_id):
         target = bound.get(action)
@@ -2716,9 +2770,26 @@ class SMSExecutor:
         fresh = facts['fields'].get('template', {})
         if (current != document or fresh.get(action) != target or fresh.get('selector') != bound['selector']
                 or await observed_node(self.browser, bound['selector']) != card_id
-                or await observed_node(self.browser, target['selector']) != identity):
+                or await observed_node(self.browser, target['selector']) != identity
+                or not await self.template_hit(target['selector'])):
             raise V2Stop('SMS_TEMPLATE_MENU_BINDING_CHANGED', owner='recognition', unsafe=self.terminal)
-        await self.write(lambda: control.click(timeout=3000), interaction='template_' + action)
+        if action == 'use':
+            await self.write(lambda: control.click(timeout=3000), interaction='template_use')
+            return
+        # Preserve the durable claim for unproven server effects, while treating
+        # a verified menu opening as preparation rather than template selection.
+        before = {key: facts['fields'].get(key, {}).get('matched')
+                  for key in ('channel', 'sender_id', 'custom_domain', 'template')}
+        await self.write(lambda: control.click(timeout=3000),
+                         dispatch_kind='TEMPLATE_MENU_PREPARATION_PERSISTENCE_UNVERIFIED', interaction='template_menu')
+        after, current = await self.snapshot()
+        if current != document or any(after['fields'].get(key, {}).get('matched') != value
+                                      for key, value in before.items()):
+            raise V2Stop('SMS_TEMPLATE_PREPARATION_STATE_CHANGED', owner='uncertain_write', unsafe=True)
+        self.terminal = False
+        self.browser.trace.agent_event('sms_template_procedure_step', role='doer', stage='content',
+                                       field='template', action='menu', status='PREPARATION_VERIFIED',
+                                       selection_dispatched=False, persistence_claim_retained=self.possible_persistence)
 
     async def apply_schedule(self, entry, facts, document):
         if not facts['fields']['send_type']['matched']:
@@ -2730,6 +2801,11 @@ class SMSExecutor:
             raise V2Stop('SMS_SCHEDULE_MODE_OR_TIMEZONE_UNVERIFIED', owner='recognition')
         if datetime.fromisoformat(self.payload.schedule_datetime) <= self.clock():
             raise V2Stop('SMS_SCHEDULE_NOT_IN_FUTURE', owner='authorization')
+        if not entry.get('date', {}).get('selector') or not entry.get('time', {}).get('selector'):
+            from modules.sms.schedule import SMSCalendar
+
+            await SMSCalendar(self, document).apply()
+            return
         date, date_identity = await self.locator(entry['date'], document)
         _, time_identity = await self.locator(entry['time'], document)
         fresh, current = await self.snapshot()
@@ -2903,6 +2979,10 @@ class SMSExecutor:
 
         if self.content_diagnostic and self.stage == 'content':
             raise V2Stop('SMS_DIAGNOSTIC_STOPS_AT_CONTENT', owner='authorization')
+        if self.stage == 'schedule':
+            from modules.sms.schedule import require_schedule_ready
+
+            await require_schedule_ready(self)
         proof = await record_campaign_readback(self)
         if not verified_stage(proof):
             return {'ok': False, 'stage': self.stage, 'code': 'SMS_ADVANCE_REQUIRES_INDEPENDENT_READBACK',
@@ -2958,14 +3038,14 @@ class SMSExecutor:
             return missing
         anchor = facts['observation_anchor']
         root = await observed_node(self.browser, anchor)
-        expected = 'Preview' if self.stage == 'schedule' else 'Next Step'
-        tree = await self.browser.guard.send('Accessibility.queryAXTree',
-            {'backendNodeId': root[-1], 'accessibleName': expected, 'role': 'button'}, root[1])
+        expected = ('Preview', 'Save and Preview', 'Save & Preview') if self.stage == 'schedule' else ('Next Step',)
+        trees = [await self.browser.guard.send('Accessibility.queryAXTree',
+            {'backendNodeId': root[-1], 'accessibleName': name, 'role': 'button'}, root[1]) for name in expected]
         if await self.protect() != document or await observed_node(self.browser, anchor) != root:
             raise V2Stop('SMS_OBSERVATION_ANCHOR_CHANGED', owner='browser', unsafe=True)
-        ids = {node['backendDOMNodeId'] for node in tree.get('nodes', []) if not node.get('ignored')
+        ids = {node['backendDOMNodeId'] for tree in trees for node in tree.get('nodes', []) if not node.get('ignored')
                and type(node.get('backendDOMNodeId')) is int and node.get('role', {}).get('value') == 'button'
-               and str(node.get('name', {}).get('value', '')).strip().casefold() == expected.casefold()}
+               and str(node.get('name', {}).get('value', '')).strip().casefold() in {name.casefold() for name in expected}}
         binding['exact_accessible_buttons'] = len(ids)
         if len(ids) != 1:
             return missing

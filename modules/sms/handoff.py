@@ -29,7 +29,9 @@ HANDOFF_GUARD = r"""((s,readSchedule,readCalendar) => {
   const label=n=>norm(n?.getAttribute('aria-label')||n?.getAttribute('title')||n?.innerText||n?.value);
   const protectedLabel=/\b(?:publish|activate|send now|send campaign|save|finish later|create|edit|duplicate|delete|remove|next step|preview)\b|^send$/i;
   const control='button,a,input,select,textarea,label,[role=button],[role=radio],[role=combobox],[role=option],[role=menuitem],[role=gridcell],[contenteditable],[onclick]';
-  const safe=n=>visible(n)&&!n.matches(':disabled,[readonly]')&&
+  const safe=n=>visible(n)&&!n.matches(':disabled')&&
+    (!n.matches('[readonly]')||s.stage==='schedule'&&
+      readCalendar()?.date?.selector&&document.querySelector(readCalendar().date.selector)===n)&&
     !n.closest('[data-create],[formaction],a[target],a[download],a[ping]')&&
     !(n.form&&n.type==='submit')&&(!n.closest('a[href]')||
       ['','#','javascript:void(0)','javascript:void(0);'].includes(n.closest('a[href]').getAttribute('href').trim()))&&
@@ -91,9 +93,9 @@ HANDOFF_GUARD = r"""((s,readSchedule,readCalendar) => {
     const calendar=readCalendar(), w=calendar?.widget;
     if(root.contains(n)&&(nodeAt(f.send_type?.selector,n)||nodeAt(calendar?.send_later_label?.selector,n)||
         n.matches('label')&&/^send later$/i.test(label(n))&&n.control?.type==='radio'))return 'mode';
-    if(root.contains(n)&&(nodeAt(sched.date?.selector,n)||nodeAt(sched.time?.selector,n)||
-        nodeAt(calendar?.date?.selector,n)||n.matches('input[type=date],input[type=time]')))
+    if(root.contains(n)&&(nodeAt(sched.date?.selector,n)||nodeAt(sched.time?.selector,n)))
       return 'schedule_input';
+    if(root.contains(n)&&nodeAt(calendar?.date?.selector,n))return 'calendar_open';
     const dateOK=w&&w.year===s.year&&s.months.includes(w.month)&&w.day_selected&&
       Number(w.hour_value)===s.hour&&Number(w.minute_value)===s.minute;
     if((root.contains(n)&&nodeAt(sched.apply?.selector,n)&&sched.date_matches&&sched.time_matches&&sched.zone_matches&&f.send_type?.matched||
@@ -145,7 +147,7 @@ HANDOFF_GUARD = r"""((s,readSchedule,readCalendar) => {
       count(state.allowed,kind);
       if(kind==='menu')state.menu={trigger:n,approved:approvedCard(n),prior:menus()};
       if(['use','apply'].includes(kind)){state.changed=true;state.applied=true;}
-      if(['mode','calendar','dismiss'].includes(kind))state.changed=true;
+      if(['mode','calendar','calendar_open','dismiss'].includes(kind))state.changed=true;
     }
   };
   for(const event of ['pointerdown','pointerup','mousedown','mouseup','click','dblclick','auxclick','contextmenu'])
@@ -166,7 +168,14 @@ HANDOFF_GUARD = r"""((s,readSchedule,readCalendar) => {
     const n=target(e),kind=action(n);
     const deny=()=>{state.inputBlocked++;block(e);};
     if(!e.isTrusted||!kind)return deny();
-    if(kind==='schedule_input')return;
+    if(kind==='schedule_input'){
+      const approved=n.type==='date'?s.date:n.type==='time'?s.time:null;
+      if(!approved)return deny();
+      const start=n.selectionStart??0,end=n.selectionEnd??n.value.length;
+      const next=n.value.slice(0,start)+(typeof e.data==='string'?e.data:'')+n.value.slice(end);
+      if(!approved.startsWith(next))return deny();
+      return;
+    }
     if(kind!=='search'||!search(n))return deny();
     if(e.inputType.startsWith('delete'))return;
     if(typeof e.data!=='string')return deny();
@@ -176,8 +185,12 @@ HANDOFF_GUARD = r"""((s,readSchedule,readCalendar) => {
   listen('change',e=>{
     const n=target(e),kind=action(n);
     if(!['schedule_input','mode','calendar','search'].includes(kind))return block(e);
+    if(kind==='schedule_input'&&n.value!==(n.type==='date'?s.date:n.type==='time'?s.time:null)){
+      state.changed=true;count(state.rejected,'unapproved_schedule_value');return block(e);
+    }
     state.changed=true;
   });
+  listen('input',e=>{if(action(target(e))==='schedule_input')state.changed=true;});
   state.release=()=>{controller.abort();delete window.__netcoreSMSHandoff;};
   window.__netcoreSMSHandoff=state;
   return true;
@@ -191,6 +204,9 @@ async def resume_after_operator(executor, console, seconds):
     stage = executor.stage
     if stage not in {'audience', 'content', 'schedule'}:
         return False
+    if stage == 'schedule':
+        from modules.sms.schedule import require_schedule_ready
+        await require_schedule_ready(executor)
     facts, document = await executor.snapshot()
     scope = facts.get('discovery_anchor') or facts.get('observation_anchor')
     fields = {name: field.get('matched') for name, field in facts['fields'].items()}
@@ -221,6 +237,7 @@ async def resume_after_operator(executor, console, seconds):
         instruction = ('Select Send Later and apply ' + when.strftime('%d %B %Y at %H:%M ')
                        + payload.timezone + '. Leave the schedule summary visible.')
         settings.update(year=when.year, hour=when.hour, minute=when.minute, deadline=int(when.timestamp() * 1000),
+                        date=when.date().isoformat(), time=when.strftime('%H:%M'),
                         months=[calendar.month_name[when.month].lower(), calendar.month_abbr[when.month].lower()],
                         zones=[payload.timezone, 'Asia/Calcutta'])
         calendar_view = schedule_calendar_view(when)

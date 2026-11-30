@@ -21,6 +21,7 @@ from browser.stagehand_client import BrowserBudgetExceeded
 from modules.rcs.calendar import Calendar
 from modules.rcs.contract import FIELDS, ROUTE, STAGES, STAGE_FIELDS, approved_values, schedule_time
 from modules.rcs.observer import Observer
+from modules.rcs.schedule_recovery import ScheduleRecovery
 from modules.rcs.surface import TRANSITION_DISPATCH
 from modules.sms.vision import closed_hosts_cannot_paint, nonpainting_host
 from modules.whatsapp.browser_baseline import BaselineStop
@@ -29,13 +30,15 @@ from modules.whatsapp.tools import V2BrowserTools
 
 PREDISPATCH_TRANSITION_FAILURES = frozenset(('RCS_TRANSITION_TARGET_STALE', 'RCS_TRANSITION_TARGET_UNBOUND'))
 FIELD_NAMES = Literal.__getitem__(tuple(key for key, spec in FIELDS.items() if spec.kind != 'read'))
+FOCUS_NAMES = Literal.__getitem__(tuple(FIELDS))
 PICKER_NAMES = Literal.__getitem__(tuple(key for key, spec in FIELDS.items() if spec.kind in ('picker', 'tag')))
 POINTER_FIELDS = Literal.__getitem__(PICKER_NAMES.__args__ + ('google_analytics_tracking',))
 
 
 class ObserveArgs(EmptyArguments):
     approach: Literal['dom', 'accessibility', 'visual'] = 'dom'
-    focus: FIELD_NAMES | None = None
+    focus: FOCUS_NAMES | None = Field(default=None,
+        description='Schedule fields support DOM/accessibility focus independently of visual capture. TTL visual focus is unsupported.')
 
 
 class FieldArgs(EmptyArguments):
@@ -102,12 +105,10 @@ class ObserverMCP:
         if self.stage == 'schedule':
             readiness = self.observer.schedule_readiness(facts, document)
             result['schedule_readiness'] = readiness
-            ttl = self.observer.ttl_expiry(facts['ttl'])
-            if ttl and readiness['ready'] and self.observer.original_ttl is None:
-                self.observer.original_ttl = ttl
-            result['ttl'] = ttl.isoformat() if ttl else None
-            result['fields']['ttl'] = bool(ttl and ttl == self.observer.original_ttl and
-                                           (ttl.replace(tzinfo=scheduled.tzinfo) if ttl.tzinfo is None else ttl) > scheduled)
+            ttl = self.observer.ttl_check(facts, scheduled, remember=readiness['ready'])
+            result['ttl_diagnostics'] = ttl
+            result['ttl'] = ttl.get('expiry')
+            result['fields']['ttl'] = ttl['status'] == 'VERIFIED' and self.observer.original_ttl is not None
             if readiness['ready'] and result['fields']['send_later']:
                 try:
                     result['schedule'] = await self.executor.calendar.verify(wait=False)
@@ -144,6 +145,10 @@ class CampaignTools:
         self.last_image_bytes = None
         self.failures = {}
         self.observations = {}
+        self.schedule_recovery = ScheduleRecovery(self)
+        self.schedule_rejected_calls = 0
+        self.tool_deadline = None
+        self.ttl_recovery_attempted = False
         self.stage_progress = None
         self.verified_stages = {}
         self.guarded_document = None
@@ -230,13 +235,18 @@ class CampaignTools:
         trace = self.browser.trace
         stage, source = self.stage, self.operation_source
         started = monotonic()
+        revision = self.control_revision
+        self.tool_deadline = started + 50  # Leave verification/cleanup room inside the existing 60s MCP timeout.
         self.current_tool = name
         self.event('tool_started', operation=name, arguments=args)
         trace.agent_event('rcs_tool_started', role='doer', tool=name, arguments=args, stage=stage, source=source)
         try:
             result = await self.invoke(name, handler, args)
+            if self.control_revision != revision:
+                self.schedule_rejected_calls = 0
             outcome = result if isinstance(result, dict) else {'ok': True}
-            if name == 'set_rcs_field' and outcome.get('independently_verified'):
+            if (name == 'set_rcs_field' and outcome.get('independently_verified')
+                    and not outcome.get('operator_assisted')):
                 self.event('verified_composed_field', field=args['field'], ok=True)
                 self.record_strategy_application(args['field'], 'verified_composed_field')
             if outcome.get('ok') is False:
@@ -250,27 +260,39 @@ class CampaignTools:
             return {**result, 'execution_state': self.execution_state()} if isinstance(result, dict) else result
         finally:
             self.current_tool = None
+            self.tool_deadline = None
 
     async def invoke(self, name, handler, args):
         if self.stop:
             return self.stop
+        def rejected(code):
+            if self.stage == 'schedule':
+                self.schedule_rejected_calls += 1
+                if self.schedule_rejected_calls >= 2:
+                    self.stop = {'ok':False,'code':'RCS_SCHEDULE_REPEATED_REJECTED_CALL',
+                                 'owner':'recognition','terminal':True,'retry_safe':not self.pending}
+                    return self.stop
+            return {'ok':False,'code':code,'stage':self.stage}
         if (self.stage == 'entry') != (name == 'open_rcs_campaign'):
-            return {'ok': False, 'code': 'RCS_TOOL_OUTSIDE_STAGE', 'stage': self.stage}
+            return rejected('RCS_TOOL_OUTSIDE_STAGE')
         if self.stage == 'preview' and name != 'observe_rcs':
             return {'ok': False, 'code': 'RCS_PREVIEW_IS_READ_ONLY', 'stage': self.stage}
         field = args.get('field')
         focus = args.get('focus')
-        if focus and (args.get('approach') != 'visual' or FIELDS[focus].stage != self.stage):
-            return {'ok': False, 'code': 'RCS_VISUAL_FOCUS_OUTSIDE_SCOPE', 'stage': self.stage}
+        if focus and (FIELDS[focus].stage != self.stage or
+                      self.stage != 'schedule' and args.get('approach') != 'visual'):
+            return rejected('RCS_VISUAL_FOCUS_OUTSIDE_SCOPE')
+        if focus == 'ttl' and args.get('approach') == 'visual':
+            return rejected('RCS_TTL_VISUAL_UNSUPPORTED')
         if field and FIELDS[field].stage != self.stage:
-            return {'ok': False, 'code': 'RCS_FIELD_OUTSIDE_STAGE', 'stage': self.stage}
+            return rejected('RCS_FIELD_OUTSIDE_STAGE')
         if name == 'rcs_pointer' and ((args['gesture'] == 'click') != bool(field)
                                       or (args['gesture'] == 'wheel') != bool(args['delta_y'])
                                       or (args['gesture'] != 'wheel' and not args['screenshot_id'])):
-            return {'ok': False, 'code': 'RCS_UNSUPPORTED_POINTER_ARGUMENTS'}
+            return rejected('RCS_UNSUPPORTED_POINTER_ARGUMENTS')
         signature = (self.stage, self.control_revision, name, tuple(sorted(args.items())))
         if signature in self.failures:
-            return {'ok': False, 'code': 'RCS_REPEAT_REQUIRES_DISTINCT_APPROACH', 'stage': self.stage}
+            return rejected('RCS_REPEAT_REQUIRES_DISTINCT_APPROACH')
         try:
             if field in ('include', 'exclude'):
                 readback = await self.read()
@@ -295,7 +317,9 @@ class CampaignTools:
             if self.pending and code != 'RCS_DUPLICATE_CAMPAIGN_NAME':
                 self.event('failed_predicate', code=code, field=field)
                 code, owner, unsafe = 'RCS_DISPATCH_OUTCOME_UNVERIFIED', 'uncertain_write', True
-            if not unsafe and owner == 'recognition' and name != 'advance_rcs':
+            safe_schedule_binding = (self.stage == 'schedule' and name == 'set_rcs_field' and not self.pending
+                                     and code in ('RCS_TARGET_STALE','RCS_SCHEDULE_CONTROLS_NOT_STABLE'))
+            if not unsafe and owner == 'recognition' and name != 'advance_rcs' and not safe_schedule_binding:
                 self.failures[signature] = code
             result = {'ok': False, 'code': code, 'owner': owner, 'terminal': unsafe, 'retry_safe': not unsafe}
             if unsafe:
@@ -469,8 +493,26 @@ class CampaignTools:
                         raise
                     await asyncio.sleep(.3)
         self.event('browser_dom', operation='stage observation')
-        facts = await self.read()
-        if approach == 'accessibility':
+        facts = await self.recover_ttl() if focus == 'ttl' else await self.read()
+        if focus in ('send_later', 'schedule'):
+            sample, _ = await self.observer.sample()
+            row = sample['fields'].get('send_later', {})
+            facts['focus_diagnostics'] = {'field':focus,'send_later_bound':bool(row.get('target')),
+                                          'send_later_selected':row.get('selected') is True}
+            if focus == 'schedule':
+                try:
+                    view = await self.calendar.view()
+                    widget = view.get('widget') or {}
+                    facts['focus_diagnostics'].update(date_bound=bool(view.get('date')),
+                        popup_count=view.get('popup_count'),year=widget.get('year'),month=widget.get('month'),
+                        day_selected=widget.get('day_selected'),hour=widget.get('hour_value'),minute=widget.get('minute_value'))
+                except V2Stop as error:
+                    if error.unsafe:
+                        raise
+                    facts['focus_diagnostics']['code'] = error.code
+        if focus == 'ttl':
+            facts['diagnostic_source'] = 'owned_ttl_dom'
+        if approach == 'accessibility' and focus != 'ttl':
             sample, document = await self.observer.sample()
             ax = await self.browser.guard.send('Accessibility.getFullAXTree', {'depth': 12}, document[1])
             if await self.protect() != document:
@@ -496,9 +538,15 @@ class CampaignTools:
         self.require(selector, 'RCS_TARGET_NOT_UNIQUE_OR_ENABLED')
         identity = await observed_node(self.browser, selector)
         locator = await stagehand_locator(self.browser, selector, identity)
-        if await getter() != selector or await self.protect() != initial_document:
+        if await getter() != selector:
+            self.event('target_predicate', failed_predicates=['fresh_target_matches_binding'], dispatch_status='NOT_DISPATCHED')
             raise V2Stop('RCS_TARGET_STALE', owner='recognition')
-        self.require(await observed_node(self.browser, selector) == identity, 'RCS_TARGET_STALE')
+        if await self.protect() != initial_document:
+            self.event('target_predicate', failed_predicates=['protected_document_matches_binding'], dispatch_status='NOT_DISPATCHED')
+            raise V2Stop('RCS_TARGET_STALE', owner='recognition')
+        if await observed_node(self.browser, selector) != identity:
+            self.event('target_predicate', failed_predicates=['native_node_matches_binding'], dispatch_status='NOT_DISPATCHED')
+            raise V2Stop('RCS_TARGET_STALE', owner='recognition')
         return locator
 
     async def act(self, field, part, operation, *, pending=False, verify_on_error=True, operation_name=None):
@@ -512,9 +560,14 @@ class CampaignTools:
 
         async def refresh():
             latest, current = await self.observer.sample(picker=field)
-            if field == 'send_later' and (not self.observer.schedule_readiness(latest, current)['ready']
-                                          or self.observer.selected(latest, field)):
-                return None
+            if field == 'send_later':
+                readiness = self.observer.schedule_readiness(latest, current)
+                selected = self.observer.selected(latest, field)
+                self.event('schedule_target_refresh', ready=readiness['ready'], selected=selected,
+                           target_bound=bool(select(latest)), visible=latest['visible_stage'],
+                           document_matches=current == document)
+                if not readiness['ready'] or selected:
+                    return None
             return select(latest) if latest['visible_stage'] else None
 
         if field == 'send_later':
@@ -604,11 +657,21 @@ class CampaignTools:
                 self.event('ga_section_scroll', field=field, ok=field in first['bound_controls'])
         if first['fields'].get(field):
             return {'ok': True, 'field': field, 'already_matching': True}
+        if field == 'send_later':
+            return await self.schedule_recovery.send_later()
         kind = FIELDS[field].kind
         if kind == 'calendar':
             self.require(first['fields'].get('send_later'), 'RCS_SEND_LATER_REQUIRED')
-            self.require(self.observer.original_ttl is not None, 'RCS_DEFAULT_TTL_UNVERIFIED')
-            await self.calendar.apply()
+            if not first['fields'].get('ttl'):
+                first = await self.recover_ttl()
+            self.require(first['fields'].get('ttl') and self.observer.original_ttl is not None,
+                         'RCS_TTL_' + first.get('ttl_diagnostics', {}).get('status', 'UNVERIFIED'))
+            try:
+                await self.calendar.apply()
+            except V2Stop as error:
+                if self.pending or error.unsafe:
+                    raise
+                return await self.schedule_recovery.calendar_failure(error)
             self.control_revision += 1
             return await self.selected(field)
         if kind in ('picker', 'tag'):
@@ -637,6 +700,28 @@ class CampaignTools:
         else:
             await self.act(field, 'target', lambda loc: loc.click(timeout=self.timeout_ms), pending=True)
         return await self.selected(field)
+
+    async def recover_ttl(self):
+        """One owned-section scroll and at most three passive samples; no clicks."""
+        if not self.ttl_recovery_attempted:
+            self.ttl_recovery_attempted = True
+            facts, document = await self.observer.sample()
+            section = (facts.get('ttl_state') or {}).get('section')
+            if section:
+                self.count_action()
+                self.image = None
+                await self.browser.page.evaluate('(q=>document.querySelector(q)?.scrollIntoView('
+                    '{block:"center",behavior:"instant"}))(' + json.dumps(section) + ')')
+                self.require(await self.protect() == document, 'RCS_TTL_DOCUMENT_CHANGED')
+                self.event('browser_scroll', field='ttl', preparation_only=True)
+            for _ in range(3):
+                current = await self.read()
+                self.event('ttl_diagnostic', facts=current.get('ttl_diagnostics', {}), preparation_only=True)
+                if current['fields'].get('ttl'):
+                    return current
+                await asyncio.sleep(.25)
+            return current
+        return await self.read()
 
     @staticmethod
     def picker_evidence(row):
@@ -1160,8 +1245,8 @@ class CampaignTools:
     def registered_tools(self):
         entries = (
             ('open_rcs_campaign', EmptyArguments, self.open, 'At entry only, open the exact granted RCS Setup URL.'),
-            ('observe_rcs', ObserveArgs, self.observe, 'Inspect RCS DOM or sanitized accessibility. Visual accepts optional focus for an approved field crop. Pointer coordinates are viewport-relative.'),
-            ('set_rcs_field', FieldArgs, self.set_field, 'Set a current-stage field to its approved value with Observer readback.'),
+            ('observe_rcs', ObserveArgs, self.observe, 'Inspect RCS DOM or sanitized accessibility. Schedule supports focus=send_later, schedule or ttl independently of screenshot availability. TTL focus returns owned DOM diagnostics; TTL visual focus is unsupported. Visual privacy restrictions remain required. TTL is never writable.'),
+            ('set_rcs_field', FieldArgs, self.set_field, 'Set a current-stage field to its approved value with Observer readback. Send later uses bounded pre-dispatch DOM rebinding then an independent accessibility binding. Only after safe autonomous exhaustion may one scoped Schedule operator handoff select Send later and apply the approved date/time, retaining verified default TTL. The Doer owns Save and Preview afterward. Never retry an uncertain dispatch.'),
             ('rcs_picker', PickerArgs, self.picker, 'Inspect, open, keyboard_open, search, select or dismiss a current-stage owned picker. Keyboard open needs an independently closed combobox.'),
             ('advance_rcs', EmptyArguments, self.advance, 'Verify the current stage, then advance once and verify the destination.'),
             ('rcs_pointer', PointerArgs, self.pointer, 'Wheel in the current viewport. A fresh screenshot is required to move, hover, or click an approved picker opener or GA switch.'),

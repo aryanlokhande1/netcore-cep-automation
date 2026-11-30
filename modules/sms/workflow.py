@@ -72,7 +72,7 @@ class CampaignPermissions(PermissionMiddleware):
         audience_popup_pending = (stage == 'audience' and
                                   self.executor.last_blocker == 'SMS_AUDIENCE_CLOSE_VERIFIED_PICKER_FIRST')
         if (self.operator_handoff and stage not in self.handoffs_offered
-                and (shortcut in self.failed_shortcuts or audience_popup_pending)
+                and audience_popup_pending
                 and not self.executor.terminal and not self.executor.stop):
             raise V2Stop('SMS_OPERATOR_HANDOFF_PENDING', owner='recognition')
         self.check_schedule_request_reserve()
@@ -379,6 +379,8 @@ async def read_stage(executor, *, settle=False, settle_field=None):
         deadline = monotonic() + (2 if settle_field else 12)
         while True:
             facts = await client.read('read_sms_stage')
+            if observer.stage == 'preview':
+                facts['prior_verified_fields'] = prior_verified_fields(executor.last_readbacks)
             if settle_field:
                 ready = facts['stage_visible'] and facts['fields'].get(settle_field) is True
             else:
@@ -389,6 +391,24 @@ async def read_stage(executor, *, settle=False, settle_field=None):
             await asyncio.sleep(min(.35, remaining))
 
 
+def prior_verified_fields(readbacks):
+    """Carry independent source-stage evidence within this executor's owned attempt."""
+    fields = {}
+    for stage, names in STAGES.items():
+        if stage == 'preview':
+            continue
+        proof = readbacks.get(stage, {})
+        if proof.get('stage_visible') is not True:
+            continue
+        for name in names:
+            fields[name] = proof.get('fields', {}).get(name) is True
+        if stage == 'content':
+            fields['template_id'] = fields.get('template') is True
+        if stage == 'schedule':
+            fields['timezone'] = (proof.get('timezone') or {}).get('matched') is True
+    return fields
+
+
 def verified_stage(facts):
     if not facts['stage_visible']:
         return False
@@ -396,7 +416,12 @@ def verified_stage(facts):
     if stage == 'preview':
         preview = facts['preview']
         visible = {name: state for name, state in preview.items() if name != 'campaign_id' and state['displayed']}
-        return bool(visible.get('campaign_name', {}).get('matched')) and all(state['matched'] for state in visible.values())
+        if not visible.get('campaign_name', {}).get('matched') or not all(state['matched'] for state in visible.values()):
+            return False
+        required = {name for stage, fields in STAGES.items() if stage != 'preview' for name in fields}
+        required.update({'template_id', 'timezone'})
+        prior = facts.get('prior_verified_fields', {})
+        return all(visible.get(name, {}).get('matched') is True or prior.get(name) is True for name in required)
     return set(facts['fields']) == STAGES[stage].keys() and all(facts['fields'].values())
 
 
@@ -516,11 +541,13 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
             owner = 'provider' if code == 'PROVIDER_READ_TIMEOUT' else 'model'
             raise V2Stop(code, owner=owner, unsafe=executor.terminal) from None
 
-    async def offer_handoff():
+    async def offer_handoff(stop_code=None):
         stage = executor.stage
         if (not permissions.operator_handoff or stage not in {'audience', 'content', 'schedule'}
                 or stage in permissions.handoffs_offered or executor.stop or executor.terminal
                 or budget.requests >= budget.max_requests):
+            return False
+        if stage in {'content', 'schedule'} and not recovery_exhausted(stop_code, stage, trace.events):
             return False
         if stage == 'content' and 'use_sms_template' not in permissions.failed_shortcuts:
             return False
@@ -537,7 +564,7 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
         try:
             incomplete_response = await invoke(instruction, recover_incomplete=not continued)
         except V2Stop as stop:
-            if stop.unsafe or stop.owner != 'recognition' or not await offer_handoff():
+            if stop.unsafe or stop.owner != 'recognition' or not await offer_handoff(stop.code):
                 raise
             incomplete_response = stop.code
         else:
@@ -599,6 +626,41 @@ def phase2_provider_usage(trace, start=0, stop=None, *, role):
     return usage
 
 
+def recovery_exhausted(code, stage, events):
+    """Only evidence of exhausted valid recovery can offer manual assistance."""
+    rows = [row.get('agent_execution', {}) for row in events]
+    rows = [row for row in rows if row.get('stage') == stage]
+    if code == 'SMS_STUCK_AFTER_TWO_VALID_APPROACHES':
+        failures = {}
+        for row in rows:
+            if row.get('kind') == 'sms_task_readback' and row.get('status') == 'VERIFIED':
+                failures = {key: value for key, value in failures.items() if key[0] != row.get('field')}
+            if (row.get('kind') == 'browser_action' and row.get('valid_approach') is True
+                    and row.get('unsafe') is False and row.get('error') and row.get('approach')):
+                key = (row.get('field'), row.get('action'))
+                failures.setdefault(key, set()).add('visual' if row.get('method') == 'visual' else 'native')
+        return any(len(value) >= 2 for value in failures.values())
+    if code == 'SMS_STUCK_NO_MEANINGFUL_PROGRESS':
+        # The six-call budget includes invalid calls. It stops waste, but does
+        # not itself establish valid recovery or authorize operator assistance.
+        field, approaches = None, set()
+        for row in rows:
+            if row.get('kind') == 'sms_task_readback' and row.get('status') == 'VERIFIED':
+                field, approaches = None, set()
+            if (row.get('kind') == 'sms_task_action_blocked' and row.get('retry_safe') is True
+                    and row.get('action') in {'use_sms_template', 'apply_sms_schedule'}):
+                if field != row.get('field'):
+                    field, approaches = row.get('field'), set()
+            if (field and row.get('kind') == 'shared_browser_observation' and row.get('stage_visible') is True
+                    and (row.get('earliest_unresolved') or {}).get('field') == field
+                    and row.get('basis') in {'dom', 'semantic'}):
+                approaches.add(row['basis'])
+        return (approaches == {'dom', 'semantic'} and any(
+            row.get('kind') == 'sms_no_meaningful_progress' and row.get('role') == 'observer'
+            and row.get('unchanged_calls', 0) >= 6 for row in rows))
+    return False
+
+
 def preview_claim_path(outputs, payload):
     key = hashlib.sha256((urlsplit(payload.create_url).netloc + '\0' + payload.tenant + '\0'
                           + payload.campaign_name).encode()).hexdigest()
@@ -614,9 +676,15 @@ def independent_attempt_claim_path(outputs, attempt_id):
 
 
 def independent_attempt_record(attempt_id, payload, digest):
-    return {'status': 'SMS_INDEPENDENT_ATTEMPT_RESERVED', 'independent_attempt_id': str(attempt_id),
-            'tenant': payload.tenant, 'create_url': payload.create_url, 'campaign_name': payload.campaign_name,
-            'payload_sha256': digest}
+    record = {'status': 'SMS_INDEPENDENT_ATTEMPT_RESERVED', 'independent_attempt_id': str(attempt_id),
+              'tenant': payload.tenant, 'create_url': payload.create_url, 'campaign_name': payload.campaign_name,
+              'payload_sha256': digest}
+    from modules.sms.eligibility import APPROVED_DIGEST, HISTORICAL_ATTEMPT, historical_link
+    if digest == APPROVED_DIGEST:
+        previous = PRIVATE_STATE / 'sms-preview/independent-attempts' / (HISTORICAL_ATTEMPT + '.json')
+        record['historical_link'] = historical_link(previous, expected_identity={
+            key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')})
+    return record
 
 
 def preview_claim(outputs, payload, digest, trace, *, action='Preview', dispatch_kind=None, independent_id=None):
@@ -1029,7 +1097,7 @@ def capture_failure(evidence, stop, executor):
                 else 'BROWSER_INTERACTION_FAILURE' if code in {'FRESH_OBSERVED_REFERENCE_REQUIRED',
                     'SMS_SHARED_REFERENCE_STALE', 'DROPDOWN_OPEN_NOT_VERIFIED', 'BROWSER_OPERATION_TIMEOUT'}
                 else 'UNRESOLVED_CONTROL' if owner == 'recognition' else 'EXECUTION_STOPPED')
-    evidence.update(status=code, failure={'code': code, 'owner': owner, 'unsafe': unsafe,
+    evidence.update(status=code, failure={'code': code, 'owner': owner, 'unsafe': unsafe, 'stage': executor.stage,
                                          'category': category, 'predicate': executor.last_blocker or code})
     print(f'[DOER] {executor.stage} {category} | {code}', flush=True)
     executor.browser.trace.agent_event('sms_task_outcome', role='controller', stage=executor.stage,

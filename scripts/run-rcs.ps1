@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $python)) {
 }
 $arguments = @('-m', 'app.cli', 'rcs',
     '--payload', (Join-Path $repository 'modules\rcs\payload.json'),
-    '--approve-payload-sha256', 'fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f',
+    '--approve-payload-sha256', 'd1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d',
     '--first-iteration', [string]$FirstIteration,
     '--console-verbosity', $ConsoleVerbosity.ToLowerInvariant())
 foreach ($id in $AttemptId) {

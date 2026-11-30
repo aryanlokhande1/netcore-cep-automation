@@ -31,6 +31,7 @@ from deep_agents.permissions import InferenceBudget, PermissionMiddleware, restr
 from deep_agents.teacher import create_teacher
 from modules.login.credentials import LocalCredentials
 from modules.rcs.contract import (
+    APPROVED_DIGEST, SCHEDULE_RENEWAL_FROM,
     FIRST_ATTEMPT, FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
 )
 from modules.rcs.skill import BASELINE, RECOVERY, STAGE_TARGETS, export_preview_strategy, guidance_text, install, journal, load, sha
@@ -155,6 +156,47 @@ def recorded_budget_stop(record):
         return False
 
 
+def recorded_initial_handoff_decline(record, captured):
+    """Isolate a closed, declined initial Setup handoff; never make it retry-safe."""
+    failure = record.get('failure') or {}
+    if (record.get('status') != 'RCS_OPERATOR_STOP' or failure.get('code') != 'RCS_OPERATOR_STOP'
+            or failure.get('owner') != 'authorization' or failure.get('terminal') is not True
+            or failure.get('retry_safe') is not False or record.get('dispatch_uncertain') is not False
+            or record.get('login_verification') != 'OPERATOR_CONFIRMED'
+            or record.get('task_doer_invoked') is not True or record.get('operator_assisted') is not False
+            or captured.get('status') != record['status'] or captured.get('failure') != failure
+            or captured.get('dispatch_uncertain') is not False or captured.get('operator_assisted') is not False):
+        return False
+    readback = captured.get('field_readback') or {}
+    events = captured.get('events') or []
+    handoffs = [event for event in events if event.get('action') == 'transition_operator_handoff']
+    if (readback.get('stage') != 'setup' or readback.get('visible') is not True
+            or not all(readback.get('fields', {}).get(field) is True for field in STAGE_FIELDS['setup'])
+            or 'MISMATCH' in readback.get('summary_status', {}).values()
+            or len(handoffs) != 1 or handoffs[0].get('stage') != 'setup'
+            or handoffs[0].get('dispatch_status') != 'NOT_DISPATCHED'
+            or any(event.get('action') in ('transition_dispatch', 'transition_verified', 'failed_predicate') for event in events)
+            or not events or events[-1].get('action') != 'advance_rcs'
+            or events[-1].get('stage') != 'setup' or events[-1].get('ok') is not False
+            or events[-1].get('code') != 'RCS_OPERATOR_STOP'):
+        return False
+    run_id = record['run_id']  # Validated by the sealed-evidence eligibility boundary.
+    directory = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id)
+    try:
+        summary = json.loads((ROOT / 'outputs' / (run_id + '-summary.json')).read_bytes())
+        cleanup = summary.get('cleanup_diagnostic') or {}
+        if cleanup.get('state') != 'CONFIRMED' or not all(cleanup.get(key) is True for key in (
+                'process_exit_confirmed', 'profile_removed', 'transport_closed')):
+            return False
+        with (directory / 'terminal-events.jsonl').open(encoding='utf-8') as log:
+            return any(event.get('run_id') == run_id and event.get('kind') == 'operator_decision'
+                       and event.get('event') == 'input_valid' and event.get('prompt_id') == 'sms_rcs_handoff'
+                       and event.get('choice') == 'no' and event.get('status') == 'SELECTED'
+                       for event in map(json.loads, log))
+    except (OSError, ValueError):
+        return False
+
+
 def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, independent=False):
     payload, digest = load_payload(payload_path, digest)
     send = schedule_time(payload, now)
@@ -175,7 +217,11 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
             raise ConfigurationError('Prior RCS claim requires independent reconciliation')
         record = json.loads(result.read_bytes())
         cleanup_confirmed = record.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
-        same_grant = (metadata.get('payload_sha256') == record.get('payload_sha256') == digest
+        historical_digest = metadata.get('payload_sha256')
+        renewed_grant = (independent and digest == APPROVED_DIGEST
+                         and historical_digest == SCHEDULE_RENEWAL_FROM)
+        same_grant = (historical_digest == record.get('payload_sha256')
+                      and (historical_digest == digest or renewed_grant)
                       and metadata.get('run_id') == record.get('run_id')
                       and metadata.get('attempt_id') == record.get('attempt_id') == claim.parent.name
                       and record.get('persistence_claim') is True)
@@ -187,14 +233,30 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
         isolated_uncertainty = record.get('dispatch_uncertain') is True and failure.get('owner') == 'uncertain_write'
         stopped_defect = (record.get('dispatch_uncertain') is False and failure.get('owner') == 'executor'
                           and failure.get('code') == 'CODE_FIX_REQUIRED')
-        if independent and same_grant and cleanup_confirmed and (isolated_uncertainty or stopped_defect):
+        stopped_operator = (record.get('status') == 'RCS_OPERATOR_STOP'
+                            and record.get('dispatch_uncertain') is False and failure.get('owner') == 'authorization')
+        evidence_intact = False
+        declined_handoff = False
+        if independent and same_grant and cleanup_confirmed and (isolated_uncertainty or stopped_defect or renewed_grant or stopped_operator):
             run_id = record.get('run_id') or ''
             if len(run_id) == 32 and all(character in '0123456789abcdef' for character in run_id):
                 evidence = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id) / 'rcs-attempt-evidence.json'
-                retained_uncertainty = (evidence.is_file()
-                                        and sha(evidence.read_bytes()) == record.get('attempt_evidence_sha256'))
-        accepted_independent = independent and same_grant and (ended_safely or retained_uncertainty)
-        if not cleanup_confirmed or not (record.get('status') == 'RCS_PREVIEW_VERIFIED' or accepted_independent):
+                if evidence.is_file():
+                    raw = evidence.read_bytes()
+                    try:
+                        captured = json.loads(raw) if sha(raw) == record.get('attempt_evidence_sha256') else {}
+                    except ValueError:
+                        captured = {}
+                    evidence_intact = (sha(raw) == record.get('attempt_evidence_sha256')
+                                       and captured.get('payload_sha256') == historical_digest
+                                       and captured.get('attempt_id') == claim.parent.name)
+                    declined_handoff = (stopped_operator and evidence_intact
+                                        and recorded_initial_handoff_decline(record, captured))
+                retained_uncertainty = evidence_intact and (isolated_uncertainty or stopped_defect)
+        accepted_independent = (independent and same_grant and (ended_safely or retained_uncertainty or declined_handoff)
+                                and (not renewed_grant or evidence_intact))
+        if (not cleanup_confirmed or not same_grant or renewed_grant and not evidence_intact
+                or not (record.get('status') == 'RCS_PREVIEW_VERIFIED' or accepted_independent)):
             raise ConfigurationError('Prior RCS claim requires independent reconciliation')
     return payload, digest, send, lock
 

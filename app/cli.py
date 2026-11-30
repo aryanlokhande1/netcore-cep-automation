@@ -93,6 +93,16 @@ async def run(args):
         scheduled = None
         if payload:
             scheduled = verify_future_schedule(schedule=payload.schedule_datetime)
+        check_only = getattr(args, 'check_only', False)
+        if check_only and (not phase2 or not independent_ids):
+            raise ConfigurationError('SMS check-only requires through-preview and an independent attempt UUID')
+        renewal_check = None
+        from modules.sms.eligibility import prerequisites as sms_prerequisites
+        if check_only or payload and payload.schedule_datetime == '2026-12-01T16:00:00+05:30':
+            renewal_check = sms_prerequisites(args.payload, digest, independent_ids)
+            if check_only:
+                print(json.dumps(renewal_check, indent=2))
+                return renewal_check
         if phase2:
             from app.config import PRIVATE_STATE
             from modules.sms.workflow import (
@@ -119,6 +129,8 @@ async def run(args):
             claim_write(lock, {'status': 'SMS_RUN_LOCKED', 'payload_sha256': digest}, 'SMS_CAMPAIGN_ALREADY_IN_PROGRESS')
 
             async def run_iteration(number):
+                if renewal_check is not None:
+                    sms_prerequisites(args.payload, digest, independent_ids[number - 1:], owned_lock=lock)
                 iteration_schedule = verify_future_schedule(schedule=payload.schedule_datetime)
                 independent_id = independent_ids[number - 1] if independent_ids else None
                 if independent_id:
@@ -521,6 +533,8 @@ def build_parser():
     rcs.add_argument('--first-iteration', type=int, choices=(1, 2, 3), default=1)
     sms_preflight = sub.add_parser('sms-preflight', help='Check SMS prerequisites after protected operator-confirmed Login')
     add_console_verbosity(sms_preflight)
+    sms_preflight.add_argument('--check-only', action='store_true',
+                               help='Read-only exact-grant independent SMS eligibility check; no reservation, browser or inference')
     sms_preflight.add_argument('--authorized-live', action='store_true')
     sms_preflight.add_argument('--authorized-inference', action='store_true')
     sms_preflight.add_argument('--payload')
