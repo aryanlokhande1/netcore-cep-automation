@@ -37,9 +37,12 @@ if ($Run) {
     if (-not $AcceptTestDrafts) {
         throw 'Live SMS requires explicit acceptance of a possible additional same-name test draft.'
     }
-    $arguments += @('--authorized-live', '--authorized-inference', '--authorized-teacher-screenshots', '--accept-test-drafts')
+    $arguments += @('--authorized-live', '--authorized-inference', '--authorized-teacher-screenshots')
 } else {
     $arguments += '--check-only'
+}
+if ($AcceptTestDrafts) {
+    $arguments += '--accept-test-drafts'
 }
 
 Push-Location -LiteralPath $repository

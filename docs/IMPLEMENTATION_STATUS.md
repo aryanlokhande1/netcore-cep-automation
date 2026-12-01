@@ -2,6 +2,10 @@
 
 **Phase 1 complete and accepted. Phase 2 complete and locally verified.** Base commit `0d18567dce7d5f7cc6e4240228ab4302b2477463` plus the Phase 1 working tree is the recovery baseline.
 
+## Explicitly accepted same-name SMS test creation, 1 December 2026
+
+The operator authorized separate same-name test campaigns. A fresh independent UUID and explicit test-draft acceptance permit a new attempt alongside a sealed, identity-matched prior write uncertainty with confirmed cleanup. Eligibility still blocks reused UUIDs, concurrent same-name runs, invalid evidence and unresolved security or ownership failures. The existing SMS entry uses the pinned create route and its own reservation and claim. A failed create-route check or explicit Netcore duplicate rejection stops the attempt. No campaign-name absence check is required under this authorization. Prior claims, outcomes and reconciliation evidence remain retained, and an unresolved claim remains unreconciled.
+
 ## Autonomous SMS generic integration correction, 1 December 2026
 
 Live run `d9944dda33904c7986a087929fc07500` independently verified Login, opened Setup and verified the campaign name. The provider catalog included legacy tag shortcuts. The Doer used `inspect_sms_tag` and `set_sms_field` and invoked zero generic browser tools. Sealed pre-dispatch evidence showed an owned popup and one exact bound option, with a `mat-icon` target. After dispatch, the popup closed and all 21 chip readbacks returned zero chips. The native click history was empty and the privacy-checked terminal crop could not establish selection. The write is uncertain. Teacher classified the attempt as `CODE_FIX_REQUIRED` and produced no correction or new procedure. Cleanup succeeded.

@@ -104,10 +104,12 @@ async def run(args):
         if check_only and (not phase2 or not independent_ids):
             raise ConfigurationError('SMS check-only requires through-preview and an independent attempt UUID')
         renewal_check = None
+        accept_test_drafts = getattr(args, 'accept_test_drafts', False)
         from modules.sms.eligibility import PREVIOUS_APPROVED_DIGEST, prerequisites as sms_prerequisites
         if (check_only or getattr(args, 'autonomous_campaign', False) or digest == PREVIOUS_APPROVED_DIGEST
                 or payload and payload.schedule_datetime == SCHEDULE):
-            renewal_check = sms_prerequisites(args.payload, digest, independent_ids)
+            renewal_check = sms_prerequisites(args.payload, digest, independent_ids,
+                                              accept_test_drafts=accept_test_drafts)
             if check_only:
                 print(json.dumps(renewal_check, indent=2))
                 return renewal_check
@@ -160,7 +162,8 @@ async def run(args):
                 iteration_grant = None
                 try:
                     if renewal_check is not None:
-                        sms_prerequisites(args.payload, digest, independent_ids[number - 1:], owned_lock=lock)
+                        sms_prerequisites(args.payload, digest, independent_ids[number - 1:],
+                                          owned_lock=lock, accept_test_drafts=accept_test_drafts)
                     iteration_schedule = verify_future_schedule(schedule=payload.schedule_datetime)
                     if getattr(args, 'autonomous_campaign', False):
                         # Fresh per-iteration grant within the operator's single batch

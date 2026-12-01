@@ -46,7 +46,8 @@ def test_check_preserves_history_and_does_not_reserve(historical_sms_predecessor
 
 
 @pytest.mark.parametrize("change", [None, "digest", "run_id", "cleanup", "seal", "identity", "security",
-                                   "uncertain", "reconciled"])
+                                   "uncertain", "reconciled", "independent", "independent_security",
+                                   "independent_cleanup", "independent_seal"])
 def test_historical_corruption_blocks(tmp_path, monkeypatch, change):
     from modules.sms.eligibility import historical_link
     claim = {"status": "PREVIEW_ATTEMPT_CLAIMED", "action": "Campaign mutation", "run_id": "a"*32,
@@ -65,10 +66,18 @@ def test_historical_corruption_blocks(tmp_path, monkeypatch, change):
     if change == "seal": outcome["dashboard_handoff_evidence"]["attempt_evidence"]["sha256"] = "c"*64
     if change == "identity": reservation["campaign_name"] = "another"
     if change == "security": outcome["failure"]["owner"] = "security"
-    if change in {"uncertain", "reconciled"}:
+    fresh_creation = change is not None and change.startswith('independent')
+    if change in {"uncertain", "reconciled"} or fresh_creation:
         failure = {**sealed["failure"], "unsafe": True, "category": "UNCERTAIN_FIELD_MUTATION"}
+        if change == 'independent_security':
+            failure['owner'] = 'authorization'
         sealed["failure"] = outcome["failure"] = outcome["dashboard_handoff_evidence"]["failure"] = failure
         outcome["dashboard_handoff_evidence"]["attempt_evidence"]["sha256"] = sha256(json.dumps(sealed).encode()).hexdigest()
+        if change == 'independent_cleanup':
+            cleanup = summary['cleanup_diagnostic']
+            cleanup['transport_closed'] = False
+        if change == 'independent_seal':
+            outcome["dashboard_handoff_evidence"]["attempt_evidence"]["sha256"] = "c"*64
     p = tmp_path / (claim["independent_attempt_id"] + ".json")
     p.write_text(json.dumps(claim)); p.with_suffix(".reserved").write_text(json.dumps(reservation))
     folder = tmp_path / "outputs/human-assisted" / ("login-whatsapp-"+claim["run_id"]); folder.mkdir(parents=True)
@@ -82,14 +91,16 @@ def test_historical_corruption_blocks(tmp_path, monkeypatch, change):
             return receipt
         monkeypatch.setattr(workflow, '_read_only_receipt', read_only_receipt)
         p.with_name(f'{p.stem}.{claim["run_id"]}.settled').write_text(json.dumps(receipt))
-    if change in {None, "reconciled"}:
+    options = {'accept_test_drafts': True} if fresh_creation else {}
+    if change in {None, "reconciled", "independent"}:
+        before = {file: file.read_bytes() for file in tmp_path.rglob('*') if file.is_file()}
         result = historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={
-            "tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"})
+            "tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"}, **options)
         assert result["reconciled"] is (change == "reconciled")
-        assert p.exists()
+        assert before == {file: file.read_bytes() for file in tmp_path.rglob('*') if file.is_file()}
         return
     with pytest.raises(ConfigurationError, match='requires read-only reconciliation' if change == 'uncertain' else None):
-        historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={"tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"})
+        historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={"tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"}, **options)
 
 
 @pytest.mark.parametrize("block", ["reservation", "claim", "lock", "expired", "repeated", "uuid_version", "wrong_grant"])

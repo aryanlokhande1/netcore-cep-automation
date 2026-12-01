@@ -22,7 +22,8 @@ ISOLATED_OBSERVER_STOPS = frozenset({
 })
 
 
-def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity):
+def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity,
+                    accept_test_drafts=False):
     try:
         claim_raw = claim_path.read_bytes()
         claim = json.loads(claim_raw)
@@ -66,20 +67,29 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                          and failure['code'] == 'SMS_WRITE_READBACK_MISMATCH'
                          and failure == seal['failure'] == evidence.get('failure'))
         reconciled = False
+        separate_creation = False
         uncertain = failure is not None and (failure.get('unsafe') is True
                      or str(failure.get('category', '')).startswith('UNCERTAIN_'))
         if uncertain and not (observer_stop and (attempt, run_id, expected_digest) in ISOLATED_OBSERVER_STOPS):
             from modules.sms.workflow import _read_only_receipt
+            eligible_uncertainty = (
+                failure.get('category') in {'UNCERTAIN_FIELD_MUTATION', 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
+                and failure.get('owner') in {'observer', 'uncertain_write', 'browser'}
+                and failure == seal['failure'] == evidence.get('failure'))
+            # Fresh creation uses its own reservation and claim. This decision
+            # grants no authority over the historical campaign or operation.
+            separate_creation = (accept_test_drafts is True and eligible_uncertainty
+                                 and failure.get('code') not in {
+                                     'MCP_TRANSPORT_FAILED', 'SMS_STAGE_DOCUMENT_CHANGED',
+                                     'SMS_STAGE_ROUTE_UNVERIFIED'})
             try:
                 receipt = json.loads(claim_path.with_name(f'{claim_path.stem}.{run_id}.settled').read_bytes())
-                reconciled = (failure.get('category') in {'UNCERTAIN_FIELD_MUTATION', 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
-                              and failure.get('owner') in {'observer', 'uncertain_write', 'browser'}
-                              and failure == seal['failure'] == evidence.get('failure')
+                reconciled = (eligible_uncertainty
                               and receipt == _read_only_receipt(claim_raw, run_id, expected_digest,
                                                                 receipt['reconciliation_run_id']))
             except (OSError, ValueError, KeyError, TypeError):
                 reconciled = False
-            if not reconciled:
+            if not (reconciled or separate_creation):
                 raise ConfigurationError(f'Prior independent SMS claim {attempt} requires read-only reconciliation')
         fingerprint = seal.get('failure_fingerprint') or {}
         safe_tag_stop = (
@@ -112,7 +122,7 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             and not str(failure.get('category', '')).startswith('UNCERTAIN_')
             and outcome.get('status') == failure.get('code')
             and not any(row.get('unsafe') is True for row in seal.get('execution', ())))
-        if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop or reconciled):
+        if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop or reconciled or separate_creation):
             raise ValueError
     except ConfigurationError:
         raise
@@ -124,7 +134,7 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': reconciled}
 
 
-def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
+def prerequisites(path, digest, ids, *, now=None, owned_lock=None, accept_test_drafts=False):
     from modules.sms.workflow import independent_attempt_claim_path, preview_claim_path
 
     payload, digest = load_sms_payload(path, approved_digest=digest)
@@ -142,7 +152,7 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
         raise ConfigurationError('SMS same-name execution is already locked')
     previous = PRIVATE_STATE / 'sms-preview/independent-attempts' / (HISTORICAL_ATTEMPT + '.json')
     identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
-    link = historical_link(previous, expected_identity=identity)
+    link = historical_link(previous, expected_identity=identity, accept_test_drafts=accept_test_drafts)
     # The named predecessor never authorizes ignoring a later renewal execution.
     # Retain every new-grant claim and require its original linked stop/cleanup
     # proof too. Security, identity and incomplete outcomes still fail closed.
@@ -160,7 +170,8 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
             if pair[1] != historical_digest:
                 raise ConfigurationError('SMS historical claim and reservation payload grants disagree')
     for claim, historical_digest in pairs.values():
-        historical_link(claim, expected_digest=historical_digest, expected_identity=identity)
+        historical_link(claim, expected_digest=historical_digest, expected_identity=identity,
+                        accept_test_drafts=accept_test_drafts)
     return {'status': 'SMS_CHECK_PASSED', 'payload_sha256': digest, 'future_schedule': scheduled.isoformat(),
             'independent_attempt_ids': [str(value) for value in ids], 'historical_link': link,
             'attempt_reserved': False, 'live_execution': 'NOT_EXECUTED', 'provider_inference': 'NOT_EXECUTED'}
