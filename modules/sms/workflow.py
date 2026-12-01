@@ -97,6 +97,11 @@ class CampaignPermissions(PermissionMiddleware):
                  'earliest_unresolved': self.earliest_unresolved,
                  'blocked_shortcuts': self.failed_shortcuts,
                  'required_tag_binding_attempt': self.required_tag_operation()}
+        capabilities = getattr(self.executor, 'capabilities', None)
+        if capabilities is not None:
+            # Bounded memory of this stage: only the last two tool exchanges are retained, so without it the
+            # Doer cannot tell which observations, inspections and methods it already tried.
+            state['progress'] = capabilities.progress_summary()
         tools = [tool for tool in request.tools if (tool.name if hasattr(tool, 'name') else
                  tool.get('name', tool.get('function', {}).get('name'))) in self.allowed]
         stage_tools = []

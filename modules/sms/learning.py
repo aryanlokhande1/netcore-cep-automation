@@ -122,6 +122,44 @@ class Retirement(BaseModel):
     evidence_refs: list[str] = Field(min_length=1, max_length=6)
 
 
+NOTE_SECTIONS = ('stage_notes.setup', 'stage_notes.audience', 'stage_notes.content', 'stage_notes.schedule',
+                 'stage_notes.preview', 'field_guidance', 'expected_observations', 'recovery', 'dos', 'donts')
+TEXT_LIMIT = 400
+
+
+class NoteAddition(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    section: Literal['stage_notes.setup', 'stage_notes.audience', 'stage_notes.content', 'stage_notes.schedule',
+                     'stage_notes.preview', 'field_guidance', 'expected_observations', 'recovery', 'dos', 'donts']
+    field: str | None = Field(description='The payload field; only for section field_guidance, otherwise null')
+    text: str = Field(description=f'One instruction, at most {TEXT_LIMIT} characters')
+    evidence_refs: list[str] = Field(max_length=6)
+
+
+class NoteReplacement(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    handle: str = Field(description='Handle of a parent note, for example recovery#2')
+    text: str = Field(description=f'The replacement instruction, at most {TEXT_LIMIT} characters')
+    evidence_refs: list[str] = Field(max_length=6)
+
+
+class NoteRemoval(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    handle: str = Field(description='Handle of a parent note to remove')
+    reason: str
+
+
+class StrategyRevision(BaseModel):
+    """Changes to the parent strategy. Everything not named here is inherited unchanged, with its
+    existing citations; the system applies the changes and validates the complete result."""
+    model_config = ConfigDict(extra='forbid')
+    add_procedures: list[Procedure] = Field(max_length=6, description='New procedures with new ids')
+    replace_procedures: list[Procedure] = Field(max_length=6, description='Changed procedures; same id as a parent procedure')
+    add_notes: list[NoteAddition] = Field(max_length=12)
+    replace_notes: list[NoteReplacement] = Field(max_length=12)
+    remove_notes: list[NoteRemoval] = Field(max_length=12)
+
+
 class GenericStrategyReview(BaseModel):
     model_config = ConfigDict(extra='forbid')
     diagnosis: str
@@ -131,8 +169,155 @@ class GenericStrategyReview(BaseModel):
     verified_successes: list[Finding] = Field(max_length=8)
     observed_failures: list[Finding] = Field(max_length=8)
     capability_defects: list[Finding] = Field(max_length=4)
-    revision: StrategyDocument | None = Field(description='The complete revised working strategy, or null')
+    revision: StrategyRevision | None = Field(description='Changes to the parent strategy, or null')
     retired: list[Retirement] = Field(max_length=6)
+
+
+# ----- revision patches ---------------------------------------------------------------------------
+
+def note_handles(document):
+    """Stable handles for the parent's notes, e.g. 'stage_notes.content#2', 'field_guidance.template#0'."""
+    handles = {}
+    for stage in STAGE_NAMES:
+        for index, _item in enumerate(document.get('stage_notes', {}).get(stage, ())):
+            handles[f'stage_notes.{stage}#{index}'] = ('stage_notes', stage, index)
+    for row in document.get('field_guidance', ()):
+        for index, _item in enumerate(row['notes']):
+            handles[f'field_guidance.{row["field"]}#{index}'] = ('field_guidance', row['field'], index)
+    for key in ('expected_observations', 'recovery', 'dos', 'donts'):
+        for index, _item in enumerate(document.get(key, ())):
+            handles[f'{key}#{index}'] = (key, None, index)
+    return handles
+
+
+def teacher_view(document, statuses):
+    """The parent strategy as the Teacher edits it: notes by handle, procedures with their status.
+    Citations of inherited items are omitted; they are kept automatically."""
+    handles = note_handles(document)
+    notes = {}
+    for handle, (key, sub, index) in handles.items():
+        rows = (document['stage_notes'][sub] if key == 'stage_notes' else
+                next(row['notes'] for row in document['field_guidance'] if row['field'] == sub)
+                if key == 'field_guidance' else document[key])
+        notes[handle] = rows[index]['text']
+    return {'notes': notes, 'procedures': [
+        {**{key: value for key, value in procedure.items() if key != 'evidence_refs'},
+         'status': (statuses or {}).get(procedure['id'], {}).get('status', 'untested')}
+        for procedure in document['procedures']]}
+
+
+def apply_revision(parent_document, revision, retired=(), *, catalog_names=None, approved=()):
+    """Apply a Teacher patch to the parent document.
+
+    Returns the complete document and ``origins``: complete-document location -> patch location, so a
+    validation error is reported where the Teacher wrote the offending item.
+    """
+    import copy
+
+    names = frozenset(catalog_names) if catalog_names else None
+    universe = allowed_tools('setup', names) | allowed_tools('content', names)
+    document = copy.deepcopy(parent_document)
+    handles = note_handles(parent_document)
+
+    def text_ok(text, location, *, dont=False):
+        try:
+            check_text(text, tools=universe, approved=approved, dont=dont)
+        except StrategyValidationError:
+            raise
+        except ValueError as error:
+            raise StrategyValidationError(str(error), location) from None
+
+    def rows_for(key, sub):
+        if key == 'stage_notes':
+            return document['stage_notes'][sub]
+        if key == 'field_guidance':
+            row = next((row for row in document['field_guidance'] if row['field'] == sub), None)
+            if row is None:
+                row = {'field': sub, 'notes': []}
+                document['field_guidance'].append(row)
+            return row['notes']
+        return document[key]
+
+    # Replacements and removals address parent indices; apply them before any addition.
+    marks = {}
+    for index, change in enumerate(revision.get('replace_notes', ())):
+        location = f'revision.replace_notes[{index}]'
+        if change['handle'] not in handles or change['handle'] in marks:
+            raise StrategyValidationError('SMS_REVISION_UNKNOWN_OR_REPEATED_NOTE_HANDLE', location)
+        key = handles[change['handle']][0]
+        text_ok(change['text'], location, dont=key == 'donts')
+        marks[change['handle']] = ('replace', change, location)
+    for index, change in enumerate(revision.get('remove_notes', ())):
+        location = f'revision.remove_notes[{index}]'
+        if change['handle'] not in handles or change['handle'] in marks:
+            raise StrategyValidationError('SMS_REVISION_UNKNOWN_OR_REPEATED_NOTE_HANDLE', location)
+        marks[change['handle']] = ('remove', change, location)
+    pending_origins = []  # (key, sub, note object, patch location)
+    for handle, (action, change, location) in marks.items():
+        key, sub, index = handles[handle]
+        rows = rows_for(key, sub)
+        if action == 'replace':
+            rows[index] = {'text': change['text'], 'evidence_refs': list(change['evidence_refs'])}
+            pending_origins.append((key, sub, rows[index], location))
+        else:
+            rows[index] = None
+    for key in ('expected_observations', 'recovery', 'dos', 'donts'):
+        document[key] = [row for row in document[key] if row is not None]
+    for stage in STAGE_NAMES:
+        document['stage_notes'][stage] = [row for row in document['stage_notes'][stage] if row is not None]
+    for row in document['field_guidance']:
+        row['notes'] = [note for note in row['notes'] if note is not None]
+    for index, change in enumerate(revision.get('add_notes', ())):
+        location = f'revision.add_notes[{index}]'
+        section = change['section']
+        if section == 'field_guidance':
+            if not change.get('field'):
+                raise StrategyValidationError('SMS_REVISION_FIELD_GUIDANCE_REQUIRES_FIELD', location)
+            key, sub = 'field_guidance', change['field']
+            if sub not in {name for names in _stage_fields().values() for name in names}:
+                raise StrategyValidationError('SMS_STRATEGY_UNKNOWN_FIELD', location)
+        elif section.startswith('stage_notes.'):
+            key, sub = 'stage_notes', section.split('.', 1)[1]
+        else:
+            key, sub = section, None
+        text_ok(change['text'], location, dont=key == 'donts')
+        note = {'text': change['text'], 'evidence_refs': list(change['evidence_refs'])}
+        rows_for(key, sub).append(note)
+        pending_origins.append((key, sub, note, location))
+    document['field_guidance'] = [row for row in document['field_guidance'] if row['notes']]
+
+    retiring = {row['id'] for row in retired}
+    parent_ids = {procedure['id'] for procedure in document['procedures']}
+    procedure_origins = {}
+    for index, procedure in enumerate(revision.get('replace_procedures', ())):
+        location = f'revision.replace_procedures[{index}] {procedure["id"]}'
+        if procedure['id'] not in parent_ids or procedure['id'] in retiring or procedure['id'] in procedure_origins:
+            raise StrategyValidationError('SMS_REVISION_UNKNOWN_PROCEDURE', location)
+        document['procedures'] = [procedure if row['id'] == procedure['id'] else row for row in document['procedures']]
+        procedure_origins[procedure['id']] = location
+    for index, procedure in enumerate(revision.get('add_procedures', ())):
+        location = f'revision.add_procedures[{index}] {procedure["id"]}'
+        if procedure['id'] in parent_ids or procedure['id'] in procedure_origins:
+            raise StrategyValidationError('SMS_REVISION_PROCEDURE_ID_EXISTS', location)
+        document['procedures'].append(procedure)
+        procedure_origins[procedure['id']] = location
+    for procedure in revision.get('add_procedures', ()) + revision.get('replace_procedures', ()):
+        for text in (procedure['when'], procedure['verify'], *(step['instruction'] for step in procedure['steps'])):
+            text_ok(text, procedure_origins[procedure['id']])
+    document['procedures'] = [row for row in document['procedures'] if row['id'] not in retiring]
+    try:
+        StrategyDocument.model_validate(document)
+    except Exception:
+        raise StrategyValidationError('SMS_REVISION_SECTION_FULL_REPLACE_OR_REMOVE_NOTES', 'revision') from None
+    origins = {}
+    for _section, location, item in _located_notes(document):
+        for key, sub, note, patch_location in pending_origins:
+            if note is item:
+                origins[location] = patch_location
+    for index, procedure in enumerate(document['procedures']):
+        if procedure['id'] in procedure_origins:
+            origins[f'procedures[{index}] {procedure["id"]}'] = procedure_origins[procedure['id']]
+    return document, origins
 
 
 # ----- validation -------------------------------------------------------------------------------

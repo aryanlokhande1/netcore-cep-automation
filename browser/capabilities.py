@@ -49,6 +49,13 @@ COMMIT_CONTROL = r'\b(use|select|choose|apply|done|confirm|ok|add|insert|attach)
 TRANSITION_CONTROL = (r'\b(next step|save (and|&) preview|previous step)\b|'
                       r'^(next|preview|continue|back|previous|prev)\b(?!\s+(month|page)\b)')
 MAX_REFS = 800
+# Structural vocabulary the inventory emits (never page text).
+KINDS = frozenset({'control', 'editable', 'label', 'icon', 'focusable', 'clickable', 'heading', 'message', 'text',
+                   'scrollable'})
+ICON_HINTS = frozenset({'expand', 'search', 'filter', 'more', 'close', 'next', 'previous', 'add', 'edit', 'delete',
+                        'calendar', 'time', 'check', 'menu', 'refresh', 'settings', 'copy', 'view', 'sort', 'upload',
+                        'download', 'info'})
+EXPLORATION_TOOLS = ('browser_scroll', 'browser_screenshot', 'browser_hover', 'browser_wait')
 IMAGE_SECONDS = 30
 
 
@@ -133,12 +140,46 @@ HELPERS = r'''
    if (r && ROLES.has(r)) return 'control'; if (n.isContentEditable && n.hasAttribute('contenteditable')) return 'editable';
    if (n.localName === 'label' && n.control) return 'label';
    if (n.matches('mat-icon,.material-icons,svg') && n.closest(BUTTONLIKE + ',[role=option],mat-option')) return 'icon';
+   if (n.matches('i,mat-icon,svg,[class*=icon]') && !n.closest(BUTTONLIKE + ',[role=option],mat-option') &&
+       !n.parentElement?.closest('i,mat-icon,svg') && iconHint(n) && iconHint(n) !== 'unrecognized') return 'icon';
    if (n.hasAttribute('tabindex') && n.tabIndex >= 0) return 'focusable';
    if (getComputedStyle(n).cursor === 'pointer' && !(n.parentElement && getComputedStyle(n.parentElement).cursor === 'pointer')) return 'clickable';
    if (r === 'heading') return 'heading';
    if (n.matches('[role=alert],mat-error,.mat-mdc-form-field-error,[aria-live=assertive]')) return 'message';
+   if (scrollable(n)) return 'scrollable';
    return null; };
  const scopeOf = n => n.closest(OVERLAY) ? 'overlay' : n.closest(CHROME) ? 'app_chrome' : 'page';
+ // Icon-only controls: a small generic vocabulary derived from icon class tokens, ligatures, data-icon
+ // attributes and sprite references of the element and its icon descendants. Code vocabulary, not page text.
+ const ICON_WORDS = [[/expand|chevron.?down|arrow.?down|angle.?down|caret|drop.?down|unfold/, 'expand'],
+   [/search|magnif|lookup|zoom/, 'search'], [/filter|funnel/, 'filter'],
+   [/more|dots|kebab|ellipsis|overflow|options/, 'more'], [/close|times|cross|clear|dismiss|cancel/, 'close'],
+   [/chevron.?right|arrow.?right|angle.?right|next|forward/, 'next'],
+   [/chevron.?left|arrow.?left|angle.?left|prev|back/, 'previous'], [/plus|add/, 'add'], [/edit|pencil/, 'edit'],
+   [/delete|trash|remove/, 'delete'], [/calendar|date|event/, 'calendar'], [/clock|time|schedule/, 'time'],
+   [/check|tick|done/, 'check'], [/menu|hamburger|bars/, 'menu'], [/refresh|reload|sync/, 'refresh'],
+   [/setting|gear|cog/, 'settings'], [/copy|duplicate/, 'copy'], [/eye|view|visib|preview/, 'view'],
+   [/sort/, 'sort'], [/upload/, 'upload'], [/download/, 'download'], [/info|help/, 'info']];
+ const ICONISH = 'i,mat-icon,svg,use,[class*=icon],[data-icon],[data-mat-icon-name],[fonticon],[svgicon]';
+ const iconSource = n => { const out = [];
+   for (const el of [n, ...n.querySelectorAll(ICONISH)].slice(0, 6)) {
+     for (const c of el.classList || []) if (/icon|^(fa|bi|mdi|ti|la|ri|ph|glyphicon|material)[-_]/i.test(c)) out.push(c);
+     for (const a of ['data-icon', 'data-mat-icon-name', 'fonticon', 'svgicon']) if (el.getAttribute(a)) out.push(el.getAttribute(a));
+     if (el.matches('mat-icon,[class*=material-icons],[class*=material-symbols]')) out.push(norm(el.textContent));
+     if (el.localName === 'use') out.push(el.getAttribute('href') || el.getAttribute('xlink:href') || ''); }
+   return out.join(' ').toLowerCase(); };
+ const iconHint = n => { const source = iconSource(n); if (!source) return null;
+   for (const [pattern, word] of ICON_WORDS) if (pattern.test(source)) return word; return 'unrecognized'; };
+ const scrollable = n => { if (n === document.body || n === document.documentElement) return false;
+   const s = getComputedStyle(n); return /^(auto|scroll|overlay)$/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 1 && n.clientHeight >= 40; };
+ const scrollFacts = n => ({top: Math.round(n.scrollTop), max: Math.round(n.scrollHeight - n.clientHeight)});
+ // Laid out but not painted until the pointer reaches it (visibility hidden or opacity 0 nearby).
+ const concealed = n => { if (!n.getClientRects().length) return false; const r = n.getBoundingClientRect();
+   if (r.width <= 0 || r.height <= 0) return false;
+   for (let el = n, i = 0; el && i < 5; el = el.parentElement, i++) { const s = getComputedStyle(el);
+     if (s.display === 'none') return false; if (s.visibility === 'hidden' || Number(s.opacity) === 0) return true; }
+   return false; };
+ const directText = n => norm([...n.childNodes].filter(c => c.nodeType === 3).map(c => c.textContent).join(' '));
  const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(16); };
  const signature = n => [n.localName, role(n) || '', cut(fullName(n), 80), context(n)];
  const container = el => el && el.closest('mat-form-field,.mat-mdc-form-field,fieldset,[formcontrolname],label');
@@ -160,15 +201,25 @@ INVENTORY = r'''(cfg => {''' + HELPERS + r'''
  for (const n of root.querySelectorAll('*')) {
    if (n.shadowRoot) shadowHosts++;
    if (['script','style','template','iframe','svg','path'].includes(n.localName) && n.localName !== 'svg') continue;
-   const k = kind(n); if (!k || !visible(n)) continue;
+   let k = kind(n);
+   // Plain text is read only on request (query or within), so the default inventory stays compact.
+   if (!k && (cfg.query || cfg.within) && directText(n) && directText(n).length <= 200) k = 'text';
+   if (!k) continue;
+   const shown = visible(n);
+   if (!shown && !(['control', 'icon', 'clickable', 'focusable'].includes(k) && concealed(n))) continue;
    const scope = scopeOf(n);
    const r = n.getBoundingClientRect();
-   const row = {tag: n.localName, role: role(n) || null, name: cut(fullName(n)), label: context(n), kind: k,
-     state: state(n), scope, in_viewport: !!viewportRect(n), box: [r.x, r.y, r.width, r.height].map(Math.round)};
+   const row = {tag: n.localName, role: role(n) || null, name: cut(k === 'text' ? directText(n) : fullName(n)),
+     label: context(n), kind: k, state: state(n), scope, in_viewport: !!viewportRect(n),
+     box: [r.x, r.y, r.width, r.height].map(Math.round)};
+   if (!shown) row.concealed = true;
+   if (k !== 'text' && !row.name) { const hint = iconHint(n); if (hint && hint !== 'unrecognized') row.icon_hint = hint; }
+   if (k === 'scrollable' || (k !== 'text' && scrollable(n))) row.scroll = scrollFacts(n);
    const e = entered(n); if (e !== null) row.entered = e;
    if (n.closest('[aria-hidden=true]')) row.aria_hidden = true;
    if (n.matches('mat-icon,.material-icons,svg,i') || (n.children.length === 1 && n.children[0].matches('mat-icon,.material-icons,svg'))) row.icon = true;
-   digestParts.push([row.tag, row.role, row.name, JSON.stringify(row.state), row.entered ?? '', scope, row.box].join('|'));
+   digestParts.push([row.tag, row.role, row.name, JSON.stringify(row.state), row.entered ?? '', scope, row.box,
+     row.concealed ? 1 : 0, row.scroll ? row.scroll.top : ''].join('|'));
    if (scope === 'app_chrome' && !cfg.include_chrome) { chrome++; continue; }
    total++;
    if (cfg.query) { const q = cfg.query.toLowerCase();
@@ -182,7 +233,8 @@ INVENTORY = r'''(cfg => {''' + HELPERS + r'''
  return {fragment: location.hash, rows: cfg.digest_only ? [] : rows.slice(0, cfg.limit), matched: rows.length,
    truncated: rows.length > cfg.limit, candidates_in_scope: total, app_chrome_omitted: chrome,
    open_shadow_hosts: shadowHosts, overlays_open: document.querySelectorAll('.cdk-overlay-pane,[role=dialog],[role=listbox],[role=menu]').length,
-   scroll: [Math.round(scrollX), Math.round(scrollY)], digest: hash(digestParts.join('\n'))};
+   page_scroll: {y: Math.round(scrollY), max_y: Math.max(0, Math.round((document.scrollingElement || document.documentElement).scrollHeight - innerHeight)),
+     viewport_height: innerHeight}, digest: hash(digestParts.join('\n'))};
 })'''
 
 MATCH = r'''(cfg => {''' + HELPERS + r'''
@@ -253,7 +305,7 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
    if ((buttonLike || e.matches('[role=option],mat-option')) && !approved && new RegExp(cfg.forbidden, 'i').test(nm))
      return 'CONTROL_OUTSIDE_AUTHORIZED_SCOPE';
    return null; };
- let x = cfg.x, y = cfg.y, hit;
+ let x = cfg.x, y = cfg.y, hit, passiveLayer = null;
  if (cfg.selector && !n) return {ok: false, code: 'TARGET_MISSING'};
  if (n) {
    if (!visible(n)) return {ok: false, code: 'TARGET_NOT_VISIBLE'};
@@ -262,8 +314,13 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
    for (const [px, py] of points) { const cx = vr.left + (vr.right - vr.left) * px, cy = vr.top + (vr.bottom - vr.top) * py;
      const h = document.elementFromPoint(cx, cy); if (h && (h === n || n.contains(h) || h.contains(n))) { x = cx; y = cy; hit = h; break; } }
    if (!hit) { const h = document.elementFromPoint((vr.left + vr.right) / 2, (vr.top + vr.bottom) / 2);
-     return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null,
-       obstruction: h ? obstruction(h, n) : null}; }
+     const facts = h ? obstruction(h, n) : null;
+     // Text entry is delivered by focusing the element itself, not by a pointer event. A passive layer
+     // (no text, not interactive, not modal, not a popup) cannot receive it, so it does not block entry.
+     // Pointer actions still require the hit test.
+     const passive = facts && !facts.modal && !facts.has_text && !facts.interactive && facts.scope !== 'overlay';
+     if (['fill', 'type'].includes(cfg.mode) && passive && !disabled(n)) { hit = n; x = null; passiveLayer = facts; }
+     else return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null, obstruction: facts}; }
  } else if (x != null) { hit = document.elementFromPoint(x, y); if (!hit) return {ok: false, code: 'NO_ELEMENT_AT_POINT'}; }
  else { hit = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
    if (!hit) return {ok: !cfg.targets, code: 'TARGET_NOT_FOCUSED', effective: null, point: null}; }
@@ -315,7 +372,7 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
  return {ok: true, code: null, effective: describe(effective), point: x != null ? [x, y] : null, fill,
    part, option, bound_values: bound?.[1]?.values || null,
    search_value: searchable && cfg.mode === 'type' ? target.value : null,
-   scroll: [scrollX, scrollY]};
+   scroll: [scrollX, scrollY], passive_layer: passiveLayer};
 })'''
 
 WAIT_CHECK = r'''(cfg => {''' + HELPERS + r'''
@@ -325,12 +382,25 @@ WAIT_CHECK = r'''(cfg => {''' + HELPERS + r'''
 
 SCROLL = r'''(cfg => {''' + HELPERS + r'''
  const n = cfg.selector ? document.querySelector(cfg.selector) : null;
- const scrollers = []; for (let el = n; el; el = el.parentElement) {
-   const s = getComputedStyle(el); if (/^(auto|scroll|overlay)$/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1) scrollers.push(el); }
- const scroller = cfg.container && n && /^(auto|scroll|overlay)$/.test(getComputedStyle(n).overflowY) ? n : scrollers[0];
- const before = [Math.round(scrollY), scroller ? Math.round(scroller.scrollTop) : null];
- if (cfg.delta !== null) { if (scroller) scroller.scrollBy({top: cfg.delta, behavior: 'instant'}); else window.scrollBy({top: cfg.delta, behavior: 'instant'}); }
- return {before, after: [Math.round(scrollY), scroller ? Math.round(scroller.scrollTop) : null], container: !!scroller};
+ const page = document.scrollingElement || document.documentElement;
+ const pageFacts = () => ({top: Math.round(scrollY), max: Math.max(0, Math.round(page.scrollHeight - innerHeight))});
+ let scroller = null;
+ if (n) { for (let el = n; el; el = el.parentElement) if (scrollable(el)) { scroller = el; break; } }
+ else if (pageFacts().max <= 1) {
+   // The document does not scroll: one large visible scrollable container is the page's scroller.
+   const big = [...document.querySelectorAll('*')].filter(el => scrollable(el) && visible(el) && !el.closest(OVERLAY) &&
+     el.clientHeight >= innerHeight * 0.4);
+   const outer = big.filter(el => !big.some(other => other !== el && other.contains(el)));
+   if (outer.length === 1) scroller = outer[0]; }
+ const facts = () => scroller ? scrollFacts(scroller) : pageFacts();
+ const before = facts(), visibleBefore = n ? !!viewportRect(n) : null;
+ if (cfg.delta !== null) { if (scroller) scroller.scrollBy({top: cfg.delta, behavior: 'instant'});
+   else window.scrollBy({top: cfg.delta, behavior: 'instant'}); }
+ const after = facts();
+ return {scrolled_element: scroller ? 'container' : 'page', before: before.top, position: after.top, max: after.max,
+   remaining_down: Math.max(0, after.max - after.top), remaining_up: after.top, moved: after.top !== before.top,
+   container: scroller ? {tag: scroller.localName, role: role(scroller) || null} : null,
+   target_in_viewport: n ? !!viewportRect(n) : null, target_was_in_viewport: visibleBefore};
 })'''
 
 SELECTOR_FOR_NODE = r'''function() {
@@ -348,7 +418,7 @@ SIGNATURE_AT = r'''(selector => {''' + HELPERS + r''' const n = document.querySe
 DESCRIBE_SELECTORS = r'''(cfg => {''' + HELPERS + r'''
  return cfg.selectors.map(q => { const n = document.querySelector(q); if (!n) return null;
    return {selector: q, signature: signature(n), tag: n.localName, role: role(n) || null, name: cut(fullName(n)),
-     visible: visible(n), in_viewport: !!viewportRect(n), state: state(n)}; });
+     visible: visible(n), concealed: !visible(n) && concealed(n), in_viewport: !!viewportRect(n), state: state(n)}; });
 })'''
 SAMPLE_LIMIT = 40
 
@@ -404,6 +474,8 @@ class BrowserCapabilities:
         self.inspections = {}
         self.refusals = set()  # (operation, page digest, code) refused before dispatch
         self.page_states = {}  # stage -> recent page digests, to recognise an action that only toggles
+        self.history = []  # compact per-call progress ledger: what was tried and what it changed
+        self.tried = {}  # (stage, page digest) -> tool names used on that page state
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -473,6 +545,11 @@ class BrowserCapabilities:
             identity = await observed_node(self.browser, entry['selector'])
         except SetupStop:
             identity = None
+        if entry['backend'] is None and identity is not None and entry['signature'] is not None and (
+                await self.evaluate(SIGNATURE_AT, entry['selector'])) == entry['signature']:
+            # First use: the observed path still holds the element with the observed signature. Bind it, even
+            # when the signature is not unique on the page (for example nested containers with the same text).
+            entry['backend'] = identity[-1]
         if entry['backend'] is None or identity is None or identity[-1] != entry['backend']:
             if ref.startswith('a'):
                 raise Recoverable(self.code('BROWSER_REFERENCE_STALE'))
@@ -522,6 +599,26 @@ class BrowserCapabilities:
             return current
         raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=False)
 
+    def note_call(self, tool, digest, **facts):
+        """Record one call in the bounded progress ledger and the tools tried on this page state."""
+        stage = self.channel.stage
+        self.tried.setdefault((stage, digest), set()).add(tool)
+        row = {'stage': stage, 'tool': tool, **{key: value for key, value in facts.items() if value not in (None, '', [], {})}}
+        self.history = [*self.history, row][-40:]
+
+    def untried(self, digest):
+        """Exploration tools not yet used on this exact page state (a hint, never an instruction)."""
+        used = self.tried.get((self.channel.stage, digest), set())
+        return [tool for tool in EXPLORATION_TOOLS if tool not in used]
+
+    def progress_summary(self, limit=12):
+        """Bounded memory for the Doer's context: the latest calls of this stage and what they changed."""
+        stage = self.channel.stage
+        rows = [{key: value for key, value in row.items() if key != 'stage'} for row in self.history
+                if row['stage'] == stage][-limit:]
+        repeated = len(rows) - len({json.dumps(row, sort_keys=True) for row in rows})
+        return {'recent_calls': rows, 'repeated_identical_calls': repeated}
+
     # ----- ownership: which targets the action boundary accepts (observation, not instruction) ---
 
     async def field_targets(self, field, document):
@@ -567,7 +664,7 @@ class BrowserCapabilities:
         rows = []
         for selector, row in zip(selectors, described):
             for owner in ownership['targets'][selector]:
-                if not row or not row['visible']:
+                if not row or not (row['visible'] or row.get('concealed')):
                     rows.append({**owner, 'visible': False})
                     continue
                 ref = issued.get(selector) or self.issue(row, document=identity)
@@ -575,7 +672,7 @@ class BrowserCapabilities:
                 item = {'ref': ref, **owner, 'tag': self.public_facts(row['tag'], 'tag'),
                         'role': self.public_facts(row['role'], 'role') if row['role'] else None,
                         'name': self.public_text(row['name']) if row['name'] else None,
-                        'in_viewport': row['in_viewport']}
+                        'in_viewport': row['in_viewport'], 'concealed': row.get('concealed') or None}
                 rows.append({key: value for key, value in item.items() if value is not None})
         return rows
 
@@ -621,6 +718,10 @@ class BrowserCapabilities:
         if isinstance(value, list):
             return [self.public_facts(item, key) for item in value]
         if isinstance(value, str):
+            if key == 'kind' and value in KINDS:
+                return value
+            if key == 'icon_hint':
+                return value if value in ICON_HINTS else None
             if key in {'tag', 'kind', 'scope', 'type', 'role', 'aria-haspopup', 'aria-autocomplete'}:
                 return value if value in AX_ROLES | self.channel.capability_public_labels() or (
                     key == 'tag' and value in {'a','button','input','label','div','span','select','textarea',
@@ -697,14 +798,20 @@ class BrowserCapabilities:
         previous = self.observations.get(key)
         if previous and previous['fingerprint'] == fingerprint and previous['document'] == identity:
             await self.same_document(document)
+            untried = self.untried(extra.get('digest'))
+            self.note_call('browser_observe', extra.get('digest'), mode=mode, query=bool(query), within=bool(within),
+                           outcome='unchanged')
             result = {'ok': True, 'mode': mode, 'unchanged': True, 'same_as_observation': previous['number'],
                       'elements_omitted': previous['elements'], 'owned_targets': previous['owned_targets'],
+                      **({'untried_on_this_page': untried} if untried else {}),
+                      **({'page_scroll': extra['page_scroll']} if extra.get('page_scroll') else {}),
                       **({'target_conditions': previous['pending']} if previous['pending'] else {}),
                       'stage': self.channel.stage, 'verified_fields': self.channel.capability_verified_fields(),
                       **({'field_status': status} if (status := self.field_status()) else {}),
                       'note': ('Identical to an earlier observation of this unchanged page; its refs are still current. '
-                               'Repeating it adds no evidence. Use a different evidence source (inspect a ref, another '
-                               'mode, query or within, a screenshot) or act on a current ref.')}
+                               'Repeating it adds no evidence. Change the page or the evidence source: scroll the page '
+                               'or a scrollable container, hover a card or row to reveal concealed controls, read text '
+                               'with query/within, take a screenshot, or act on a current ref.')}
             self.event('browser_observe', mode=mode, query=bool(query), within=bool(within), unchanged=True,
                        same_as_observation=previous['number'], digest=extra.get('digest'), ok=True)
             return result
@@ -720,13 +827,14 @@ class BrowserCapabilities:
                 item = {'ref': self.issue(row, document=identity), **{key: row[key] for key in
                         ('tag', 'role', 'name', 'label', 'kind', 'scope', 'in_viewport', 'box') if row.get(key) not in (None, '')}}
                 issued[row['selector']] = item['ref']
-                for name in ('state', 'entered', 'aria_hidden', 'icon'):
+                for name in ('state', 'entered', 'aria_hidden', 'icon', 'icon_hint', 'concealed', 'scroll'):
                     if row.get(name):
                         value = self.public_facts(row[name], name)
                         if value is not None:
                             item[name] = value
                 item = {name: (self.public_facts(value, name) if name in {'name','label','tag','role','kind','scope'} else value)
                         for name, value in item.items()}
+                item = {name: value for name, value in item.items() if value is not None}
                 matched = self.matches(row.get('name'), row.get('entered'))
             if matched:
                 item['matches_payload'] = matched
@@ -753,6 +861,11 @@ class BrowserCapabilities:
         if status:
             result['field_status'] = status
         self.observation_count += 1
+        self.note_call('browser_observe', result.get('digest'), mode=mode, query=bool(query), within=bool(within),
+                       elements=len(elements), outcome='observed')
+        untried = self.untried(result.get('digest'))
+        if untried and self.observation_count > 1:
+            result['untried_on_this_page'] = untried
         self.observations[key] = {'fingerprint': fingerprint, 'document': identity, 'number': self.observation_count,
                                   'elements': len(elements), 'owned_targets': owned,
                                   'pending': (ownership or {}).get('pending') or {}}
@@ -760,6 +873,7 @@ class BrowserCapabilities:
                    elements=len(elements), digest=result.get('digest'), observation=self.observation_count,
                    overlays_open=result.get('overlays_open'), truncated=result.get('truncated'),
                    sample=[self.sample(item) for item in elements[:SAMPLE_LIMIT]], owned_targets=owned,
+                   page_scroll=result.get('page_scroll'),
                    target_conditions=(ownership or {}).get('pending') or None,
                    target_gaps=(ownership or {}).get('gaps') or None, field_status=status, ok=True)
         return {'ok': True, **result}
@@ -768,7 +882,8 @@ class BrowserCapabilities:
     def sample(item):
         """Sanitized observation row for evidence (public names and structured state only)."""
         return {key: item[key] for key in ('ref', 'tag', 'role', 'name', 'label', 'kind', 'scope', 'in_viewport',
-                                          'state', 'entered', 'matches_payload', 'owned_by', 'aria_hidden', 'icon')
+                                          'state', 'entered', 'matches_payload', 'owned_by', 'aria_hidden', 'icon',
+                                          'icon_hint', 'concealed', 'scroll')
                 if item.get(key) not in (None, '', [], {})}
 
     async def observe_accessibility(self, identity, root, query):
@@ -804,13 +919,16 @@ class BrowserCapabilities:
         page, _ = await self.digest()
         key = (self.channel.stage, entry['selector'])
         if page and self.inspections.get(key) == (page, identity[:6]):
+            self.note_call('browser_inspect', page, ref=ref, outcome='unchanged')
             self.event('browser_inspect', ref=ref, unchanged=True, ok=True)
             return {'ok': True, 'ref': ref, 'unchanged': True,
                     'verified_fields': self.channel.capability_verified_fields(),
-                    'note': 'This element and page are unchanged since its last inspection; the earlier facts still hold.'}
+                    'note': 'This element and page are unchanged since its last inspection; the earlier facts still hold.',
+                    **({'untried_on_this_page': untried} if (untried := self.untried(page)) else {})}
         facts = await self.evaluate(INSPECT, {'selector': entry['selector'], 'depth': 3})
         if facts is None:
             raise Recoverable(self.code('BROWSER_REFERENCE_STALE'))
+        handlers = await self.event_handlers(identity)  # structural event names; added after privacy filtering
         try:
             async with asyncio.timeout(3):
                 tree = await self.browser.guard.send('Accessibility.getPartialAXTree',
@@ -828,9 +946,13 @@ class BrowserCapabilities:
         ownership = await self.ownership(document)
         owned_by = (ownership or {}).get('targets', {}).get(entry['selector'])
         public = self.public_facts(facts)
+        if handlers is not None:
+            public['event_handlers'] = facts['event_handlers'] = handlers
         if page:
             self.inspections[key] = (page, identity[:6])
+        self.note_call('browser_inspect', page, ref=ref, outcome='inspected')
         self.event('browser_inspect', ref=ref, rebound=entry.get('rebound', False), ok=True, owned_by=owned_by,
+                   event_handlers=facts.get('event_handlers'),
                    facts={'element': {name: public['element'].get(name) for name in ('tag', 'role', 'name', 'state', 'entered')
                                       if public['element'].get(name) not in (None, '')},
                           'scope': public.get('scope'), 'in_viewport': public.get('in_viewport'),
@@ -843,6 +965,38 @@ class BrowserCapabilities:
                 **({'matches_payload': matched} if matched else {}),
                 **({'owned_by': owned_by} if owned_by else {}),
                 'verified_fields': self.channel.capability_verified_fields()}
+
+    async def event_handlers(self, identity, levels=5):
+        """Pointer/keyboard listeners on the element and its nearest ancestors (read-only CDP). An icon
+        glyph often has none; the ancestor that does is the actual interactive control."""
+        session, group = identity[1], 'capability-handlers'
+        interesting = {'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'mouseenter', 'mouseover'}
+        found = []
+        try:
+            resolved = await self.browser.guard.send('DOM.resolveNode', {'backendNodeId': identity[-1],
+                                                                         'objectGroup': group}, session)
+            obj = resolved.get('object', {}).get('objectId')
+            for level in range(levels):
+                if not obj:
+                    break
+                listeners = await self.browser.guard.send('DOMDebugger.getEventListeners',
+                                                          {'objectId': obj, 'depth': 0}, session)
+                kinds = sorted({row.get('type') for row in listeners.get('listeners', ())} & interesting)
+                if kinds:
+                    found.append({'level': level, 'events': kinds})
+                parent = await self.browser.guard.send('Runtime.callFunctionOn', {
+                    'objectId': obj, 'functionDeclaration': 'function(){return this.parentElement}',
+                    'objectGroup': group}, session)
+                obj = parent.get('result', {}).get('objectId')
+        except Exception:
+            return None
+        finally:
+            try:
+                await self.browser.guard.send('Runtime.releaseObjectGroup', {'objectGroup': group}, session)
+            except Exception:
+                pass
+        return {'levels_checked': levels, 'handlers': found,
+                'note': 'level 0 is the element; level N is its Nth ancestor'}
 
     @guarded
     async def screenshot(self, ref=None):
@@ -857,6 +1011,7 @@ class BrowserCapabilities:
         self.images = {}
         if not capture:
             gap = self.channel.capability_last_capture_gap()
+            self.note_call('browser_screenshot', before, ref=ref, outcome='unavailable')
             self.event('browser_screenshot', ok=False, code='SCREENSHOT_UNAVAILABLE', capture_gap=gap)
             return [{'type': 'text', 'text': json.dumps({'ok': False, 'code': 'SCREENSHOT_UNAVAILABLE', 'capture_gap': gap,
                                                          'next': 'Use browser_observe or browser_inspect.'})}], {}
@@ -874,29 +1029,42 @@ class BrowserCapabilities:
         metadata = {'ok': True, 'screenshot_id': key, 'width': size[0], 'height': size[1],
                     'expires_seconds': IMAGE_SECONDS, 'masked': 'privacy masks cover unapproved text',
                     'pointer': 'browser_pointer accepts this id with crop-pixel x/y'}
+        self.note_call('browser_screenshot', before, ref=ref, outcome='captured')
         self.event('browser_screenshot', ok=True, focused=bool(ref))
         return [{'type': 'text', 'text': json.dumps(metadata)},
                 {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')}}], {}
 
     @guarded
     async def scroll(self, ref=None, delta_y=None):
+        """Scroll a ref into view, or scroll the nearest scrollable container of a ref (else the page) by
+        delta_y. Reports which element scrolled, whether it moved, and the remaining range."""
         if ref is None and delta_y is None:
             return {'ok': False, 'code': 'SCROLL_REQUIRES_REF_OR_DELTA'}
         document = await self.channel.capability_document()
+        before, _ = await self.digest()
         selector = None
         if ref:
             entry, identity = await self.resolve(ref)
             selector = entry['selector']
         if ref and delta_y is None:
+            was = await self.evaluate(SCROLL, {'selector': selector, 'delta': None})
             await self.browser.guard.send('DOM.scrollIntoViewIfNeeded', {'backendNodeId': identity[-1]}, identity[1])
-            moved = {'scrolled_into_view': True}
+            moved = await self.evaluate(SCROLL, {'selector': selector, 'delta': None})
+            moved.update(scrolled_into_view=True, target_was_in_viewport=was['target_in_viewport'],
+                         before=was['position'], moved=moved['position'] != was['position'])
         else:
-            moved = await self.evaluate(SCROLL, {'selector': selector, 'delta': delta_y, 'container': bool(ref)})
-            moved['scrolled'] = moved['before'] != moved['after']
+            moved = await self.evaluate(SCROLL, {'selector': selector, 'delta': delta_y})
         await self.same_document(document)
         self.images = {}
-        self.event('browser_scroll', ok=True, ref=ref, delta_y=delta_y)
-        return {'ok': True, **moved, 'next': 'Observe again for fresh positions.'}
+        after, _ = await self.digest()
+        self.note_call('browser_scroll', before, ref=ref, delta_y=delta_y, element=moved.get('scrolled_element'),
+                       outcome='moved' if moved.get('moved') or after != before else 'did_not_move')
+        self.event('browser_scroll', ok=True, ref=ref, delta_y=delta_y, digest=after, scrolled_element=moved.get('scrolled_element'),
+                   moved=moved.get('moved'), remaining_down=moved.get('remaining_down'))
+        if not moved.get('moved') and delta_y is not None:
+            moved['note'] = ('Nothing moved: this element is at the end of its range or not scrollable. Scroll a '
+                             'different scrollable ref (kind scrollable in browser_observe) or the other direction.')
+        return {'ok': True, **moved, 'page_changed': after != before, 'next': 'Observe again for fresh positions.'}
 
     @guarded
     async def wait(self, condition, text=None, ref=None, timeout_ms=3000):
@@ -933,6 +1101,7 @@ class BrowserCapabilities:
                 break
             await asyncio.sleep(.25)
         await self.same_document(document)
+        self.note_call('browser_wait', previous, condition=condition, outcome='met' if met else 'not_met')
         self.event('browser_wait', condition=condition, met=met, ok=True)
         return {'ok': True, 'condition': condition, 'met': met}
 
@@ -995,6 +1164,7 @@ class BrowserCapabilities:
                     details.update(repeated_refusal=True, note='This exact operation was already refused on this '
                                    'unchanged page. Change the page state or the method, or stop.')
                 self.refusals.add(refusal)
+                self.note_call(tool, before, ref=ref, field=field, outcome='refused:' + check['code'])
                 if check['code'] == 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD' and found is not None:
                     # Say which elements this field's boundary accepts now, and what its other parts await.
                     details['owned_targets'] = await self.owned_refs(
@@ -1054,6 +1224,12 @@ class BrowserCapabilities:
                     result['target_after']['chips'] = target['chips']
         if text_relation:
             result['entered_text'] = text_relation
+        if check.get('passive_layer'):
+            result['delivered_by_focus'] = True
+            result['passive_layer'] = check['passive_layer']
+        self.note_call(tool, before, ref=ref, field=field, approach=approach,
+                       outcome='changed' if changed else 'no_visible_change',
+                       field_verified=result.get('field_verified') if field else None)
         if revisited:
             result.update(page_state_revisited=True, note=(
                 'This action returned the page to a state seen earlier in this stage: it toggles rather than '
@@ -1069,6 +1245,8 @@ class BrowserCapabilities:
                 fields = await self.channel.capability_readback(settle_field=field)
                 settled = True
             result.update(field=field, field_verified=fields.get(field) is True, verified_fields=fields)
+            if self.history and self.history[-1].get('tool') == tool:
+                self.history[-1]['field_verified'] = fields.get(field) is True
             status = self.field_status()
             if status:
                 result['field_status'] = status
@@ -1222,7 +1400,11 @@ class BrowserCapabilities:
                 query=(str | None, Field(None, max_length=60)), include_offscreen=(bool, True)),
              'Discover visible controls, dropdowns, popups/overlays, chips, menus, calendars, headings and messages '
              'with refs, roles, names, labels, state and entered text. mode=accessibility reads the AX tree. '
-             'query filters by text; within scopes to a ref. owned_targets lists the refs that field writes may '
+             'query filters by text and also returns plain text elements that contain it (for example a card '
+             'title); within scopes to a ref and lists its text too. Unnamed icon-only controls carry icon_hint '
+             '(search, more, filter, next, ...); concealed=true marks a control painted only on hover (hover its '
+             'card or row first); kind scrollable rows are nested scroll containers with scroll.top/max; '
+             'page_scroll gives the page position and range. owned_targets lists the refs that field writes may '
              'currently target (field and part); part browse is a region: any control inside it may be clicked, '
              'hovered, keyed or searched with that field to browse (pages, filters, menus), except controls that '
              'commit a value, which need the commit target. target_conditions names what a field\'s other parts '
@@ -1230,12 +1412,16 @@ class BrowserCapabilities:
              'An identical observation of an unchanged page returns unchanged=true and keeps earlier refs current.'),
             ('browser_inspect', self.inspect, model('BrowserInspect', ref=Ref),
              'Inspect one ref: DOM subtree, accessibility node, state, entered text, owned options, nearby chips, '
-             'validation errors, viewport/hit-test and obstruction.'),
+             'validation errors, viewport/hit-test, obstruction, and event_handlers (which ancestor level actually '
+             'listens for clicks: an icon glyph is often handled by a parent).'),
             ('browser_screenshot', self.screenshot, model('BrowserScreenshot', ref=(str | None, Field(None, pattern=r'^[ea]\d{1,6}$'))),
              'Privacy-checked PNG of the stage (or around a ref). Returns screenshot_id for browser_pointer.'),
             ('browser_scroll', self.scroll, model('BrowserScroll', ref=(str | None, Field(None, pattern=r'^[ea]\d{1,6}$')),
                 delta_y=(int | None, Field(None, ge=-2000, le=2000))),
-             'Scroll a ref into view, or scroll its container / the page by delta_y pixels.'),
+             'Scroll a ref into view, or scroll by delta_y pixels: with a ref, its nearest scrollable container '
+             '(or the ref itself if scrollable); without one, the page (or its single main scroll container). '
+             'Reports scrolled_element, moved, position, max and remaining_down/up. browser_pointer gesture=wheel '
+             'scrolls whatever is under a screenshot point.'),
             ('browser_wait', self.wait, model('BrowserWait',
                 condition=(Literal['text_visible', 'text_gone', 'ref_visible', 'ref_gone', 'stable'], ...),
                 text=(str | None, Field(None, max_length=80)), ref=(str | None, Field(None, pattern=r'^[ea]\d{1,6}$')),
@@ -1248,7 +1434,9 @@ class BrowserCapabilities:
             ('browser_type', self.type_text, model('BrowserType', ref=Ref, text=(str, Field(..., max_length=200)),
                 mode=(Literal['fill', 'type'], 'fill'), **target),
              'Enter text into an input at a ref (or its single inner input). fill replaces; type sends keystrokes '
-             '(for search-as-you-type). Text must be an approved payload value or a part of one; fill "" clears.'),
+             '(for search-as-you-type). Text must be an approved payload value or a part of one; fill "" clears. '
+             'Entry is delivered by focus, so a passive transparent layer does not block it (a modal, a popup or '
+             'an interactive cover still does).'),
             ('browser_select', self.select, model('BrowserSelect', ref=Ref, option=(str, Field(..., max_length=200)), **target),
              'Choose an option by visible text in a native <select>.'),
             ('browser_hover', self.hover, model('BrowserHover', ref=Ref), 'Hover over a ref (reveals menus/actions).'),

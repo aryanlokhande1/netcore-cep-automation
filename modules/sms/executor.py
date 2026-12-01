@@ -309,6 +309,7 @@ SURFACE = r'''(config => {
      gallery_ids:ids.map(idOf), pagination:pagination.map(selector),
      gallery_search_toggle:selector(searchToggle), gallery_category:selector(galleryCategory(root)),
      gallery_region:selector(galleryRegion && root.contains(galleryRegion) ? galleryRegion : null),
+     gallery_heading:selector(gallery),
      gallery_menu_popup:selector(popup),
      visible_menus:[...document.querySelectorAll('[role=menu]')].filter(templateVisible).map(selector),
      gallery_search:{search:selector(search), by_id:byId, search_count:searches.length,
@@ -791,6 +792,24 @@ DISCOVERY_SURFACE = r"""(config => {
   return {nodes:rows.slice(0,12).map(({score,...row})=>row), viewport:[innerWidth,innerHeight],
     page_scroll:[Math.round(window.scrollY),document.scrollingElement?.scrollHeight ?? 0],
     candidate_count:rows.length, truncated:scanned===900 || rows.length>12};
+})"""
+
+
+BROWSE_PARTS = r"""(c => {
+ const region = document.querySelector(c.region); if (!region) return [];
+ const others = c.others.map(q => document.querySelector(q)).filter(Boolean);
+ const anchor = c.anchor ? document.querySelector(c.anchor) : null;
+ const path = n => { const parts = []; for (let el = n; el && el !== document.body; el = el.parentElement) {
+     if (!el.parentElement) return null; const sib = [...el.parentElement.children].filter(x => x.localName === el.localName);
+     parts.unshift(CSS.escape(el.localName) + ':nth-of-type(' + (sib.indexOf(el) + 1) + ')'); }
+   return 'body > ' + parts.join(' > '); };
+ const clean = n => !others.some(o => n === o || n.contains(o));
+ const relevant = n => !anchor || n.contains(anchor) || !!(anchor.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+ const out = [];
+ const visit = n => { if (out.length >= 24) return; if (clean(n)) { out.push(n); return; }
+   for (const child of n.children) if (relevant(child)) visit(child); };
+ visit(region);
+ return out.map(path).filter(Boolean);
 })"""
 
 
@@ -3043,10 +3062,14 @@ class SMSExecutor:
             add(state.get('use'), 'commit')
             region = state.get('gallery_region')
             others = [row.get('selector') for name, row in states.items() if name != 'template' and row.get('selector')]
-            if region and not await self.browser.page.evaluate(
-                    '(c=>{const r=document.querySelector(c.region);return !r||c.others.some(q=>{const n=document.querySelector(q);'
-                    'return n&&r.contains(n)})})(' + json.dumps({'region': region, 'others': others}) + ')'):
-                add(region, 'browse')  # pages, filters, search and card menus; never a commit
+            if region:
+                # Pages, filters, search and card menus; never a commit. When the gallery's common container
+                # also holds another field's control (live 5b28d3a1/d81978dd: the heading row and the card list
+                # are siblings inside the Content column that holds Channel and Sender ID), the region is the
+                # set of largest sub-containers from the gallery heading onward that hold no other field's control.
+                for selector in await self.browser.page.evaluate(BROWSE_PARTS + '(' + json.dumps(
+                        {'region': region, 'anchor': state.get('gallery_heading'), 'others': others}) + ')') or ():
+                    add(selector, 'browse')
             checks = state.get('binding_checks') or {}
             if not (state.get('use') or {}).get('selector'):
                 pending.append('TEMPLATE_USE_AWAITS_EXACT_CARD_MENU' if checks.get('exact_name_and_id_count')
@@ -3164,10 +3187,27 @@ class SMSExecutor:
     async def capability_screenshot(self, selector, *, stage_view):
         from modules.sms.vision import sms_screenshot
 
+        from modules.sms.vision import terminal_paint_isolated_crop
+
+        stage_view = stage_view and self.stage in {'content', 'schedule'}
         try:
             async with asyncio.timeout(8):
-                return await sms_screenshot(self, popup=selector, prove_hidden_hosts=True,
-                                            stage_view=stage_view and self.stage in {'content', 'schedule'})
+                capture = await sms_screenshot(self, popup=selector, prove_hidden_hosts=True, stage_view=stage_view)
+            # Live 5b28d3a1/d81978dd/eb1b5fe4: every Doer screenshot was refused for running animations and
+            # generated icon content. Use the temporary paint isolation of the Teacher's terminal crop: first
+            # pause animations only (icons stay visible), then also hide generated content. Every mask,
+            # inventory and stability check still applies to the isolated capture.
+            for hide_generated in (False, True):
+                if capture or self.capability_last_capture_gap() not in {'SMS_CROP_PRIVACY_UNVERIFIED',
+                                                                          'SMS_CROP_CONTEXT_CHANGED'}:
+                    break
+                async with asyncio.timeout(10):
+                    capture = await terminal_paint_isolated_crop(self, selector, stage_view=stage_view,
+                                                                 hide_generated=hide_generated)
+                if capture:
+                    self.browser.trace.agent_event('sms_doer_crop_isolated', role='doer',
+                                                   generated_content_hidden=hide_generated)
+            return capture
         except TimeoutError:
             self.browser.trace.agent_event('sms_doer_crop_unavailable', role='doer', code='SMS_CROP_CAPTURE_TIMEOUT')
             return None

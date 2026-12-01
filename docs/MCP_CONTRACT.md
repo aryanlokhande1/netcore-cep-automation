@@ -14,6 +14,18 @@ References are stage- and document-bound. Generic writes require the current app
 
 Ownership is observable (1 December 2026, learning loop). Each `browser_observe` and `browser_inspect` result reports `owned_targets`: the refs a field write may target now, with their field and part (control, search, widget or commit). It also reports `target_conditions`: what the remaining parts await, for example `OPTION_AWAITS_SEARCH_EQUAL_TO_APPROVED_VALUE`. A `TARGET_NOT_OWNED_BY_PAYLOAD_FIELD` refusal lists them. Write results report `field_status` and `entered_text`. These are observations, not controller-selected actions.
 
+Exploration facts (1 December 2026, later):
+- **`browser_observe` rows:**
+  - `icon_hint` on unnamed icon-only controls.
+  - `concealed: true` on hover-painted controls, which are refused as not visible until revealed.
+  - `text` rows when `query` or `within` is given.
+  - `kind: scrollable` containers with `scroll`, and `page_scroll`.
+- **`browser_inspect`:** returns `event_handlers`.
+- **`browser_scroll`:** returns `scrolled_element`, `moved`, `position`, `max` and `remaining_down/up`.
+- **`browser_type`:** delivers text by focus through a passive layer (no text, not interactive, not modal, not a popup) and reports `delivered_by_focus`. Every pointer action keeps its hit test.
+- **Repetition:** unchanged observation or inspection results list `untried_on_this_page`.
+- **Browse region:** a field's browse region may consist of several sub-containers.
+
 Browse regions (1 December 2026): an `owned_targets` entry with part `browse` is a region owned by a field. Field writes may act on any control inside it to browse. A commit-like control inside it is refused with `COMMIT_REQUIRES_OWNED_TARGET` unless it is the owned commit target. Results may report `page_state_revisited`. A fragment-only change of the same protected document does not stop read-only tools.
 
 ## Autonomous launch amendment, 30 November 2026

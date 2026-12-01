@@ -73,9 +73,9 @@ _MASK_PROBE = r'''(settings=>{''' + DOCUMENT_HELPERS + OPEN_ROOT_HELPERS + r'''
  // A single fixed UI glyph carries no field or customer text.
  const approvedGlyph=(content,style)=>settings.bounded_effect_masks&&(
    /^["'][+\u00d7\u2715\u2713\u203a\u2039\u2026\u2022\u2212-]["']$/u.test(content)||
-   /^["'][\uE000-\uF8FF]["']$/u.test(content)&&
-   /^(?:["'])?(?:Material Icons(?: Outlined| Round| Sharp| Two Tone)?|FontAwesome|Font Awesome [456] (?:Free|Brands))(?:["'])?(?:,|$)/i
-     .test(style.fontFamily) ||
+   // One Private Use Area codepoint is an icon-font glyph in any font: it has no standard text meaning
+   // and cannot carry field or customer text (live Netcore draws its icons this way).
+   /^["'][\uE000-\uF8FF]["']$/u.test(content) ||
    /^["'](?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up|arrow_drop_down|arrow_drop_up|close|check|search|more_horiz|more_vert)["']$/.test(content) &&
    /^(?:["'])?Material Icons(?: Outlined| Round| Sharp| Two Tone)?(?:["'])?(?:,|$)/i.test(style.fontFamily));
  const colorOnly=a=>{

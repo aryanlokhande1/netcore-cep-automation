@@ -214,6 +214,12 @@ def rows_of(packet):
     return packet.get('chronological_events') or packet['evidence_index']
 
 
+def patch(**changes):
+    """A Teacher revision patch; unnamed parent items are inherited unchanged."""
+    return {'add_procedures': [], 'replace_procedures': [], 'add_notes': [], 'replace_notes': [], 'remove_notes': [],
+            **changes}
+
+
 def fake_teacher(monkeypatch, responses):
     from modules.sms import review
 
@@ -241,16 +247,15 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
         return next(row['E'] for row in rows_of(packet) if row.get('E') and row.get('code') == ref)
 
     def invalid(packet):  # cites an expired ref: rejected, corrected in round two
-        document = packet['parent_strategy']['document']
-        document['recovery'].append({'text': 'Click a447.', 'evidence_refs': ['E1']})
         return {'diagnosis': 'x', 'classification': 'MODEL_STRATEGY', 'evidence_refs': ['E1'],
                 'verified_successes': [], 'observed_failures': [], 'capability_defects': [],
-                'revision': document, 'retired': []}
+                'revision': patch(add_notes=[{'section': 'recovery', 'field': None, 'text': 'Click a447.',
+                                              'evidence_refs': ['E1']}]), 'retired': []}
 
     def valid(packet):
         refusal = alias_of(packet, 'SMS_TARGET_NOT_OWNED_BY_PAYLOAD_FIELD')
-        document = packet['parent_strategy']['document']
-        document['procedures'].append({
+        added = []
+        added.append({
             'id': 'setup-tag-refusal-targets', 'kind': 'recovery', 'stage': 'setup', 'field': 'tag',
             'when': 'A tag click is refused as not owned by the payload field.',
             'steps': [{'tool': 'browser_inspect', 'instruction': 'Inspect the combobox and compare its text with the approved tag.'},
@@ -261,7 +266,7 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
                 'evidence_refs': [refusal], 'verified_successes': [{'summary': 'Campaign name verified.',
                                                                     'evidence_refs': [readback]}],
                 'observed_failures': [{'summary': 'Unowned tag target.', 'evidence_refs': [refusal]}],
-                'capability_defects': [], 'revision': document, 'retired': []}
+                'capability_defects': [], 'revision': patch(add_procedures=added), 'retired': []}
 
     calls = fake_teacher(monkeypatch, [invalid, valid])
     observations = {'setup': {'stage': 'setup', 'stage_visible': True, 'fields': {'campaign_name': True, 'tag': False}},
@@ -274,7 +279,11 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
                                                             strategy=strategy, failure={'owner': 'recognition'},
                                                             captured=captured))
     assert len(calls) == 2 and assessment['corrections'][0]['error'] == 'SMS_STRATEGY_EXPIRED_REFERENCE'
+    assert assessment['corrections'][0]['location'] == 'revision.add_notes[0]'
     assert assessment['status'] == 'ANALYZED' and assessment['working_strategy_status'] == 'VALIDATED_FOR_USE'
+    # The Teacher edits notes by handle and never receives (or copies) inherited citations.
+    assert 'notes' in calls[0]['parent_strategy']['document'] and 'evidence_refs' not in json.dumps(
+        calls[0]['parent_strategy']['document'])
     assert all(len(json.dumps(call)) < 24000 * 4 for call in calls)
     following = learning.load_generic_strategy(root=tmp_path)
     assert following.metadata['version'] == assessment['working_strategy']['version']
@@ -347,17 +356,24 @@ def test_live_rejected_note_was_inherited_guidance_and_only_a_true_addition_stil
                      parent_statuses=seed['procedure_status'], catalog_names=None, approved=('agent_test',),
                      exercises=result['dashboard_handoff_evidence']['guidance_application']['exercises'],
                      failure=result['failure'])
+    # That live answer was a complete document (the schema before revision patches): validate it at the
+    # complete-document level, with its aliases resolved as the review does.
+    document = review._citations(proposal['revision'], lambda ref: aliases.get(ref, ref))
+    by_id = {row['id']: row for row in rows}
+
+    def check():
+        return learning.validate_revision(
+            document, arguments['parent_document'], arguments['parent_statuses'], proposal['retired'],
+            exercises=arguments['exercises'], events_by_id=by_id, approved=arguments['approved'])
     with pytest.raises(ValueError, match='NOTE_EVIDENCE_MISSING') as error:
-        review.validate_generic_review(learning.GenericStrategyReview.model_validate(proposal), aliases, rows, **arguments)
+        check()
     # The paraphrased Audience stage note and the restated contract boundary no longer fail; the
     # remaining failure is an appended uncited sentence.
     assert error.value.location == 'expected_observations[0]'
-    observation = proposal['revision']['expected_observations'][0]
+    observation = document['expected_observations'][0]
     observation['text'] = observation['text'].split(' Re-discover')[0]
-    data, classification, document = review.validate_generic_review(
-        learning.GenericStrategyReview.model_validate(proposal), aliases, rows, **arguments)
-    assert classification == proposal['classification'] == 'UI_EVIDENCE_GAP'
-    assert 'setup-tag-owned-option' in {p['id'] for p in document['procedures']}
+    assert proposal['classification'] == 'UI_EVIDENCE_GAP'
+    assert 'setup-tag-owned-option' in {p['id'] for p in check()['procedures']}
 
 
 def test_uncited_new_guidance_is_still_rejected():
@@ -378,11 +394,11 @@ def test_teacher_correction_is_compact_bounded_and_still_activates_a_complete_st
     exercises = result['dashboard_handoff_evidence']['guidance_application']['exercises']
 
     def answer(packet, cite):
-        document = copy.deepcopy(packet['parent_strategy'].get('document') or seed_document())
         refusal = next(row['E'] for row in rows_of(packet) if row.get('field') == 'include_audience'
                        and row.get('ok') is False)
-        document['recovery'].append({'text': 'After an outcome-unverified audience click, gather fresh evidence and stop.',
-                                     'evidence_refs': [refusal] if cite else []})
+        document = patch(add_notes=[{'section': 'stage_notes.content', 'field': None,
+                                     'text': 'After an outcome-unverified audience click, gather fresh evidence.',
+                                     'evidence_refs': [refusal] if cite else []}])
         return {'diagnosis': 'Audience readback lost the trigger.', 'classification': 'CODE_FIX_REQUIRED',
                 'evidence_refs': [refusal], 'verified_successes': [], 'observed_failures': [
                     {'summary': 'Outcome unverified.', 'evidence_refs': [refusal]}],
@@ -400,7 +416,7 @@ def test_teacher_correction_is_compact_bounded_and_still_activates_a_complete_st
     sizes = [row['agent_execution'] for row in value.events
              if row.get('agent_execution', {}).get('kind') == 'sms_teacher_packet_size']
     assert len(calls) == 2 and 'evidence_index' in calls[1] and 'chronological_events' not in calls[1]
-    assert calls[1]['validation']['location'] == 'recovery[2]'
+    assert calls[1]['validation']['location'] == 'revision.add_notes[0]'
     assert all(size['estimated_input_bound'] <= 24000 for size in sizes)
     assert sizes[1]['packet_tokens'] < sizes[0]['packet_tokens']
     assert assessment['working_strategy_status'] == 'VALIDATED_FOR_USE'
@@ -408,7 +424,8 @@ def test_teacher_correction_is_compact_bounded_and_still_activates_a_complete_st
     statuses = {row['id']: row['status'] for row in following.metadata['procedures']}
     assert statuses['setup-tag-owned-option'] == 'verified' and statuses['audience-mode-and-include'] == 'failed'
     stored = json.loads((tmp_path / 'sms-teacher-review.json').read_text())
-    assert stored['corrections'][0]['rejected_structured_response']['revision']['stage_notes']['content']
+    rejected = stored['corrections'][0]['rejected_structured_response']['revision']['add_notes'][0]
+    assert rejected['section'] == 'stage_notes.content' and rejected['text']  # value-redacted, not key-erased
 
 
 def test_teacher_failure_keeps_observer_verified_procedures_and_is_not_a_code_fix(tmp_path, monkeypatch):
@@ -545,3 +562,88 @@ def test_unclaimed_read_only_document_change_is_not_an_uncertain_write():
     identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
     link = eligibility.unclaimed_reservation_link(reserved, expected_digest=digest, expected_identity=identity)
     assert link['run_id'] == run and link['claimed'] is False
+
+
+
+CONTENT_RUN = 'd81978dde3b64f87b1a2bd2462d1e77a'
+
+
+def content_events():
+    return {f'{CONTENT_RUN}:4502': {'id': f'{CONTENT_RUN}:4502', 'kind': 'browser_capability', 'tool': 'browser_inspect',
+                                    'ok': True, 'owned_by': [{'field': 'template', 'part': 'widget'}]},
+            f'{CONTENT_RUN}:4874': {'id': f'{CONTENT_RUN}:4874', 'kind': 'browser_capability', 'tool': 'browser_observe',
+                                    'unchanged': True, 'field_status': {'template': 'CONTROL_UNRECOGNIZED'}}}
+
+
+def test_teacher_revision_is_a_patch_over_the_parent_with_exact_locations():
+    """Live 5b28d3a1: full rewrites failed on a 461-character note and on a copied historical citation;
+    live eb1b5fe4: the full rewrite was truncated at the output cap. A patch names only its changes."""
+    parent = seed_document()
+    statuses = json.loads(learning.SEED_PATH.read_bytes())['procedure_status']
+    view = learning.teacher_view(parent, statuses)
+    assert 'evidence_refs' not in json.dumps(view)  # inherited citations are never sent, so never copied
+    handles = learning.note_handles(parent)
+    assert set(view['notes']) == set(handles)
+    template_note = 'stage_notes.content#1'
+    events = content_events()
+    procedure = {'id': 'content-template-icon-search', 'kind': 'alternative', 'stage': 'content', 'field': 'template',
+                 'when': 'The approved template card is not among the rendered cards and an icon-only control with '
+                         'icon_hint search is inside the template browse region.',
+                 'steps': [{'tool': 'browser_click', 'instruction': 'Click the search icon with field=template.'},
+                           {'tool': 'browser_type', 'instruction': 'Fill the revealed search input with the approved '
+                                                                   'template name, field=template.'},
+                           {'tool': 'browser_hover', 'instruction': 'Hover the matching card text to reveal its menu.'}],
+                 'verify': 'field_verified true for template after the owned Use action.',
+                 'evidence_refs': [f'{CONTENT_RUN}:4502']}
+    revision = {'add_procedures': [procedure], 'replace_procedures': [],
+                'add_notes': [{'section': 'recovery', 'field': None, 'evidence_refs': [f'{CONTENT_RUN}:4874'],
+                               'text': 'When an observation returns unchanged, scroll the page or a scrollable '
+                                       'container, hover cards, or take a screenshot before observing again.'}],
+                'replace_notes': [], 'remove_notes': [{'handle': template_note, 'reason': 'Restates the unresolved field.'}]}
+    document, origins = learning.apply_revision(parent, revision)
+    validated = learning.validate_revision(document, parent, statuses, [], exercises=[], events_by_id=events)
+    inherited = {row['id']: row for row in parent['procedures']}
+    for row in validated['procedures']:  # inherited procedures keep their citations without being resent
+        if row['id'] in inherited:
+            assert row == inherited[row['id']]
+    assert learning.merge_statuses(parent, statuses, [], validated)['content-template-icon-search']['status'] == 'untested'
+    assert origins['recovery[%d]' % (len(parent['recovery']))] == 'revision.add_notes[0]'
+    # Errors name the offending patch item.
+    long = copy.deepcopy(revision)
+    long['add_notes'][0]['text'] = 'x' * 461
+    with pytest.raises(learning.StrategyValidationError) as error:
+        learning.apply_revision(parent, long)
+    assert (str(error.value), error.value.location) == ('SMS_STRATEGY_TEXT_LENGTH', 'revision.add_notes[0]')
+    unknown = {**revision, 'remove_notes': [{'handle': 'recovery#99', 'reason': 'x'}]}
+    with pytest.raises(learning.StrategyValidationError, match='UNKNOWN_OR_REPEATED_NOTE_HANDLE'):
+        learning.apply_revision(parent, unknown)
+    existing = {**revision, 'add_procedures': [{**procedure, 'id': parent['procedures'][0]['id']}]}
+    with pytest.raises(learning.StrategyValidationError, match='PROCEDURE_ID_EXISTS'):
+        learning.apply_revision(parent, existing)
+    full = {**revision, 'add_notes': [{'section': 'stage_notes.content', 'field': None, 'evidence_refs': [],
+                                       'text': f'Note {index}.'} for index in range(9)], 'remove_notes': []}
+    with pytest.raises(learning.StrategyValidationError, match='SECTION_FULL'):
+        learning.apply_revision(parent, full)
+    uncited = {**revision, 'add_procedures': [{**procedure, 'evidence_refs': []}]}
+    document, origins = learning.apply_revision(parent, uncited)
+    with pytest.raises(learning.StrategyValidationError) as error:
+        learning.validate_revision(document, parent, statuses, [], exercises=[], events_by_id=events)
+    assert origins[error.value.location] == 'revision.add_procedures[0] content-template-icon-search'
+
+
+def test_live_tool_usage_shows_the_doer_never_scrolled_hovered_or_screenshotted():
+    from modules.sms import review
+
+    directory = Path('outputs/human-assisted') / f'login-whatsapp-{CONTENT_RUN}'
+    if not (directory / 'terminal-events.jsonl').exists():
+        pytest.skip('retained live evidence is not present in this checkout')
+    events = [json.loads(line) for line in (directory / 'terminal-events.jsonl').read_text(encoding='utf-8').splitlines()]
+    events = [event.get('agent_execution', event) for event in events]
+    stages = {}
+    for event in events:
+        if event.get('kind') == 'sms_doer_stage_catalog':
+            stages[event['stage']] = event['tool_names']
+    usage = review.doer_tool_usage(events, stages)
+    content = usage['content']
+    assert {'browser_scroll', 'browser_hover', 'browser_screenshot', 'browser_pointer'} <= set(content['never_called'])
+    assert content['calls']['browser_observe'] > content['calls'].get('browser_click', 0)

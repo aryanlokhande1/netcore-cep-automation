@@ -1,5 +1,55 @@
 # Implementation status
 
+## Browser exploration and Teacher learning-quality corrections, 1 December 2026
+
+Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is the batch `5b28d3a16b7e4da194a37f05d62bc4c7` (iteration 1), `d81978dde3b64f87b1a2bd2462d1e77a` (iteration 2) and `eb1b5fe4b2514651af00baf5c0bfc9aa` (iteration 3), plus two operator DevTools screenshots of the live gallery.
+
+Root causes:
+1. **The template browse region was never offered live.**
+   - In both Content attempts, the only owned template target was the Category span.
+   - The region was the common container of the gallery heading and the card IDs. Live, the heading row and the card list are sibling rows of the Content column that also holds Channel, Sender ID and Custom domain, so the region contained another field's control and was dropped.
+2. **The Doer could not see what it needed to explore.**
+   - **Card text:** `browser_observe` listed only interactive elements, headings and messages. Plain card names and IDs never appeared, so a `query` for the approved name returned nothing.
+   - **Icon-only search:** the search control is a bordered div around `i.nxticon-search::before`, a private-use glyph with no accessible name and only a JavaScript click listener.
+   - **Card menu:** an Angular Material icon button (`span.mat-mdc-button-touch-target` inside the button) painted only on hover.
+3. **Screenshots never worked for the Doer.** All 6 attempts in this batch were refused, as `SMS_CROP_PRIVACY_UNVERIFIED`, `animations: true`, and 9–10 generated-content boxes: Netcore's icon font. The Teacher's terminal crop already had a paint-isolation fallback; the Doer path did not.
+4. **The Doer forgot what it had tried.** Its context keeps only the last two tool exchanges. In both Content attempts it alternated `browser_observe` (with `query`, with `within`, accessibility mode) and `browser_inspect` until the no-progress stop. `browser_scroll`, `browser_hover`, `browser_pointer` and `browser_screenshot` were registered but never called.
+5. **The Teacher had to rewrite the whole strategy every time.**
+   - **Iteration 1:** a 461-character note (limit 400); then twice a historical citation that is not in the parent (`30eb013e…:4173`). The resulting version `13e2e5b3…` is a status-only Observer update.
+   - **Iteration 3:** the rewrite was cut off at the 6,000 output tokens (`StructuredOutputValidationError`, incomplete reason `max_output_tokens`).
+   - **The valid version `61732304…` (iteration 2)** added only restatements: rendered IDs aren't a match; seek different evidence, otherwise stop. It added nothing executable.
+6. **Setup regression (iteration 3).**
+   - Every Campaign name `fill` was refused before dispatch as `SMS_TARGET_OBSTRUCTED`. The layer was a full-viewport fixed div: no text, not interactive, not modal, page scope. The page digest was unchanged for the whole stage.
+   - It is the same predicate as `b7bf9faa`. The layer's identity was not captured.
+   - Text entry is delivered by focusing the element, but the pre-check required a pointer hit test.
+
+Changes:
+- **Generic browser capabilities** (`browser/capabilities.py`).
+  - **New observation facts:**
+    - `icon_hint`: a fixed vocabulary taken from icon class tokens, ligatures, `data-icon` attributes and sprites.
+    - `concealed`: a control that is laid out but painted only on hover; owned concealed targets also get refs.
+    - Plain `text` rows when `query` or `within` is used.
+    - `kind: scrollable` containers with `scroll.top/max`, plus `page_scroll`.
+  - **`browser_inspect`:** reports `event_handlers`, meaning which ancestor actually listens for clicks.
+  - **`browser_scroll`:**
+    - It distinguishes the page from a container and reports `moved`, `position`, `max` and `remaining_down/up`.
+    - Without a ref, it scrolls the page's single main container when the document itself does not scroll.
+  - **Text entry:** `fill` and `type` are delivered by focus through a passive layer. Pointer actions, modal covers, popups and interactive covers still refuse.
+  - **Progress ledger:** a bounded per-call ledger feeds `untried_on_this_page` and the Doer's per-turn `progress` state.
+  - **First use of a DOM ref:** the ref binds when its observed path still has the observed signature.
+- **SMS adapter** (`modules/sms/executor.py`):
+  - **Browse region:** it is the set of largest sub-containers from the gallery heading onward that hold no other field's control.
+  - **Doer screenshots:** they use temporary paint isolation, pausing animations first and then hiding generated content. Every mask, inventory and stability check is unchanged.
+- **Screenshot privacy rule** (`browser/diagnostics.py`): one Private Use Area codepoint is an icon glyph in any font, not only in Material Icons or Font Awesome.
+- **Teacher revisions are patches** (`modules/sms/learning.py`, `modules/sms/review.py`).
+  - **Patch operations:** add or replace procedures, and add, replace or remove notes by handle.
+  - **Inherited items:** they keep their citations and are never re-sent.
+  - **Validation:** the complete result is still validated with the existing rules, and errors name the offending patch item.
+  - **Teacher input:** the packet adds `doer_tool_usage`, meaning calls per tool per stage and registered tools never called.
+  - **Prompt:** it asks for executable procedures, including untested evidence-supported alternatives, and for removing stop-only guidance.
+  - **Unchanged:** rendering and the strategy store.
+- **Live strategy:** `61732304…` stays active. The next Teacher can now remove its stop-only notes through a patch.
+
 ## Content template browsing and settling corrections, 1 December 2026
 
 Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live runs `30eb013e0e8f49fcba1e2cfb6787cf54` (verified through Content except template; Teacher activated `4c3ab825…`) and `b24c7dc0757d4243a1486776053ad482` (loaded `4c3ab825…`, stopped in Setup).

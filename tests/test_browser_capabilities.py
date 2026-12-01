@@ -464,8 +464,9 @@ async def test_generic_audience_selection_keeps_the_observer_bound_trigger_in_ch
 
 
 @pytest.mark.asyncio
-async def test_obstructed_fill_is_refused_with_diagnosable_facts_in_chromium(local_browser):
-    """Live b7bf9faa: three identical fills were refused as obstructed by an unidentified div."""
+async def test_passive_veil_blocks_pointers_not_focused_text_entry_and_a_modal_still_blocks_in_chromium(local_browser):
+    """Live b7bf9faa and eb1b5fe4: a transparent, textless, non-interactive, non-modal full-viewport fixed
+    layer refused every Campaign name fill. Text entry is delivered by focus, not by a pointer event."""
     browser = local_browser
     sms, claims = await chromium_executor(browser)
     tools = sms.capabilities
@@ -473,19 +474,25 @@ async def test_obstructed_fill_is_refused_with_diagnosable_facts_in_chromium(loc
         '<div id="veil" style="position:fixed;inset:0;z-index:999"></div>'); true""")
     seen = await tools.observe()
     name = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'campaign_name')
-    first = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
-    assert first['code'] == 'SMS_TARGET_OBSTRUCTED' and first['dispatched'] is False
-    assert first['obstruction'] == {'scope': 'page', 'same_field_container': False, 'modal': False,
-                                    'fixed_layer': True, 'viewport_coverage_percent': 100, 'has_text': False,
-                                    'interactive': False}
-    assert 'repeated_refusal' not in first
-    again = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
-    assert again['repeated_refusal'] is True
     inspected = await tools.inspect(name)
     assert inspected['hit_test_ok'] is False and inspected['obstructed_by']['fixed_layer'] is True
-    await browser.page.evaluate("document.querySelector('#veil').remove()")
+    # A pointer action under the veil is still refused before dispatch.
+    tag = ref_for(seen, tag='select')
+    pointer = await tools.select(tag, PAYLOAD.tag, field='tag')
+    assert pointer['code'] == 'SMS_TARGET_OBSTRUCTED' and pointer['dispatched'] is False
+    assert pointer['obstruction'] == {'scope': 'page', 'same_field_container': False, 'modal': False,
+                                      'fixed_layer': True, 'viewport_coverage_percent': 100, 'has_text': False,
+                                      'interactive': False}
     filled = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
-    assert filled['field_verified'] is True and claims == [0]
+    assert filled['field_verified'] is True and filled['delivered_by_focus'] is True and claims == [0]
+    assert filled['passive_layer']['viewport_coverage_percent'] == 100
+    # A modal cover is not passive: entry is refused, and an identical retry is marked as repeated.
+    await browser.page.evaluate("""document.querySelector('#veil').setAttribute('role', 'dialog'); true""")
+    first = await tools.type_text(name, '', field='campaign_name')
+    assert first['code'] == 'SMS_TARGET_OBSTRUCTED' and first['obstruction']['modal'] is True
+    again = await tools.type_text(name, '', field='campaign_name')
+    assert again['repeated_refusal'] is True
+    assert await browser.page.evaluate("document.querySelector('form input:not([type])').value") == PAYLOAD.campaign_name
 
 
 GALLERY = r'''(p => {
@@ -608,3 +615,176 @@ async def _changed_document(sms, changes):
     document = await SMSExecutor.capability_document(sms)
     changes.append(1)  # a different document generation appears after the wait starts
     return document if len(changes) == 1 else (*document[:3], document[3] + 1, *document[4:])
+
+
+LIVE_GALLERY = r"""(p => {
+  // Shapes from live 5b28d3a1/d81978dd and the operator's DevTools screenshots: the gallery heading row and
+  // the card list are sibling rows of the Content column that also holds Channel/Sender ID/Custom domain;
+  // the search control is a bordered div around an icon-font glyph (i::before, private-use codepoint) with
+  // only a JS click listener; card names and IDs are plain text; the card menu is an Angular Material
+  // icon button (touch-target span) painted only on hover; pagination is a list of numbered items.
+  const others = Array.from({length: 13}, (_, i) => ({name: 'OTHER_TEMPLATE_' + i, id: 9000 + i}));
+  const all = [...others.slice(0, 12), {name: p.template, id: p.template_id}, others[12]];
+  const card = t => `<div class="card" style="border:1px solid;width:640px;padding:12px;margin:6px;position:relative">
+      <button type="button" class="mat-mdc-icon-button menu-btn" aria-haspopup="menu" aria-expanded="false"
+        style="position:absolute;right:8px;top:4px;width:40px;height:20px"><span class="mat-mdc-button-touch-target"></span>
+        <mat-icon class="mat-icon material-icons">more_vert</mat-icon></button>
+      <div style="margin-top:24px">Dear Customer, private message body</div>
+      <div class="name">${t.name}</div><div class="meta"><span>ID: ${t.id}</span> | <span>DLT ID: 1107</span></div></div>`;
+  document.head.insertAdjacentHTML('beforeend', `<style>
+    .menu-btn{opacity:0} .card:hover .menu-btn{opacity:1}
+    .nxticon-search{display:inline-block;width:20px;height:20px}
+    .nxticon-search::before{content:"\\e900";font-family:nxticon}</style>`);
+  document.body.innerHTML = `<main><h1>Content</h1><form><div class="col">
+    <div class="row"><label>Channel<select><option>${p.channel}</option></select></label>
+      <label>Sender ID<select><option>${p.sender_id}</option></select></label></div>
+    <div class="row"><label>Custom domain<select><option>${p.custom_domain}</option></select></label></div>
+    <div class="row head"><h3>Select from existing templates <span>or</span> <a href="javascript:void(0)">Create new template</a></h3>
+      <div class="tools"><div class="search-box" style="display:inline-block;width:40px;height:40px;border:1px solid">
+        <i class="nxticon-search"></i></div> <span class="category">Category</span> <span id="slot"></span></div></div>
+    <div class="row" id="cards"></div>
+    <ul class="pages"><li style="cursor:pointer">1</li><li style="cursor:pointer">2</li></ul>
+  </div></form><div id="summary"></div></main>`;
+  window.useClicks = 0;
+  let pageNumber = 1, filter = '';
+  const render = () => {
+    const shown = all.filter(t => t.name.includes(filter));
+    document.querySelector('#cards').innerHTML = shown.slice((pageNumber - 1) * 10, pageNumber * 10).map(card).join('');
+    for (const c of document.querySelectorAll('.card')) {
+      const dots = c.querySelector('.menu-btn');
+      dots.addEventListener('click', () => {
+        dots.setAttribute('aria-expanded', 'true');
+        const r = dots.getBoundingClientRect();
+        const overlay = document.querySelector('.cdk-overlay-container') || document.body.appendChild(
+          Object.assign(document.createElement('div'), {className: 'cdk-overlay-container'}));
+        overlay.innerHTML = `<div role="menu" style="position:fixed;left:${r.left}px;top:${r.bottom}px;background:white;z-index:10">
+          <button type="button" role="menuitem">Use</button></div>`;
+        overlay.querySelector('button').onclick = () => {
+          window.useClicks++; overlay.innerHTML = '';
+          document.querySelector('#cards').innerHTML = `<div><button type="button">Change Template</button>
+            <p>${c.querySelector('.name').textContent}</p><p>Template ID: ${c.querySelector('.meta span').textContent.slice(4)}</p></div>`;
+        };
+      });
+    }
+  };
+  render();
+  document.querySelector('.search-box').addEventListener('click', () => {
+    document.querySelector('#slot').innerHTML = '<input type="text" placeholder="Search">';
+    document.querySelector('#slot input').addEventListener('input', e => { filter = e.target.value; pageNumber = 1; render(); });
+  });
+  document.querySelectorAll('.pages li').forEach((li, i) => li.addEventListener('click', () => { pageNumber = i + 1; render(); }));
+})"""
+
+
+@pytest.mark.asyncio
+async def test_live_shaped_gallery_icon_search_text_cards_and_hover_menu_in_chromium(local_browser):
+    """Live 5b28d3a1/d81978dd: the browse region was never offered (the gallery's common container also held
+    Channel and Sender ID), card text was not observable, and the icon-only search had no name."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(LIVE_GALLERY + '(' + json.dumps(PAYLOAD.model_dump()) + ')')
+    sms.stage = 'content'
+    sms.last_readbacks['content'] = (await sms.readback())
+    tools = sms.capabilities
+    seen = await tools.observe()
+    browse = [row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'browse']
+    assert browse, seen['owned_targets']
+    # The gallery's common container holds Channel/Sender ID: the earlier whole-region rule offered nothing.
+    assert await browser.page.evaluate('(q=>!!document.querySelector(q).querySelector("select"))('
+                                       + json.dumps(sms.capability_template_state['gallery_region']) + ')')
+    for ref in browse:  # no browse part contains another field's control
+        assert not await browser.page.evaluate('(q=>!!document.querySelector(q).querySelector("select"))('
+                                               + json.dumps(tools.refs[ref]['selector']) + ')')
+    icon = next(row for row in seen['elements'] if row.get('icon_hint') == 'search')
+    handlers = (await tools.inspect(icon['ref']))['event_handlers']['handlers']
+    assert any(row['level'] >= 1 and 'click' in row['events'] for row in handlers)  # the glyph's parent listens
+    # Plain card text is readable on request: not on page 1, then found after paging a list item.
+    assert not (await tools.observe(query=PAYLOAD.template))['elements']
+    page_two = next(row['ref'] for row in (await tools.observe(within=browse[-1]))['elements'] if row.get('name') == '2')
+    paged = await tools.click(page_two, field='template', approach='content-template-browse')
+    assert paged['ok'] and paged['page_changed'] and not tools.ledger
+    found = await tools.observe(query=PAYLOAD.template)
+    assert [row['kind'] for row in found['elements'] if row.get('matches_payload') == ['template']] == ['text']
+    # The icon-only search: click the glyph (handled by its parent) and type the approved name.
+    assert (await tools.click(icon['ref'], field='template', approach='content-template-search'))['ok']
+    seen = await tools.observe()
+    search = ref_for(seen, tag='input', name='Search')
+    typed = await tools.type_text(search, PAYLOAD.template, field='template', approach='content-template-search')
+    assert typed['ok'] and typed['entered_text'] == 'exact_approved' and not typed['field_verified']
+    # The card menu is painted only on hover: refused while concealed, usable after hovering the card text.
+    seen = await tools.observe()
+    menu = next((row for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'widget'
+                 and row.get('name') == 'more_vert'), None)
+    assert menu, (seen['owned_targets'], seen.get('target_conditions'), sms.capability_template_state['binding_checks'])
+    assert next(row for row in seen['elements'] if row['ref'] == menu['ref']).get('concealed') is True
+    hidden = await tools.click(menu['ref'], field='template')
+    assert hidden['code'] == 'SMS_TARGET_NOT_VISIBLE' and hidden['dispatched'] is False
+    name = next(row['ref'] for row in (await tools.observe(query=PAYLOAD.template))['elements']
+                if row.get('kind') == 'text' and row.get('matches_payload') == ['template'])
+    assert (await tools.hover(name))['ok']
+    seen = await tools.observe()
+    menu = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'widget'
+                and row.get('name') == 'more_vert')
+    opened = await tools.click(menu, field='template')
+    assert opened.get('overlays_open', 0) >= 1, opened
+    seen = await tools.observe()
+    use = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'commit')
+    selected = await tools.click(use, field='template', approach='content-template-search')
+    assert selected['field_verified'] is True and await browser.page.evaluate('window.useClicks') == 1
+    assert claims == [0]
+    summary = tools.progress_summary()
+    assert summary['recent_calls'] and {'browser_hover', 'browser_type'} <= {row['tool'] for row in summary['recent_calls']}
+
+
+@pytest.mark.asyncio
+async def test_nested_scroll_container_positions_and_untried_exploration_in_chromium(local_browser):
+    """The Doer never scrolled in live runs; nested containers and remaining range are now observable."""
+    browser = local_browser
+    sms, _ = await chromium_executor(browser)
+    await browser.page.evaluate("""document.body.style.margin = '0'; document.body.innerHTML =
+      '<div id="app" style="height:100vh;overflow:hidden"><div id="main" style="height:100%;overflow:auto">' +
+      '<div style="height:3000px;position:relative"><h2>Setup</h2>' +
+      '<button id="far" style="position:absolute;top:2500px">Far</button></div></div></div>'; true""")
+    tools = sms.capabilities
+    seen = await tools.observe()
+    container = next(row for row in seen['elements'] if row.get('kind') == 'scrollable')
+    assert container['scroll'] == {'top': 0, 'max': await browser.page.evaluate(
+        "(m=>m.scrollHeight-m.clientHeight)(document.querySelector('#main'))")}
+    assert seen['page_scroll']['max_y'] == 0
+    moved = await tools.scroll(delta_y=600)  # the page does not scroll: its single main container does
+    assert moved['scrolled_element'] == 'container' and moved['moved'] and moved['position'] == 600
+    assert moved['remaining_down'] == container['scroll']['max'] - 600
+    far = next(row['ref'] for row in seen['elements'] if row.get('tag') == 'button')
+    into = await tools.scroll(far)
+    assert into['target_in_viewport'] is True and into['target_was_in_viewport'] is False and into['moved']
+    end = await tools.scroll(container['ref'], delta_y=2000)
+    assert end.get('remaining_down') == 0, end
+    stuck = await tools.scroll(container['ref'], delta_y=500)
+    assert stuck['moved'] is False and 'note' in stuck
+    again = await tools.observe()
+    repeat = await tools.observe()
+    assert repeat['unchanged'] is True and 'browser_screenshot' in repeat['untried_on_this_page']
+    assert again['ok'] and tools.progress_summary()['repeated_identical_calls'] >= 1
+
+
+@pytest.mark.asyncio
+async def test_doer_screenshot_survives_icon_font_glyphs_and_running_animations_in_chromium(local_browser):
+    """Live 5b28d3a1/d81978dd/eb1b5fe4: every Doer screenshot was refused (generated icon content and
+    running animations), so visual exploration was impossible."""
+    browser = local_browser
+    sms, _ = await chromium_executor(browser)
+    await browser.page.evaluate(r"""(() => {
+      document.head.insertAdjacentHTML('beforeend', `<style>
+        .nxticon-search{display:inline-block;width:20px;height:20px}
+        .nxticon-search::before{content:"\\e900";font-family:nxticon}
+        @keyframes pulse{from{transform:scale(1)}to{transform:scale(1.2)}}
+        .chat-bubble{position:fixed;right:8px;bottom:8px;width:60px;height:30px;animation:pulse 1s infinite alternate}</style>`);
+      document.querySelector('form').insertAdjacentHTML('beforeend', '<i class="nxticon-search"></i>');
+      document.body.insertAdjacentHTML('beforeend', '<div class="chat-bubble"></div>');
+    })()""")
+    content, _ = await sms.capabilities.screenshot()
+    metadata = json.loads(content[0]['text'])
+    assert metadata['ok'] is True and content[1]['image_url']['url'].startswith('data:image/png;base64,')
+    kinds = [row['agent_execution'] for row in browser.trace.events if 'agent_execution' in row]
+    isolated = [row for row in kinds if row['kind'] == 'sms_doer_crop_isolated']
+    assert isolated and isolated[0]['generated_content_hidden'] is False  # icons stay visible; animations paused

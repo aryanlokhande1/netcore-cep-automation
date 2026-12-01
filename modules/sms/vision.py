@@ -210,8 +210,9 @@ async def sms_screenshot(observer, *, popup=None, prove_hidden_hosts=False, stag
         return image
 
 
-async def terminal_paint_isolated_crop(observer, selector, *, stage_view=False):
-    """Suppress unsafe decorations using a temporary inspector stylesheet."""
+async def terminal_paint_isolated_crop(observer, selector, *, stage_view=False, hide_generated=True):
+    """Suppress unsafe decorations using a temporary inspector stylesheet. With hide_generated=False only
+    animations are paused, so icon glyphs stay visible when they pass the mask checks."""
     browser = observer.browser
     document = await observer.protect()
     session, frame = document[1], document[4]
@@ -228,9 +229,9 @@ async def terminal_paint_isolated_crop(observer, selector, *, stage_view=False):
             target = f'*:not(:is({allowed}))'
         else:
             target = '*'
-        style = (f'{target}::before, {target}::after {{ visibility: hidden !important; }} '
-                 '*::marker { content: none !important; } '
-                 '* { animation-play-state: paused !important; }')
+        style = ((f'{target}::before, {target}::after {{ visibility: hidden !important; }} '
+                  '*::marker { content: none !important; } ' if hide_generated else '')
+                 + '* { animation-play-state: paused !important; }')
         await guard.send('CSS.setStyleSheetText', {'styleSheetId': sheet, 'text': style}, session)
         if await observer.protect() != document:
             return None
