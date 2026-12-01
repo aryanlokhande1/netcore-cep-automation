@@ -2,6 +2,16 @@
 
 **Phase 1 complete and accepted. Phase 2 complete and locally verified.** Base commit `0d18567dce7d5f7cc6e4240228ab4302b2477463` plus the Phase 1 working tree is the recovery baseline.
 
+## Autonomous SMS generic integration correction, 1 December 2026
+
+Live run `d9944dda33904c7986a087929fc07500` independently verified Login, opened Setup and verified the campaign name. The provider catalog included legacy tag shortcuts. The Doer used `inspect_sms_tag` and `set_sms_field` and invoked zero generic browser tools. Sealed pre-dispatch evidence showed an owned popup and one exact bound option, with a `mat-icon` target. After dispatch, the popup closed and all 21 chip readbacks returned zero chips. The native click history was empty and the privacy-checked terminal crop could not establish selection. The write is uncertain. Teacher classified the attempt as `CODE_FIX_REQUIRED` and produced no correction or new procedure. Cleanup succeeded.
+
+The autonomous Doer now receives the existing SMS entry, stage observation and advance tools plus the shared generic browser catalog. The mode loads the exact locally validated generic guidance at `skills/sms/strategy.generic.md`, SHA-256 `aec165b4bd86c8048b7946a5ced09eb09a91dbeced7e24fc315eaa65276de277`. The loader validates its bytes and tool names and preserves the approved baseline skill and legacy working pointer. Guidance makes no claims of live generic procedures or graduation. The candidate is selected by autonomous mode and requires no additional strategy activation.
+
+The shared write boundary uses the current SMS field binding, final receiver, and approved value or owned search scope. It rejects stale or ambiguous references, unrelated controls and unauthorized final actions before dispatch. Generic observations retain reviewed labels, approved values and structured state. The write latch spans independent readback. Successful picker preparation does not consume a failed approach, and a changed commit result without readback is terminal. These changes are local engineering verification only.
+
+The latest independent claim `c5cbcb6f-47b4-4b21-a6cd-07b845c11656` requires independent read-only reconciliation before the next same-name attempt. Check-only exited before startup with that blocker and left the fresh UUID unused. The existing operator reconciliation script can link a fresh exact-name absence receipt to the independent claim while retaining the original claim, reservation and sealed evidence. A found draft or uncertain readback leaves the claim blocked. Eighty-one focused tests passed, including the headed Chromium action boundary, owned tag preparation and selection, terminal readback uncertainty and reconciliation fixtures. Seventeen Login regression tests also passed. No additional live execution or provider inference was performed.
+
 ## Shared generic browser capabilities and autonomous SMS Doer, 1 December 2026
 
 Local engineering only, from baseline `a55b05d`. No live Netcore execution and no runtime provider inference.

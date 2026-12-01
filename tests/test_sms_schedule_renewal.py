@@ -17,9 +17,23 @@ def test_renewal_changes_only_approved_schedule():
     assert new.model_dump() == {**old, "schedule_datetime": "2026-12-02T16:00:00+05:30"}
 
 
-def test_check_preserves_history_and_does_not_reserve():
-    from modules.sms.eligibility import APPROVED_DIGEST, PAYLOAD_FILE, prerequisites
+@pytest.fixture
+def historical_sms_predecessor(tmp_path, monkeypatch):
     from app.config import PRIVATE_STATE
+    from modules.sms import eligibility
+
+    original = PRIVATE_STATE / 'sms-preview/independent-attempts' / (eligibility.HISTORICAL_ATTEMPT + '.json')
+    copied = tmp_path / 'sms-preview/independent-attempts' / original.name
+    copied.parent.mkdir(parents=True)
+    for suffix in ('.json', '.reserved'):
+        copied.with_suffix(suffix).write_bytes(original.with_suffix(suffix).read_bytes())
+    monkeypatch.setattr(eligibility, 'PRIVATE_STATE', tmp_path)
+    return tmp_path
+
+
+def test_check_preserves_history_and_does_not_reserve(historical_sms_predecessor):
+    from modules.sms.eligibility import APPROVED_DIGEST, PAYLOAD_FILE, prerequisites
+    PRIVATE_STATE = historical_sms_predecessor
     paths = list((PRIVATE_STATE / "sms-preview").rglob("*.json")) + list((PRIVATE_STATE / "sms-preview").rglob("*.reserved"))
     before = {p: sha256(p.read_bytes()).hexdigest() for p in paths}
     attempt = uuid4()
@@ -31,8 +45,9 @@ def test_check_preserves_history_and_does_not_reserve():
     assert not (PRIVATE_STATE / "sms-preview/independent-attempts" / (str(attempt)+".reserved")).exists()
 
 
-@pytest.mark.parametrize("change", [None, "digest", "run_id", "cleanup", "seal", "identity", "security"])
-def test_historical_corruption_blocks(tmp_path, change):
+@pytest.mark.parametrize("change", [None, "digest", "run_id", "cleanup", "seal", "identity", "security",
+                                   "uncertain", "reconciled"])
+def test_historical_corruption_blocks(tmp_path, monkeypatch, change):
     from modules.sms.eligibility import historical_link
     claim = {"status": "PREVIEW_ATTEMPT_CLAIMED", "action": "Campaign mutation", "run_id": "a"*32,
              "payload_sha256": "b"*64, "independent_attempt_id": str(uuid4())}
@@ -50,15 +65,30 @@ def test_historical_corruption_blocks(tmp_path, change):
     if change == "seal": outcome["dashboard_handoff_evidence"]["attempt_evidence"]["sha256"] = "c"*64
     if change == "identity": reservation["campaign_name"] = "another"
     if change == "security": outcome["failure"]["owner"] = "security"
+    if change in {"uncertain", "reconciled"}:
+        failure = {**sealed["failure"], "unsafe": True, "category": "UNCERTAIN_FIELD_MUTATION"}
+        sealed["failure"] = outcome["failure"] = outcome["dashboard_handoff_evidence"]["failure"] = failure
+        outcome["dashboard_handoff_evidence"]["attempt_evidence"]["sha256"] = sha256(json.dumps(sealed).encode()).hexdigest()
     p = tmp_path / (claim["independent_attempt_id"] + ".json")
     p.write_text(json.dumps(claim)); p.with_suffix(".reserved").write_text(json.dumps(reservation))
     folder = tmp_path / "outputs/human-assisted" / ("login-whatsapp-"+claim["run_id"]); folder.mkdir(parents=True)
     (folder / "sms-result.json").write_text(json.dumps(outcome)); (folder / "sms-attempt-evidence.json").write_text(json.dumps(sealed))
     (tmp_path / "outputs" / (claim["run_id"]+"-summary.json")).write_text(json.dumps(summary))
-    if change is None:
-        assert historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={"tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"})["reconciled"] is False
+    if change == "reconciled":
+        from modules.sms import workflow
+        receipt = {"reconciliation_run_id": "c"*32, "claim_sha256": sha256(p.read_bytes()).hexdigest()}
+        def read_only_receipt(raw, run, digest, observed):
+            assert raw == p.read_bytes() and run == claim["run_id"] and digest == "b"*64 and observed == "c"*32
+            return receipt
+        monkeypatch.setattr(workflow, '_read_only_receipt', read_only_receipt)
+        p.with_name(f'{p.stem}.{claim["run_id"]}.settled').write_text(json.dumps(receipt))
+    if change in {None, "reconciled"}:
+        result = historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={
+            "tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"})
+        assert result["reconciled"] is (change == "reconciled")
+        assert p.exists()
         return
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError, match='requires read-only reconciliation' if change == 'uncertain' else None):
         historical_link(p, root=tmp_path, expected_digest="b"*64, expected_identity={"tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"})
 
 
@@ -89,7 +119,7 @@ def test_preparation_rejects_unsafe_boundary_before_history(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_cli_check_only_returns_before_live_authorization_and_browser(monkeypatch, capsys):
+async def test_cli_check_only_returns_before_live_authorization_and_browser(monkeypatch, capsys, historical_sms_predecessor):
     from app.cli import build_parser, run
     from modules.sms.eligibility import APPROVED_DIGEST, PAYLOAD_FILE
     from modules.whatsapp import workflow

@@ -795,6 +795,7 @@ class SMSExecutor:
     def __init__(self, browser, binding, payload, *, route=None, clock=None, continuous=False):
         self.continuous = continuous
         self.capabilities = None  # browser.capabilities.BrowserCapabilities for the continuous Doer
+        self.generic_only = False
         self.content_diagnostic = False
         self.template_picker = None
         self.template_opener_dispatched = False
@@ -2960,7 +2961,91 @@ class SMSExecutor:
                                                           '%b %d, %Y', '%d %B %Y', '%B %d, %Y', '%H:%M')} | {
                               hour12, hour12.lstrip('0'), when.strftime('%B %Y'), when.strftime('%b %Y')}:
             texts.append(('schedule_datetime', rendering))
+        texts.extend(('schedule_datetime', rendering) for rendering in {
+            str(when.hour), when.strftime('%H'), str(when.minute), when.strftime('%M')})
+        texts.append(('template', str(self.payload.template_id)))
         return texts
+
+    def capability_public_labels(self):
+        return frozenset(DISCOVERY_LABELS) | {
+            'form', 'page', 'control', 'overlay', 'app_chrome', 'button', 'clickable', 'focusable', 'editable',
+            'message', 'icon', 'label', 'text', 'search', 'radio', 'checkbox', 'listbox', 'menu', 'dialog', 'grid',
+            'password', 'number', 'date', 'time', 'on', 'off', 'list', 'both', 'inline', '+', 'add',
+            'expand_more', 'search tags', 'search audience', 'choose channel', 'more_horiz', 'more_vert',
+            'change template', 'load more', 'show more templates', 'next page', 'previous page',
+            'publish', 'reports', 'settings', 'finish later', 'save & publish', 'activate', 'send',
+            'previous month', 'next month', 'hour', 'minute', 'setup', 'audience', 'content', 'schedule',
+            *(name.lower() for name in (*calendar.month_abbr[1:], *calendar.month_name[1:])),
+            *(str(value) for value in range(1, 32)),
+            *(f'{value:02d}' for value in range(60)),
+            str(datetime.fromisoformat(self.payload.schedule_datetime).year),
+        }
+
+    async def capability_action_targets(self, field, document):
+        """Permit only channel-bound controls, owned search and exact approved options."""
+        from browser.capabilities import Recoverable
+
+        facts, current = await self.snapshot()
+        if current != document:
+            raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+        if not facts.get('stage_visible'):
+            raise Recoverable('SMS_BROWSER_FIELD_SCOPE_UNVERIFIED', field=field)
+        states = facts['fields']
+        if unresolved_prerequisites(field, {name: value.get('matched') is True for name, value in states.items()}):
+            raise Recoverable('SMS_BROWSER_FIELD_PREREQUISITE_UNVERIFIED', field=field)
+        state = states.get(field, {})
+        widget = state.get('widget')
+        targets = {}
+
+        def add(binding, part='widget', values=None):
+            selector = binding.get('selector') if isinstance(binding, dict) else binding
+            if selector:
+                targets[selector] = {'part': part, 'values': values}
+
+        add(state, 'search' if widget == 'chip_combobox' else
+            'widget' if widget in {'audience_combobox', 'content_combobox'} else 'commit')
+        add(state.get('label_target'), 'commit')
+        add(state.get('search'), 'search')
+        if widget != 'chip_combobox' or state.get('query_matches_payload') is True:
+            add(state.get('option'), 'commit')
+        if field == 'template':
+            targets.clear()
+            for name in ('gallery_search_toggle', 'gallery_category', 'menu'):
+                add(state.get(name))
+            for selector in state.get('pagination', ()):
+                add(selector)
+            add(state.get('gallery_search', {}).get('search'), 'search')
+            add(state.get('use'), 'commit')
+        if self.stage == 'schedule':
+            when = datetime.fromisoformat(self.payload.schedule_datetime)
+            view = await self.browser.page.evaluate(schedule_calendar_view(when))
+            if field == 'send_type':
+                add((view or {}).get('send_later_label'), 'commit')
+            else:
+                zones = (view or {}).get('timezone', [])
+                if not (state.get('zone_matches') is True or len(zones) == 1 and
+                        zones[0] in {self.payload.timezone, 'Asia/Calcutta'}):
+                    raise Recoverable('SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED', field=field)
+                add(state.get('date'), values=[when.strftime('%Y-%m-%d')])
+                add(state.get('time'), values=[when.strftime('%H:%M')])
+                add((view or {}).get('date'), values=[when.strftime('%Y-%m-%d')])
+                calendar_view = (view or {}).get('widget') or {}
+                for name in ('next', 'previous', 'hour_option', 'minute_option'):
+                    add(calendar_view.get(name))
+                add(calendar_view.get('hour'), values=[str(when.hour), when.strftime('%H')])
+                add(calendar_view.get('minute'), values=[str(when.minute), when.strftime('%M')])
+                if (calendar_view.get('year') == when.year and calendar_view.get('month') in
+                        {when.strftime('%B').lower(), when.strftime('%b').lower()}):
+                    add(calendar_view.get('day'))
+                    hour, minute = (str(calendar_view.get(key) or '') for key in ('hour_value', 'minute_value'))
+                    if (calendar_view.get('day_selected') and hour.isdecimal() and minute.isdecimal()
+                            and (int(hour), int(minute)) == (when.hour, when.minute)):
+                        add(calendar_view.get('apply'), 'commit')
+                if state.get('date_matches') and state.get('time_matches'):
+                    add(state.get('apply'), 'commit')
+        if await self.protect() != document:
+            raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+        return targets
 
     def capability_verified_fields(self):
         return {name: ok is True for name, ok in self.last_readbacks.get(self.stage, {}).get('fields', {}).items()}
@@ -2981,24 +3066,30 @@ class SMSExecutor:
             self.browser.trace.agent_event('sms_schedule_ready', role='observer', stage='schedule',
                                            basis='RENDERED_PAGE_STABLE_5S')
 
-    async def capability_dispatch(self, operation, *, interaction):
+    async def capability_dispatch(self, prepare, *, field, tool, interaction):
         """Claim-guarded generic dispatch; the protected document and route are rechecked afterwards."""
         document = await self.protect()
+        operation = await prepare()
+        self.generic_dispatch = {'field': field, 'action': tool, 'sub_operation': interaction,
+                                 'dispatch_status': 'OUTCOME_UNVERIFIED'}
         await self.write(operation, interaction=interaction)
         await asyncio.sleep(.3)
         current = await self.protect(settling_setup=True)
-        if current[:-1] != document[:-1]:
+        if current != document:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
-        # The dispatch returned inside the same owned document and campaign route;
-        # its effect is judged by independent readback, not by this return.
+
+    def capability_finish_write(self):
+        # Keep the latch set until the capability completes effect and field readback.
         self.terminal = False
+        self.generic_dispatch = None
         self.last_blocker = None
 
     async def capability_readback(self):
         from modules.sms.workflow import record_campaign_readback
 
         proof = await record_campaign_readback(self)
-        return {name: ok is True for name, ok in proof['fields'].items()} if proof['stage'] == self.stage else {}
+        return ({name: ok is True for name, ok in proof['fields'].items()}
+                if proof['stage'] == self.stage and proof.get('stage_visible') is True else {})
 
     async def capability_visual_anchor(self):
         facts, _ = await self.snapshot()
@@ -3030,6 +3121,10 @@ class SMSExecutor:
             operations.update({'browser_observe', 'browser_wait'} if self.stage == 'entry' else READ_TOOLS)
             if not self.capability_read_only():
                 operations.update(WRITE_TOOLS)
+            if getattr(self, 'generic_only', False):
+                if self.stage not in {'entry', 'preview'} and not self.capability_read_only():
+                    operations.add('advance_sms_stage')
+                return sorted(operations)
         elif getattr(self, 'shared_browser', None) is not None:
             operations.update({'browser_observe', 'browser_dom', 'browser_wait'} if self.stage == 'entry'
                               else {name for name in SHARED_BROWSER_ACTIONS
@@ -3084,12 +3179,6 @@ class SMSExecutor:
                 or name in AUDIENCE_PICKER_ACTIONS | {'advance_sms_stage', 'select_sms_tag_dom', 'click_sms_tag_add'}):
             if not self.early_progression_approved or not self.payload_approval_ref or not self.approved_session:
                 raise V2Stop('SMS_PAYLOAD_APPROVAL_REQUIRED', owner='authorization')
-        if capabilities is not None:
-            # A proven shortcut is one distinct recovery approach for its field.
-            field = 'tag' if name == 'select_sms_tag_dom' else arguments.get('field')
-            if (name in ACTION_FIELDS or name == 'select_sms_tag_dom') and field:
-                capabilities.begin_attempt(field, 'shortcut:' + name)
-                capabilities.record_attempt(field, 'shortcut:' + name, {'tool': name})
 
     async def open_campaign(self):
         await self.browser.navigate(self.route)
@@ -3125,6 +3214,12 @@ class SMSExecutor:
             )
         elif self.stage != 'setup':
             del handlers['inspect_sms_tag']
+        if self.continuous and getattr(self, 'generic_only', False):
+            del handlers['inspect_sms_tag']
+            return [StructuredTool.from_function(coroutine=handler, name=name, description=description,
+                                                args_schema=schema)
+                    for name, (handler, schema, description) in handlers.items()
+                    ] + self.capabilities.registered_tools(fields=tuple(FIELDS))
         for action, allowed in ACTION_FIELDS.items():
             fields = tuple(name for name in FIELDS if name in allowed and (
                 self.continuous or (self.stage, action, name) in CAPABILITIES))

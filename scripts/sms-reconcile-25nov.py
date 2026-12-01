@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 from urllib.parse import urlsplit
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -16,7 +17,7 @@ from browser.observed_control import protected_document
 from browser.protected_tabs import TabProtectionError
 from modules.sms.contract import load_sms_payload
 from modules.sms.preflight import Preflight
-from modules.sms.workflow import preview_claim_path, read_only_name_status, settle_read_only_claim
+from modules.sms.workflow import independent_attempt_claim_path, preview_claim_path, read_only_name_status, settle_read_only_claim
 from modules.whatsapp.browser_baseline import reject_security_negatives
 from modules.whatsapp.contract import SetupStop, V2Stop
 from modules.whatsapp.destination import cdp_frame_url
@@ -125,25 +126,43 @@ def read_only_callback(payload):
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--campaign', choices=APPROVED_CLAIMS, default='25nov_testing')
-    name = parser.parse_args().campaign
-    prior_run, approved_digest, filename = APPROVED_CLAIMS[name]
+    parser.add_argument('--campaign', choices=APPROVED_CLAIMS)
+    parser.add_argument('--independent-attempt-id', type=UUID)
+    parser.add_argument('--prior-run')
+    options = parser.parse_args()
+    independent = options.independent_attempt_id
+    if bool(independent) != bool(options.prior_run):
+        parser.error('Supply both --independent-attempt-id and --prior-run')
+    if independent:
+        from modules.sms.eligibility import APPROVED_DIGEST, PAYLOAD_FILE
+
+        name = '25nov_sms_final_testing'
+        if (options.campaign not in {None, name} or independent.version != 4
+                or not re.fullmatch(r'[a-f0-9]{32}', options.prior_run)):
+            parser.error('Independent reconciliation requires the approved SMS identity and an exact run ID')
+        prior_run, approved_digest, payload_file = options.prior_run, APPROVED_DIGEST, PAYLOAD_FILE
+    else:
+        name = options.campaign or '25nov_testing'
+        prior_run, approved_digest, filename = APPROVED_CLAIMS[name]
+        payload_file = ROOT / 'credentials' / filename
     if not sys.stdin.isatty():
         raise SystemExit('Use a real interactive PowerShell terminal with stdin available.')
     config = Config.load()
     if config.headless or not config.live_login_enabled or config.evidence_file:
         raise SystemExit('Reconciliation requires headed live Login and an empty NETCORE_EVIDENCE_FILE.')
-    payload, digest = load_sms_payload(ROOT / 'credentials' / filename, approved_digest=approved_digest)
+    payload, digest = load_sms_payload(payload_file, approved_digest=approved_digest)
     if payload.campaign_name != name:
         raise SystemExit('Approved reconciliation name mismatch.')
-    claim = preview_claim_path(PRIVATE_STATE, payload)
-    lock = claim.with_suffix('.lock')
+    same_name_claim = preview_claim_path(PRIVATE_STATE, payload)
+    claim = independent_attempt_claim_path(PRIVATE_STATE, independent) if independent else same_name_claim
+    lock = same_name_claim.with_suffix('.lock')
     claim_write(lock, {'status': 'SMS_READ_ONLY_RECONCILIATION_LOCKED', 'payload_sha256': digest},
                 'SMS_CAMPAIGN_ALREADY_IN_PROGRESS')
     try:
         claim_bytes = claim.read_bytes()
         prior = json.loads(claim_bytes)
-        if prior.get('run_id') != prior_run or prior.get('payload_sha256') != digest:
+        if (prior.get('run_id') != prior_run or prior.get('payload_sha256') != digest
+                or independent and prior.get('independent_attempt_id') != str(independent)):
             raise SystemExit('The current claim does not match the approved prior run.')
 
         args = build_parser().parse_args(['sms-preflight', '--authorized-live', '--authorized-inference',
@@ -160,7 +179,7 @@ async def main():
                                                   'login_doer_usage', 'task_doer_usage',
                                                   'teacher_usage', 'cleanup', 'elapsed_seconds', 'task_doer_invoked')}
         facts.update(prior_run=prior_run, payload_sha256=digest, readback=readback,
-                     mode='OPERATOR_READ_ONLY_RECONCILIATION', claim_archived=False)
+                  mode='OPERATOR_READ_ONLY_RECONCILIATION', claim_archived=False, claim_settled=False)
         readback_path = Path(result['artifact_directory']) / 'sms-operator-readback.json'
         evidence_path = Path(result['artifact_directory']) / 'sms-operator-reconciliation.json'
 
@@ -172,12 +191,13 @@ async def main():
         if (result['status'] == 'CAMPAIGN_NAME_UNUSED' and result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED'
                 and result['login_verification'] == 'OPERATOR_CONFIRMED' and claim.read_bytes() == claim_bytes):
             try:
-                settle_read_only_claim(claim, digest, result['run_id'])
+                settle_read_only_claim(claim, digest, result['run_id'], retain_claim=bool(independent))
             except V2Stop as stop:
                 facts['claim_blocker'] = stop.code
                 print(f'[RECONCILIATION] Claim retained | {stop.code}', flush=True)
             else:
-                facts['claim_archived'] = True
+                facts['claim_archived'] = not independent
+                facts['claim_settled'] = True
         if result['status'] == 'CAMPAIGN_NAME_ALREADY_USED':
             matches = readback['observations'][-1]['exact_matches']
             for match in matches:
@@ -195,7 +215,7 @@ async def main():
             print('& .\\.venv\\Scripts\\python.exe -m app.cli sms-preflight --authorized-live '
                   f'--authorized-inference --through-preview {iteration_options} --login-api-budget 6 '
                   f'--payload ".\\credentials\\{filename}" --approve-payload-sha256 "{digest}"', flush=True)
-        return 0 if facts['claim_archived'] else 1
+        return 0 if facts['claim_settled'] else 1
     finally:
         lock.unlink()
 

@@ -41,8 +41,10 @@ ALLOWED_KEYS = ('Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowDown', 'ArrowUp', '
 # campaign-creation scope. Stage transitions are routed to the channel's
 # verified advance tool. Approved payload values are exempt (e.g. "Send later").
 FORBIDDEN_CONTROL = (r'\b(publish|activate|launch|send|schedule campaign|save|draft|finish later|delete|discard|archive|'
-                     r'duplicate|create|edit|approve|submit|export|import|upload|download|log ?out|sign ?out|settings)\b')
-TRANSITION_CONTROL = (r'\b(next step|save (and|&) preview|previous step)\b|^(next|preview|continue|back|previous|prev)\b')
+                     r'duplicate|create|edit|approve|submit|export|import|upload|download|log ?out|sign ?out|settings|'
+                     r'confirm schedule|finally schedule)\b|^schedule$')
+TRANSITION_CONTROL = (r'\b(next step|save (and|&) preview|previous step)\b|'
+                      r'^(next|preview|continue|back|previous|prev)\b(?!\s+(month|page)\b)')
 MAX_REFS = 800
 IMAGE_SECONDS = 30
 
@@ -127,6 +129,7 @@ HELPERS = r'''
    if (n.localName === 'input' && n.type === 'password') return null;
    if (r && ROLES.has(r)) return 'control'; if (n.isContentEditable && n.hasAttribute('contenteditable')) return 'editable';
    if (n.localName === 'label' && n.control) return 'label';
+   if (n.matches('mat-icon,.material-icons,svg') && n.closest(BUTTONLIKE + ',[role=option],mat-option')) return 'icon';
    if (n.hasAttribute('tabindex') && n.tabIndex >= 0) return 'focusable';
    if (getComputedStyle(n).cursor === 'pointer' && !(n.parentElement && getComputedStyle(n.parentElement).cursor === 'pointer')) return 'clickable';
    if (r === 'heading') return 'heading';
@@ -153,7 +156,7 @@ INVENTORY = r'''(cfg => {''' + HELPERS + r'''
    const e = entered(n); if (e !== null) row.entered = e;
    if (n.closest('[aria-hidden=true]')) row.aria_hidden = true;
    if (n.matches('mat-icon,.material-icons,svg,i') || (n.children.length === 1 && n.children[0].matches('mat-icon,.material-icons,svg'))) row.icon = true;
-   digestParts.push([row.tag, row.role, row.name, JSON.stringify(row.state), row.entered ?? '', scope].join('|'));
+   digestParts.push([row.tag, row.role, row.name, JSON.stringify(row.state), row.entered ?? '', scope, row.box].join('|'));
    if (scope === 'app_chrome' && !cfg.include_chrome) { chrome++; continue; }
    total++;
    if (cfg.query) { const q = cfg.query.toLowerCase();
@@ -171,15 +174,12 @@ INVENTORY = r'''(cfg => {''' + HELPERS + r'''
 })'''
 
 MATCH = r'''(cfg => {''' + HELPERS + r'''
- const at = document.querySelector(cfg.selector);
- const same = n => { const s = signature(n); return s[0] === cfg.signature[0] && s[1] === cfg.signature[1]
-   && (s[2] === cfg.signature[2] || (s[3] && s[3] === cfg.signature[3] && s[3] !== '')); };
- if (at && same(at)) return {selector: cfg.selector, rebound: false};
+ if (!cfg.signature) return null;
  const found = [];
  for (const n of document.querySelectorAll(cfg.signature[0])) {
    const s = signature(n); if (s[1] === cfg.signature[1] && s[2] === cfg.signature[2] && s[3] === cfg.signature[3] && visible(n)) found.push(n);
    if (found.length > 1) break; }
- return found.length === 1 ? {selector: path(found[0]), rebound: true} : null;
+ return found.length === 1 ? {selector: path(found[0]), rebound: path(found[0]) !== cfg.selector} : null;
 })'''
 
 INSPECT = r'''(cfg => {''' + HELPERS + r'''
@@ -222,12 +222,17 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
  const classify = e => {
    const inOverlay = !!e.closest(OVERLAY);
    if (!inOverlay && e.closest(CHROME)) return 'OUTSIDE_CAMPAIGN_SCOPE';
-   if (e.matches('input[type=file],input[type=password]')) return 'CONTROL_OUTSIDE_AUTHORIZED_SCOPE';
+   if (e.closest('[formaction],[data-create],[data-select2-tag],iframe') ||
+       e.matches('input[type=file],input[type=password],input[type=image]') ||
+       (e.form && e.type === 'submit')) return 'CONTROL_OUTSIDE_AUTHORIZED_SCOPE';
    const nm = fullName(e).toLowerCase();
-   const approved = cfg.approved.includes(nm);
+   const approved = nm === 'send later' && cfg.approved.includes(nm);
    if (e.matches('a[href]')) { const h = e.getAttribute('href') || '';
-     if (!/^(#|javascript:\s*void)/i.test(h)) { const u = new URL(e.href, location.href);
-       if (u.origin !== location.origin || u.pathname !== location.pathname || e.target === '_blank') return 'NAVIGATION_OUTSIDE_CAMPAIGN'; } }
+     if (e.hasAttribute('download') || e.hasAttribute('ping') || !['','_self'].includes(e.target))
+       return 'NAVIGATION_OUTSIDE_CAMPAIGN';
+     if (!['','#','javascript:void(0)','javascript:void(0);'].includes(h.trim().toLowerCase())) {
+       const u = new URL(e.href, location.href);
+       if (u.href !== location.href) return 'NAVIGATION_OUTSIDE_CAMPAIGN'; } }
    const buttonLike = e.matches(BUTTONLIKE);
    const stepLike = e.matches('[role=tab],.mat-step-header,mat-step-header');
    if ((buttonLike || stepLike) && new RegExp(cfg.transition, 'i').test(nm)) return 'TRANSITION_REQUIRES_ADVANCE_TOOL';
@@ -247,19 +252,48 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
      return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null}; }
  } else if (x != null) { hit = document.elementFromPoint(x, y); if (!hit) return {ok: false, code: 'NO_ELEMENT_AT_POINT'}; }
  else { hit = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
-   if (!hit) return {ok: true, code: null, effective: null, point: null}; }
- const effective = (n && hit.contains(n) && hit !== n) ? actionable(hit) : actionable(n && n.contains(hit) ? hit : hit);
- const verdict = classify(effective) || (effective !== hit ? classify(hit) : null);
+   if (!hit) return {ok: !cfg.targets, code: 'TARGET_NOT_FOCUSED', effective: null, point: null}; }
+ const effective = actionable(cfg.mode === 'focus' && n ? n : hit);
+ const associated = effective.closest('label')?.control;
+ const verdict = classify(effective) || (effective !== hit ? classify(hit) : null) ||
+   (associated ? classify(associated) : null);
  if (verdict) return {ok: false, code: verdict, effective: describe(effective)};
- if (cfg.mode !== 'hover' && disabled(effective)) return {ok: false, code: 'TARGET_DISABLED', effective: describe(effective)};
+ if (cfg.mode !== 'hover' && (disabled(effective) || (associated && disabled(associated))))
+   return {ok: false, code: 'TARGET_DISABLED', effective: describe(effective)};
  let fill = null;
- if (cfg.mode === 'fill' && n) { const editable = el => el.matches('input:not([type=hidden]):not([type=password]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true],[contenteditable=""]');
+ if (['fill','type'].includes(cfg.mode) && n) { const editable = el =>
+   el.matches('input,textarea,[contenteditable=true],[contenteditable=""]') &&
+   (!el.matches('input') || ['text','search','url','tel','email','date','time','number'].includes(el.type)) &&
+   !el.readOnly && !disabled(el) && !classify(el);
    if (editable(n)) fill = cfg.selector;
    else { const inner = [...n.querySelectorAll('input,textarea,[contenteditable]')].filter(el => editable(el) && visible(el));
      if (inner.length !== 1) return {ok: false, code: 'TARGET_NOT_TEXT_INPUT', effective: describe(effective)};
      fill = path(inner[0]); } }
+ const target = fill ? document.querySelector(fill) : cfg.mode === 'focus' && n ? n : hit;
+ const bound = cfg.targets && Object.entries(cfg.targets).map(([q, kind]) => [document.querySelector(q), kind])
+   .find(([el]) => el && (el === target || el.contains(target) || el === associated));
+ if (cfg.targets && !bound) return {ok: false, code: 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD', effective: describe(effective)};
+ const part = bound?.[1]?.part || null;
+ if (cfg.mode === 'type' && (part !== 'search' || target !== n))
+   return {ok: false, code: 'KEYSTROKE_TARGET_NOT_OWNED_SEARCH'};
+ if (cfg.key && ((['Enter','Space'].includes(cfg.key) && (part === 'search' || effective.matches('input,textarea,select'))) ||
+     (['Enter','Space'].includes(cfg.key) && effective.getAttribute('aria-expanded') === 'true') ||
+     (effective.matches('input,select,textarea') && part !== 'search' &&
+       !['Tab','Shift+Tab','Escape'].includes(cfg.key))))
+   return {ok: false, code: 'KEY_NOT_SAFE_FOR_BOUND_CONTROL'};
  if (cfg.mode === 'select' && n && n.localName !== 'select') return {ok: false, code: 'TARGET_NOT_NATIVE_SELECT', effective: describe(effective)};
+ if (cfg.mode === 'click' && effective.matches('select')) return {ok:false,code:'NATIVE_SELECT_REQUIRES_SELECT_TOOL'};
+ let option = null;
+ if (cfg.mode === 'select') {
+   if (bound?.[1]?.values && !bound[1].values.includes(cfg.option)) return {ok:false,code:'OPTION_NOT_APPROVED_FOR_CONTROL'};
+   const found = [...n.options].filter(o => norm(o.text).toLowerCase() === cfg.option && !disabled(o));
+   if (found.length !== 1 || [...n.options].filter(o=>o.value===found[0].value).length !== 1)
+     return {ok:false,code:'NATIVE_OPTION_NOT_UNIQUE'};
+   option = found[0].value;
+ }
  return {ok: true, code: null, effective: describe(effective), point: x != null ? [x, y] : null, fill,
+   part, option, bound_values: bound?.[1]?.values || null,
+   search_value: part === 'search' && cfg.mode === 'type' ? target.value : null,
    scroll: [scrollX, scrollY]};
 })'''
 
@@ -353,21 +387,21 @@ class BrowserCapabilities:
         ref = f'{prefix}{self.counter}'
         self.refs[ref] = {'selector': row.get('selector') if row else None,
                           'signature': row.get('signature') if row else None,
-                          'backend': backend, 'document': document}
+                          'backend': backend, 'document': document, 'stage': self.channel.stage}
         while len(self.refs) > MAX_REFS:
             self.refs.popitem(last=False)
         return ref
 
     def matches(self, *texts):
-        """Name the payload fields whose approved value a visible text equals or contains."""
+        """Name payload fields with an exact approved display match."""
         found = []
         for text in texts:
             if not text:
                 continue
-            current = _normalize(text)
+            current = _normalize(text).removesuffix(' +')
             for field, value in self.channel.capability_approved_texts():
                 approved = _normalize(value)
-                if len(approved) >= 3 and (current == approved or approved in current) and field not in found:
+                if current == approved and field not in found:
                     found.append(field)
         return found
 
@@ -392,7 +426,7 @@ class BrowserCapabilities:
         if entry is None:
             raise Recoverable(self.code('BROWSER_REFERENCE_UNKNOWN'))
         document = protected_document(self.browser)
-        if entry['document'] != document:
+        if entry['document'] != document or entry['stage'] != self.channel.stage:
             raise Recoverable(self.code('BROWSER_REFERENCE_STALE_DOCUMENT'))
         rebound = False
         if entry['selector'] is None:
@@ -405,6 +439,8 @@ class BrowserCapabilities:
         except SetupStop:
             identity = None
         if entry['backend'] is None or identity is None or identity[-1] != entry['backend']:
+            if ref.startswith('a'):
+                raise Recoverable(self.code('BROWSER_REFERENCE_STALE'))
             match = await self.evaluate(MATCH, {'selector': entry['selector'], 'signature': entry['signature']})
             if not match:
                 raise Recoverable(self.code('BROWSER_REFERENCE_STALE'))
@@ -438,17 +474,49 @@ class BrowserCapabilities:
             await asyncio.sleep(.25)
         return False
 
-    def policy(self, mode, selector=None, point=None):
+    def policy(self, mode, selector=None, point=None, *, targets=None, key=None, option=None):
         approved = sorted({_normalize(value) for _, value in self.channel.capability_approved_texts()})
         stages = '^\\d*\\s*(' + '|'.join(map(re.escape, self.channel.capability_stage_names())) + ')\\b'
         return {'selector': selector, 'mode': mode, 'x': point[0] if point else None, 'y': point[1] if point else None,
-                'approved': approved, 'transition': TRANSITION_CONTROL, 'forbidden': FORBIDDEN_CONTROL, 'stages': stages}
+                'approved': approved, 'transition': TRANSITION_CONTROL, 'forbidden': FORBIDDEN_CONTROL,
+                'stages': stages, 'targets': targets, 'key': key, 'option': option}
 
-    def allowed_text(self, text):
-        if text == '':
-            return True
-        current = _normalize(text)
-        return bool(current) and any(current in _normalize(value) for _, value in self.channel.capability_approved_texts())
+    def allowed_text(self, field, text, *, partial=False):
+        values = [value for name, value in self.channel.capability_approved_texts() if name == field]
+        if partial:
+            return bool(values) and (text == '' or bool(text.strip()) and any(
+                _normalize(text) in _normalize(value) for value in values))
+        return bool(text) and any(text == value for value in values)
+
+    def public_text(self, value):
+        text = _normalize(value).rstrip(' :*')
+        safe = self.channel.capability_public_labels()
+        if text in safe or self.matches(value):
+            return value
+        template_id = text.removeprefix('template id:').strip()
+        if text.startswith('template id:') and template_id.isdecimal() and 'template' in self.matches(template_id):
+            return value
+        return None
+
+    def public_query(self, value):
+        query = _normalize(value)
+        return bool(query) and any(query in text for text in self.channel.capability_public_labels()
+                                   | {_normalize(value) for _, value in self.channel.capability_approved_texts()})
+
+    def public_facts(self, value, key=None):
+        """Return known UI vocabulary, approved values, and structured state only."""
+        if isinstance(value, dict):
+            return {name: self.public_facts(item, name) for name, item in value.items()
+                    if name not in {'class', 'aria-controls', 'aria-owns', 'formcontrolname'}}
+        if isinstance(value, list):
+            return [self.public_facts(item, key) for item in value]
+        if isinstance(value, str):
+            if key in {'tag', 'kind', 'scope', 'type', 'role', 'aria-haspopup', 'aria-autocomplete'}:
+                return value if value in AX_ROLES | self.channel.capability_public_labels() or (
+                    key == 'tag' and value in {'a','button','input','label','div','span','select','textarea',
+                    'option','mat-option','mat-icon','mat-chip','mat-chip-row','mat-chip-grid','td','svg'}) else None
+            return self.public_text(value)
+        return value
 
     # ----- approach ledger (distinct valid recovery approaches per field) --------------------
 
@@ -492,6 +560,8 @@ class BrowserCapabilities:
 
     @guarded
     async def observe(self, mode='dom', within=None, query=None, include_offscreen=True):
+        if query and not self.public_query(query):
+            raise Recoverable(self.code('OBSERVATION_QUERY_OUTSIDE_PUBLIC_VOCABULARY'))
         document = await self.channel.capability_document()
         identity = protected_document(self.browser)
         root = None
@@ -506,13 +576,18 @@ class BrowserCapabilities:
                                                        'query': query})
             if snapshot is None:
                 raise Recoverable(self.code('BROWSER_OBSERVATION_SCOPE_UNAVAILABLE'))
+            snapshot.pop('fragment', None)
             elements = []
             for row in snapshot.pop('rows'):
                 item = {'ref': self.issue(row, document=identity), **{key: row[key] for key in
                         ('tag', 'role', 'name', 'label', 'kind', 'scope', 'in_viewport', 'box') if row.get(key) not in (None, '')}}
                 for key in ('state', 'entered', 'aria_hidden', 'icon'):
                     if row.get(key):
-                        item[key] = row[key]
+                        value = self.public_facts(row[key], key)
+                        if value is not None:
+                            item[key] = value
+                item = {key: (self.public_facts(value, key) if key in {'name','label','tag','role','kind','scope'} else value)
+                        for key, value in item.items()}
                 matched = self.matches(row.get('name'), row.get('entered'))
                 if matched:
                     item['matches_payload'] = matched
@@ -540,7 +615,7 @@ class BrowserCapabilities:
             if node.get('ignored') or role not in AX_ROLES or type(backend) is not int:
                 continue
             name = ' '.join(str(node.get('name', {}).get('value', '')).split())
-            if role == 'StaticText' and (not name or len(name) > 80):
+            if role == 'StaticText' and not self.public_text(name):
                 continue
             total += 1
             if query and query.casefold() not in name.casefold():
@@ -550,9 +625,9 @@ class BrowserCapabilities:
             states = {prop['name']: prop['value'].get('value') for prop in node.get('properties', ())
                       if prop.get('name') in AX_STATES and prop.get('value', {}).get('value') not in (None, False, '')}
             item = {'ref': self.issue(backend=backend, document=identity, prefix='a'), 'role': role,
-                    'name': name[:79] + '…' if len(name) > 80 else name}
+                    'name': self.public_text(name)}
             if states:
-                item['state'] = states
+                item['state'] = self.public_facts(states)
             matched = self.matches(name)
             if matched:
                 item['matches_payload'] = matched
@@ -583,7 +658,7 @@ class BrowserCapabilities:
         matched = self.matches(facts['element'].get('name'), facts['element'].get('entered'),
                                *(option['text'] for option in facts['options'] if option['selected']), *facts['chips'])
         self.event('browser_inspect', ref=ref, rebound=entry.get('rebound', False), ok=True)
-        return {'ok': True, 'ref': ref, 'rebound': entry.get('rebound', False), **facts,
+        return {'ok': True, 'ref': ref, 'rebound': entry.get('rebound', False), **self.public_facts(facts),
                 **({'matches_payload': matched} if matched else {}),
                 'verified_fields': self.channel.capability_verified_fields()}
 
@@ -595,6 +670,7 @@ class BrowserCapabilities:
             selector, stage_view = entry['selector'], False
         else:
             selector, stage_view = await self.channel.capability_visual_anchor(), True
+        before, _ = await self.digest()
         capture = await self.channel.capability_screenshot(selector, stage_view=stage_view) if selector else None
         self.images = {}
         if not capture:
@@ -605,10 +681,13 @@ class BrowserCapabilities:
         png, shot = capture
         if await self.channel.capability_document() != document or shot.get('document', document) != document:
             raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        if not before or (await self.digest())[0] != before:
+            raise Recoverable(self.code('SCREENSHOT_LAYOUT_CHANGED'))
         key = uuid4().hex[:12]
         region, size = shot['region'], shot['size']
         self.images[key] = {'document': protected_document(self.browser), 'time': monotonic(), 'region': region,
-                            'size': size, 'scroll': shot.get('scroll')}
+                            'size': size, 'scroll': list(shot['scroll']) if shot.get('scroll') is not None else None,
+                            'digest': before}
         metadata = {'ok': True, 'screenshot_id': key, 'width': size[0], 'height': size[1],
                     'expires_seconds': IMAGE_SECONDS, 'masked': 'privacy masks cover unapproved text',
                     'pointer': 'browser_pointer accepts this id with crop-pixel x/y'}
@@ -646,11 +725,15 @@ class BrowserCapabilities:
             if not ref:
                 return {'ok': False, 'code': 'WAIT_REQUIRES_REF'}
             entry = self.refs.get(ref)
-            if not entry or not entry['selector']:
+            if (not entry or not entry['selector'] or entry['stage'] != self.channel.stage
+                    or entry['document'] != protected_document(self.browser)):
                 return {'ok': False, 'code': 'WAIT_REF_UNKNOWN_OR_UNRESOLVED'}
             selector = entry['selector']
-        elif condition in {'text_visible', 'text_gone'} and not text:
-            return {'ok': False, 'code': 'WAIT_REQUIRES_TEXT'}
+        elif condition in {'text_visible', 'text_gone'}:
+            if not text:
+                return {'ok': False, 'code': 'WAIT_REQUIRES_TEXT'}
+            if not self.public_query(text):
+                raise Recoverable(self.code('OBSERVATION_QUERY_OUTSIDE_PUBLIC_VOCABULARY'))
         previous, stable_since, met = None, None, False
         while True:
             if condition == 'stable':
@@ -675,48 +758,76 @@ class BrowserCapabilities:
     # ----- interaction ---------------------------------------------------------------------
 
     async def interact(self, tool, *, ref=None, mode, operation, field=None, approach=None, point=None,
-                       detail=None, writes=True):
+                       detail=None, writes=True, image=None, text=None, option=None, key=None):
         """Common action boundary: resolve, precheck, authorize, dispatch, observe the effect."""
         document = await self.channel.capability_document()
         if writes and self.channel.capability_read_only():
             return self.reject(tool, 'STAGE_IS_READ_ONLY', field=field)
+        if writes and field is None:
+            return self.reject(tool, 'PAYLOAD_FIELD_REQUIRED')
         if field is not None and field not in self.channel.capability_stage_fields():
             return self.reject(tool, 'FIELD_NOT_IN_CURRENT_STAGE', field=field)
         entry, identity = (await self.resolve(ref)) if ref else (None, None)
         if ref and mode != 'focus':
             await self.browser.guard.send('DOM.scrollIntoViewIfNeeded', {'backendNodeId': identity[-1]}, identity[1])
-        check = await self.evaluate(PRECHECK, self.policy(mode, entry['selector'] if entry else None, point))
-        if not check['ok']:
-            return self.reject(tool, check['code'], field=field, effective=check.get('effective'),
-                               obstructed_by=check.get('obstructed_by'), ref=ref)
         signature = json.dumps([tool, ref and entry['signature'], detail, point and [round(v) for v in point]])
-        before, overlays_before = await self.digest()
-        if (signature, before) in self.no_effect:
-            return self.reject(tool, 'IDENTICAL_OPERATION_HAD_NO_EFFECT', field=field,
-                               next='Inspect DOM/accessibility or a screenshot and choose a different method.')
-        approach = approach or ('pointer' if tool == 'browser_pointer' else 'semantic')
+        method = ('pointer' if tool == 'browser_pointer' else 'keyboard' if key or mode == 'type' else
+                  'native-select' if mode == 'select' else 'accessibility' if ref and ref.startswith('a') else 'dom')
+        check = None
+        before = overlays_before = None
+
+        async def prepare():
+            nonlocal check, before, overlays_before
+            if await self.channel.capability_document() != document:
+                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            targets = await self.channel.capability_action_targets(field, document) if writes else None
+            current_entry, current_identity = (await self.resolve(ref)) if ref else (None, None)
+            if current_identity != identity:
+                raise Recoverable(self.code('BROWSER_REFERENCE_STALE'), field=field)
+            before, overlays_before = await self.digest()
+            if before is None:
+                raise Recoverable(self.code('BROWSER_OBSERVATION_SCOPE_UNAVAILABLE'), field=field)
+            if (signature, before) in self.no_effect:
+                raise Recoverable(self.code('IDENTICAL_OPERATION_HAD_NO_EFFECT'), field=field)
+            if image is not None:
+                scroll = await self.browser.page.evaluate('[Math.round(scrollX),Math.round(scrollY)]')
+                if (monotonic() - image['time'] > IMAGE_SECONDS or image['scroll'] != list(map(round, scroll))
+                        or image['digest'] != before):
+                    raise Recoverable(self.code('SCREENSHOT_ID_STALE'), field=field)
+            check = await self.evaluate(PRECHECK, self.policy(mode, current_entry['selector'] if ref else None,
+                         point, targets=targets, key=key, option=_normalize(option) if option is not None else None))
+            if not check['ok']:
+                raise Recoverable(self.code(check['code']), field=field, ref=ref)
+            if text is not None:
+                search = check['part'] == 'search'
+                entered = (check['search_value'] or '') + text if mode == 'type' else text
+                if not self.allowed_text(field, entered, partial=search):
+                    raise Recoverable(self.code('TEXT_NOT_APPROVED_PAYLOAD_VALUE'), field=field)
+                if check.get('bound_values') and _normalize(entered) not in check['bound_values']:
+                    raise Recoverable(self.code('TEXT_NOT_APPROVED_FOR_CONTROL'), field=field)
+            if option is not None and not self.allowed_text(field, option):
+                raise Recoverable(self.code('OPTION_NOT_APPROVED_PAYLOAD_VALUE'), field=field)
+            return operation(check, current_entry, current_identity)
+
         if writes:
             await self.channel.capability_authorize_write()
-            self.begin_attempt(field, approach)
-        if ref:
-            entry, identity = await self.resolve(ref)
-            if protected_document(self.browser) != identity[:6]:
-                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
-        call = operation(check, entry, identity)
-        if writes:
-            await self.channel.capability_dispatch(call, interaction='generic_' + tool.removeprefix('browser_'))
-            self.record_attempt(field, approach, {'tool': tool, 'detail': detail,
-                                                  'target': check.get('effective')})
+            if self.exhausted(field):
+                self.declare_stuck(field)
+            await self.channel.capability_dispatch(prepare, field=field, tool=tool,
+                                                   interaction='generic_' + tool.removeprefix('browser_'))
         else:
-            await call()
+            await (await prepare())()
             await asyncio.sleep(.3)
             await self.channel.capability_document()
         after, overlays_after = await self.digest()
+        if writes and after is None:
+            raise V2Stop(self.code('WRITE_OUTCOME_UNCERTAIN'), owner='uncertain_write', unsafe=True)
         changed = after != before
         if not changed:
             self.no_effect.add((signature, before))
         self.images = {}
-        result = {'ok': True, 'dispatched': True, 'tool': tool, 'effective_target': check.get('effective'),
+        effective = self.public_facts(check.get('effective'))
+        result = {'ok': True, 'dispatched': True, 'tool': tool, 'effective_target': effective,
                   'page_changed': changed, 'overlays_open': overlays_after,
                   'overlay_change': (overlays_after or 0) - (overlays_before or 0)}
         if ref:
@@ -725,21 +836,34 @@ class BrowserCapabilities:
             except Exception:
                 target = None
             if target:
+                target = self.public_facts(target)
                 result['target_after'] = {key: target['element'].get(key) for key in ('state', 'entered', 'name')
                                           if target['element'].get(key) is not None}
                 if target['chips']:
                     result['target_after']['chips'] = target['chips']
+        failed_approach = False
         if field is not None:
             fields = await self.channel.capability_readback()
             result.update(field=field, field_verified=fields.get(field) is True, verified_fields=fields)
             if fields.get(field) is True:
                 self.ledger.pop((self.channel.stage, field), None)
+            elif writes and check['part'] == 'commit' and key not in {'Tab', 'Shift+Tab', 'Escape'}:
+                if changed or field not in fields:
+                    self.event(tool, ok=False, dispatch_status='OUTCOME_UNVERIFIED', field=field,
+                               approach=method, effective_target=effective)
+                    raise V2Stop(self.code('WRITE_READBACK_MISMATCH'), owner='observer', unsafe=True)
+                self.begin_attempt(field, method)
+                self.record_attempt(field, method, {'tool': tool, 'target': effective})
+                failed_approach = True
         else:
             result['verified_fields'] = self.channel.capability_verified_fields()
             result['note'] = 'Action effect is not field verification; pass field= or call observe_sms_stage.'
         self.event(tool, ok=True, dispatch_status='DISPATCHED' if writes else 'PERFORMED', field=field,
-                   approach=approach if writes else None, ref=ref, detail=detail, page_changed=changed, digest=after,
-                   effective_target=check.get('effective'), field_verified=result.get('field_verified'))
+                   approach=method if writes else None, approach_label=approach, ref=ref, page_changed=changed,
+                   action_part=check.get('part'), failed_approach=failed_approach, digest=after,
+                   effective_target=effective, field_verified=result.get('field_verified'))
+        if writes:
+            self.channel.capability_finish_write()
         return result
 
     def reject(self, tool, code, **details):
@@ -767,7 +891,7 @@ class BrowserCapabilities:
 
     @guarded
     async def type_text(self, ref, text, mode='fill', field=None, approach=None):
-        if not self.allowed_text(text):
+        if not self.allowed_text(field, text, partial=True):
             return self.reject('browser_type', 'TEXT_NOT_APPROVED_PAYLOAD_VALUE', field=field,
                                next='Type an approved payload value or a part of one.')
         if mode == 'type' and text == '':
@@ -778,42 +902,39 @@ class BrowserCapabilities:
                 return lambda: self.browser.page.locator(check['fill']).fill(text, timeout=3000)
 
             async def keystrokes():
-                await self.browser.guard.send('DOM.focus', {'backendNodeId': identity[-1]}, identity[1])
+                await self.focus_bound_target(entry, identity)
                 await self.browser.page.type(text, delay=40)
             return keystrokes
-        return await self.interact('browser_type', ref=ref, mode='fill' if mode == 'fill' else 'focus',
-                                   operation=operation, field=field, approach=approach, detail=[mode, text])
+        return await self.interact('browser_type', ref=ref, mode=mode,
+                                   operation=operation, field=field, approach=approach, detail=[mode, text], text=text)
 
     @guarded
     async def select(self, ref, option, field=None, approach=None):
-        if not self.allowed_text(option) or option == '':
+        if not self.allowed_text(field, option):
             return self.reject('browser_select', 'OPTION_NOT_APPROVED_PAYLOAD_VALUE', field=field)
 
-        entry, _ = await self.resolve(ref)
-        values = await self.browser.page.evaluate(
-            '(s=>{const n=document.querySelector(s.q);return n&&n.localName==="select"?[...n.options].filter('
-            r'o=>o.text.replace(/\s+/g," ").trim().toLowerCase()===s.t&&!o.disabled).map(o=>o.value):null})('
-            + json.dumps({'q': entry['selector'], 't': _normalize(option)}) + ')')
-        if values is None:
-            return self.reject('browser_select', 'TARGET_NOT_NATIVE_SELECT', field=field)
-        if len(values) != 1:
-            return self.reject('browser_select', 'NATIVE_OPTION_NOT_UNIQUE', field=field)
-
         def operation(check, entry, identity):
-            return lambda: self.browser.page.locator(entry['selector']).select_option(values[0], timeout=3000)
+            return lambda: self.browser.page.locator(entry['selector']).select_option(check['option'], timeout=3000)
         return await self.interact('browser_select', ref=ref, mode='select', operation=operation, field=field,
-                                   approach=approach, detail=option)
+                                   approach=approach, detail=option, option=option)
 
     @guarded
     async def key(self, key, ref=None, field=None, approach=None):
         def operation(check, entry, identity):
             async def press():
                 if identity is not None:
-                    await self.browser.guard.send('DOM.focus', {'backendNodeId': identity[-1]}, identity[1])
+                    await self.focus_bound_target(entry, identity)
                 await self.browser.page.key_press(' ' if key == 'Space' else key)
             return press
         return await self.interact('browser_key', ref=ref, mode='focus', operation=operation, field=field,
-                                   approach=approach or 'keyboard', detail=key)
+                                   approach=approach, detail=key, key=key)
+
+    async def focus_bound_target(self, entry, identity):
+        await self.browser.guard.send('DOM.focus', {'backendNodeId': identity[-1]}, identity[1])
+        focused = await self.browser.page.evaluate(
+            '(q=>document.activeElement===document.querySelector(q))(' + json.dumps(entry['selector']) + ')')
+        if not focused or protected_document(self.browser) != identity[:6]:
+            raise V2Stop(self.code('FOCUSED_TARGET_CHANGED'), owner='browser', unsafe=True)
 
     @guarded
     async def pointer(self, screenshot_id, x, y, gesture='click', delta_y=None, field=None, approach=None):
@@ -825,8 +946,8 @@ class BrowserCapabilities:
         width, height = image['size']
         if not (0 <= x < width and 0 <= y < height):
             return self.reject('browser_pointer', 'POINT_OUTSIDE_SCREENSHOT', field=field)
-        if gesture == 'wheel' and not delta_y:
-            return self.reject('browser_pointer', 'WHEEL_REQUIRES_DELTA_Y', field=field)
+        if (gesture == 'wheel') != bool(delta_y) or gesture != 'wheel' and delta_y is not None:
+            return self.reject('browser_pointer', 'DELTA_Y_REQUIRES_WHEEL_GESTURE', field=field)
         region = image['region']
         scroll = await self.browser.page.evaluate('[Math.round(scrollX),Math.round(scrollY)]')
         if image['scroll'] is not None and list(image['scroll']) != list(map(round, scroll)):
@@ -842,17 +963,16 @@ class BrowserCapabilities:
             return lambda: page.click(*point)
         return await self.interact('browser_pointer', mode='hover' if gesture != 'click' else 'click', point=point,
                                    operation=operation, field=field, approach=approach,
-                                   detail=[gesture, delta_y], writes=gesture == 'click')
+                                   detail=[gesture, delta_y], writes=gesture == 'click', image=image)
 
     # ----- registration ---------------------------------------------------------------------
 
     def registered_tools(self, *, fields):
         strict = ConfigDict(extra='forbid', strict=True)
         Field_ = Literal.__getitem__(tuple(fields)) if fields else str
-        target = dict(field=(Field_ | None, Field(None, description='Payload field this action works toward; '
-                                                                   'enables independent readback.')),
+        target = dict(field=(Field_, Field(..., description='The receiving control must belong to this approved field.')),
                       approach=(str | None, Field(None, max_length=40, description='Short label of the method; '
-                                                  'a new label is a distinct recovery approach.')))
+                                                  'the action and reference determine the recovery method.')))
 
         def model(name, **spec):
             return create_model(name, __config__=strict, **spec)
@@ -894,7 +1014,9 @@ class BrowserCapabilities:
              'Press a key on a ref (focused first) or on the currently focused element.'),
             ('browser_pointer', self.pointer, model('BrowserPointer', screenshot_id=(str, Field(..., max_length=20)),
                 x=(float, ...), y=(float, ...), gesture=(Literal['click', 'hover', 'wheel'], 'click'),
-                delta_y=(int | None, Field(None, ge=-2000, le=2000)), **target),
+                delta_y=(int | None, Field(None, ge=-2000, le=2000)),
+                field=(Field_ | None, Field(None, description='Approved field required for click.')),
+                approach=target['approach']),
              'Coordinate fallback on a fresh browser_screenshot (crop pixels). The element under the point gets the '
              'same scope and control checks as browser_click.'),
         ]

@@ -1,3 +1,4 @@
 /modules/rcs/payload.json text eol=lf
 /modules/sms/payload.json text eol=lf
+/skills/sms/strategy.generic.md text eol=lf
 /skills/rcs/*.md text eol=lf

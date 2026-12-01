@@ -471,6 +471,9 @@ def campaign_doer_prompt(executor, guidance_prompt, engineering=0):
     from modules.sms.channel_contract import SMS_CONTRACT
 
     payload = executor.payload.model_dump()
+    if getattr(executor, 'generic_only', False):
+        return (SMS_CONTRACT.render(payload) + '\n\nApproved payload: ' + json.dumps(payload)
+                + '\n\n' + guidance_prompt)
     return (
         'You are the autonomous SMS Campaign Doer. One continuous session takes the approved campaign from the '
         'verified Netcore dashboard to the independently verified Preview screen. The payload defines WHAT to '
@@ -520,10 +523,13 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
     permissions = CampaignPermissions({tool.name for tool in registered}, trace, budget, executor)
     permissions.operator_handoff = operator_console is not None and not executor.content_diagnostic
     engineering = getattr(executor, 'engineering_recovery_seconds', 0)
-    guidance_prompt = ('SMS SKILL.md (apply the procedure for every stage):\n' + skill.content
+    generic_only = getattr(executor, 'generic_only', False)
+    guidance_prompt = (strategy.content if generic_only else
+                       'SMS SKILL.md (apply the procedure for every stage):\n' + skill.content
                        + '\nWorking strategy.md (apply eligible matching guidance):\n' + strategy.content)
     trace.agent_event('sms_doer_guidance_supplied', role='doer', skill_path='skills/sms/SKILL.md',
                       skill_sha256=getattr(skill, 'digest', None), strategy_sha256=getattr(strategy, 'digest', None),
+                      baseline_procedure_supplied=not generic_only,
                       guidance_sha256=hashlib.sha256(guidance_prompt.encode()).hexdigest(),
                       tool_names=sorted(tool.name for tool in registered))
     agent = create_deep_agent(
@@ -792,7 +798,7 @@ def require_settled_claim(path, digest):
     return run_id, archived
 
 
-def settle_read_only_claim(path, digest, reconciliation_run_id):
+def settle_read_only_claim(path, digest, reconciliation_run_id, *, retain_claim=False):
     """Record fresh, independent proof and archive the prior claim under the caller's lock."""
     try:
         raw, run_id, _ = _claim_details(path, digest)
@@ -802,6 +808,10 @@ def settle_read_only_claim(path, digest, reconciliation_run_id):
     receipt = path.with_name(f'{path.stem}.{run_id}.settled')
     if not receipt.exists():
         claim_write(receipt, record, 'SMS_SETTLED_CLAIM_ALREADY_RECORDED')
+    if retain_claim:
+        if json.loads(receipt.read_bytes()) != record or path.read_bytes() != raw:
+            raise V2Stop('SMS_READ_ONLY_SETTLEMENT_EVIDENCE_UNVERIFIED', owner='uncertain_write', unsafe=True)
+        return {'status': 'CAMPAIGN_NAME_UNUSED', 'receipt': receipt.name}
     return release_reconciled_claim(path, digest, 'CAMPAIGN_NAME_UNUSED')
 
 
@@ -894,7 +904,9 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
         executor.before_first_write = before_first_write
         executor.before_transition = lambda destination: trace.agent_event(
             'sms_transition_authorized', role='controller', destination=destination, payload_sha256=run.digest)
-        skill, strategy = load_skill(), load_strategy()
+        executor.generic_only = getattr(run, 'autonomous_campaign', False)
+        skill = load_skill()
+        strategy = load_strategy(generic_only=True) if executor.generic_only else load_strategy()
         (directory / 'loaded-SKILL.md').write_bytes(skill.content.encode('utf-8'))
         print(f'[SKILL] Loaded {skill.metadata["version"]} {skill.digest}', flush=True)
         print(f'[STRATEGY] Loaded {strategy.metadata["version"]} {strategy.digest}', flush=True)
@@ -916,9 +928,8 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
         from browser.capabilities import BrowserCapabilities
         from modules.whatsapp.tools import V2BrowserTools
 
-        # The V2 field helper remains private to the composed shortcuts; the Doer
-        # receives the shared generic capabilities through its own catalog.
-        executor.shared_browser = V2BrowserTools(browser, directory=directory, channel=executor)
+        if not executor.generic_only:
+            executor.shared_browser = V2BrowserTools(browser, directory=directory, channel=executor)
         executor.capabilities = BrowserCapabilities(browser, executor)
         scope = StepTools('doer', executor.mcp_scope_stage,
                           frozenset(tool.name for tool in executor.registered_tools()))
@@ -1124,8 +1135,10 @@ def capture_failure(evidence, stop, executor):
                 else 'UNRESOLVED_CONTROL' if owner == 'recognition' else 'EXECUTION_STOPPED')
     evidence.update(status=code, failure={'code': code, 'owner': owner, 'unsafe': unsafe, 'stage': executor.stage,
                                          'category': category, 'predicate': code if unsafe else executor.last_blocker or code,
-                                         **(getattr(executor, 'tag_dispatch', None) or {}
-                                            if executor.stage == 'setup' and executor.terminal else {})})
+                                         **((getattr(executor, 'generic_dispatch', None)
+                                             or (getattr(executor, 'tag_dispatch', None)
+                                                 if executor.stage == 'setup' else None) or {})
+                                            if executor.terminal else {})})
     print(f'[DOER] {executor.stage} {category} | {code}', flush=True)
     executor.browser.trace.agent_event('sms_task_outcome', role='controller', stage=executor.stage,
                                        status='BLOCKED', code=stop.code, owner=owner, retry_safe=not unsafe)

@@ -55,6 +55,23 @@ def test_catalog_is_generic_compact_and_stage_scoped():
     assert set(sms.stage_operations()) & TOOLS == READ_TOOLS
 
 
+def test_autonomous_catalog_and_strategy_cannot_steer_to_shortcuts(tmp_path):
+    from modules.sms.skill import GENERIC_STRATEGY_SHA256, load_strategy
+    from modules.sms.workflow import campaign_doer_prompt
+
+    sms = offline_executor('setup')
+    sms.generic_only = True
+    stages = {'open_sms_campaign', 'observe_sms_stage', 'advance_sms_stage'}
+    assert {tool.name for tool in sms.registered_tools()} == TOOLS | stages
+    assert set(sms.stage_operations()) == TOOLS | (stages - {'open_sms_campaign'})
+    with pytest.raises(V2Stop, match='SMS_ACTION_OUTSIDE_SCOPE'):
+        sms.validate_mcp_operation('set_sms_field', {'field': 'tag'})
+    strategy = load_strategy(root=tmp_path, generic_only=True)
+    assert strategy.digest == GENERIC_STRATEGY_SHA256 and strategy.metadata['steps'] == []
+    assert 'set_sms_field' not in campaign_doer_prompt(sms, strategy.content)
+    assert not (tmp_path / 'working-strategy.json').exists()
+
+
 def test_schemas_reject_invalid_arguments_before_dispatch():
     tools = {tool.name: tool for tool in offline_executor().capabilities.registered_tools(fields=tuple(FIELDS))}
     with pytest.raises(ValidationError):
@@ -84,13 +101,17 @@ def test_action_boundary_checks_stage_field_and_payload_grant():
 
 def test_text_entry_is_bound_to_approved_payload_renderings():
     capabilities = offline_executor().capabilities
-    assert capabilities.allowed_text(PAYLOAD.campaign_name)
-    assert capabilities.allowed_text('agent_')  # search prefix of an approved value
-    assert capabilities.allowed_text('16683') and capabilities.allowed_text('04:00 PM') and capabilities.allowed_text('02/12/2026')
-    assert capabilities.allowed_text('')  # clearing an input
-    assert not capabilities.allowed_text('another campaign')
-    assert not capabilities.allowed_text('bajajfinservmarket/admin')  # route/tenant are not field values
-    assert capabilities.matches('LP_SEC_HLF_SMS_RTCS_SEPT_24NOV (ID: 16683)') == ['template', 'template_id']
+    assert capabilities.allowed_text('campaign_name', PAYLOAD.campaign_name)
+    assert capabilities.allowed_text('include_audience', 'agent_', partial=True)
+    assert not capabilities.allowed_text('tag', 'agent_', partial=True)
+    assert capabilities.allowed_text('template', '16683')
+    assert capabilities.allowed_text('schedule_datetime', '04:00 PM')
+    assert capabilities.allowed_text('schedule_datetime', '02/12/2026')
+    assert capabilities.allowed_text('tag', '', partial=True)
+    assert not capabilities.allowed_text('campaign_name', '')
+    assert not capabilities.allowed_text('campaign_name', 'another campaign')
+    assert not capabilities.allowed_text('campaign_name', PAYLOAD.tag)
+    assert capabilities.matches(PAYLOAD.template) == ['template']
 
 
 def test_two_distinct_dispatched_approaches_declare_stuck_with_evidence():
@@ -179,13 +200,14 @@ EXTRA = r'''(() => {
 })()'''
 
 
-async def chromium_executor(browser):
+async def chromium_executor(browser, *, custom_tag=False):
     from browser.protected_tabs import bind_confirmed_primary_tab
     from test_sms_workflow import FIXTURE
 
     browser.trace.enable_agent_trace()
     route = await browser.page.url()
-    await browser.page.evaluate(FIXTURE.replace('PAYLOAD', json.dumps(PAYLOAD.model_dump())))
+    await browser.page.evaluate(FIXTURE.replace('PAYLOAD', json.dumps({**PAYLOAD.model_dump(),
+        'custom_tags': custom_tag, 'glyph_tag': custom_tag, 'glyph_aria_hidden': custom_tag})))
     await browser.page.evaluate(EXTRA)
     sms = SMSExecutor(browser, bind_confirmed_primary_tab(browser), PAYLOAD, route=route, continuous=True,
                       clock=lambda: datetime.fromisoformat('2026-12-01T12:00:00+05:30'))
@@ -215,11 +237,14 @@ async def test_generic_capabilities_in_actual_chromium(local_browser):
     browser = local_browser
     sms, claims = await chromium_executor(browser)
     tools = sms.capabilities
+    await browser.page.evaluate("""document.querySelector('form').insertAdjacentHTML('beforeend',
+        '<input aria-label="Private fixture label" value="Private fixture value">'); true""")
     seen = await tools.observe()
+    assert 'Private fixture' not in json.dumps(seen)
+    assert (await tools.observe(query='Private fixture value'))['dispatched'] is False
     assert seen['ok'] and seen['app_chrome_omitted'] >= 1  # global navigation is not offered for interaction
     name_input = ref_for(seen, tag='input', role='textbox', name='Campaign name')
-    tag_select = ref_for(seen, tag='select', name=next(row['name'] for row in seen['elements'] if row['tag'] == 'select'
-                                                         and 'Add tags' in row['name']))
+    tag_select = ref_for(seen, tag='select')
     icon_button = ref_for(seen, tag='button', role='button', name='expand_more')
 
     # Unapproved text and out-of-scope controls are refused before any dispatch or claim.
@@ -228,10 +253,20 @@ async def test_generic_capabilities_in_actual_chromium(local_browser):
     for wanted, code in (({'tag': 'button', 'name': 'Publish'}, 'CONTROL_OUTSIDE_AUTHORIZED_SCOPE'),
                          ({'tag': 'button', 'name': 'Next Step'}, 'TRANSITION_REQUIRES_ADVANCE_TOOL'),
                          ({'tag': 'a', 'name': 'Reports'}, 'NAVIGATION_OUTSIDE_CAMPAIGN')):
-        result = await tools.click(ref_for(seen, **wanted))
-        assert result['code'] == code and result['dispatched'] is False
+        result = await tools.click(ref_for(seen, **wanted), field='tag')
+        assert result['code'] == 'SMS_' + code and result['dispatched'] is False
     assert claims == [] and sms.mutation_count == 0
     assert await browser.page.evaluate('window.publishClicks') == 0
+
+    original_authorize = sms.capability_authorize_write
+    async def disable_after_authorization():
+        await original_authorize()
+        await browser.page.evaluate("document.querySelector('form input:not([type])').disabled=true")
+    sms.capability_authorize_write = disable_after_authorization
+    rejected = await tools.type_text(name_input, PAYLOAD.campaign_name, field='campaign_name')
+    assert rejected['dispatched'] is False and not claims
+    sms.capability_authorize_write = original_authorize
+    await browser.page.evaluate("document.querySelector('form input:not([type])').disabled=false")
 
     # Fill and native select with independent Observer readback.
     typed = await tools.type_text(name_input, PAYLOAD.campaign_name, field='campaign_name', approach='fill')
@@ -240,24 +275,9 @@ async def test_generic_capabilities_in_actual_chromium(local_browser):
     chosen = await tools.select(tag_select, PAYLOAD.tag, field='tag')
     assert chosen['ok'] and chosen['field_verified'] is True and chosen['verified_fields'] == {'campaign_name': True, 'tag': True}
 
-    # A decorative aria-hidden glyph inside a real button is a legitimate target; the popup becomes discoverable.
-    opened = await tools.click(icon_button)
-    assert opened['ok'] and opened['effective_target']['tag'] == 'button' and opened['overlay_change'] >= 1
-    assert await browser.page.evaluate('window.iconClicks') == 1
-    overlay = await tools.observe(query='bajajfinservmarket_bajajfinservdirect')
-    assert [row['role'] for row in overlay['elements']] == ['option']  # a container is not named by its children
-    option = overlay['elements'][0]
-    assert option['scope'] == 'overlay' and option['role'] == 'option' and option['matches_payload'] == ['channel']
-    inspected = await tools.inspect(option['ref'])
-    assert inspected['ok'] and inspected['hit_test_ok'] is True and inspected['accessibility']['role'] == 'option'
-
-    # An identical operation that changed nothing is not dispatched again.
-    radio = ref_for(seen, tag='input', role='radio')
-    first = await tools.click(radio)
-    assert first['ok']
-    await browser.page.evaluate("document.querySelector('input[type=radio]').checked=true")
-    again = await tools.click(radio)
-    assert again['ok'] or again['code'] == 'IDENTICAL_OPERATION_HAD_NO_EFFECT'
+    rejected = await tools.click(icon_button, field='tag')
+    assert rejected['code'] == 'SMS_TARGET_NOT_OWNED_BY_PAYLOAD_FIELD'
+    assert await browser.page.evaluate('window.iconClicks') == 0
 
     # Stale reference recovery: a re-rendered identical control rebinds; a removed one is reported stale.
     await browser.page.evaluate("(()=>{const i=document.querySelector('form input:not([type])');i.replaceWith(i.cloneNode(true))})()")
@@ -285,6 +305,7 @@ async def test_generic_capabilities_through_private_mcp_in_actual_chromium(local
 
     browser = local_browser
     sms, claims = await chromium_executor(browser)
+    sms.generic_only = True
     del sms.capability_readback  # use the actual nested independent Observer MCP readback
     scope = StepTools('doer', sms.mcp_scope_stage, frozenset(tool.name for tool in sms.registered_tools()))
     async with open_step(sms, scope, task_doer=True) as client:
@@ -295,7 +316,7 @@ async def test_generic_capabilities_through_private_mcp_in_actual_chromium(local
         name_input = ref_for(seen, tag='input', role='textbox', name='Campaign name')
         assert (await client.read('browser_type', {'ref': name_input, 'text': PAYLOAD.campaign_name,
                                                    'field': 'campaign_name'}))['field_verified'] is True
-        assert (await client.read('browser_key', {'key': 'Tab', 'ref': name_input}))['ok']
+        assert (await client.read('browser_key', {'key': 'Tab', 'ref': name_input, 'field': 'campaign_name'}))['ok']
         assert (await client.read('browser_hover', {'ref': ref_for(seen, tag='button', role='button', name='expand_more')}))['ok']
         scrolled = await client.read('browser_scroll', {'delta_y': 200})
         assert scrolled['ok']
@@ -306,11 +327,41 @@ async def test_generic_capabilities_through_private_mcp_in_actual_chromium(local
             assert 'image' in blocks
             pointer = await client.read('browser_pointer', {'screenshot_id': metadata['screenshot_id'], 'x': 5, 'y': 5,
                                                             'gesture': 'hover'})
-            assert pointer['ok'] or pointer['code'] in {'NO_ELEMENT_AT_POINT', 'OUTSIDE_CAMPAIGN_SCOPE'}
+            assert pointer['ok'] or pointer['code'] in {'SMS_NO_ELEMENT_AT_POINT', 'SMS_OUTSIDE_CAMPAIGN_SCOPE'}
         else:  # a privacy/scope capture gap is reported, never an unverified image
-            assert 'image' not in blocks and metadata['code'] == 'SCREENSHOT_UNAVAILABLE'
-        unknown = await client.read('browser_click', {'ref': 'e999999'})
+            assert 'image' not in blocks and metadata['code'] in {'SCREENSHOT_UNAVAILABLE', 'SMS_SCREENSHOT_LAYOUT_CHANGED'}
+        unknown = await client.read('browser_click', {'ref': 'e999999', 'field': 'tag'})
         assert unknown['code'] == 'SMS_BROWSER_REFERENCE_UNKNOWN' and not sms.stop  # the Doer can re-observe
         stale = await client.read('browser_pointer', {'screenshot_id': 'missing', 'x': 1, 'y': 1})
         assert stale['code'] == 'SCREENSHOT_ID_STALE' and stale['dispatched'] is False
     assert claims == [0] and not sms.stop
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('verify', [True, False])
+async def test_generic_owned_tag_preparation_and_selection_in_chromium(local_browser, verify):
+    browser = local_browser
+    sms, claims = await chromium_executor(browser, custom_tag=True)
+    tools = sms.capabilities
+    seen = await tools.observe()
+    target = ref_for(seen, tag='input', role='combobox')
+    opened = await tools.click(target, field='tag', approach='open')
+    assert opened['ok'] and opened['overlay_change'] == 1 and not opened['field_verified']
+    searched = await tools.type_text(target, PAYLOAD.tag, field='tag', approach='search')
+    assert searched['ok'] and not searched['field_verified'] and not tools.ledger
+    view = await tools.observe()
+    glyph = ref_for(view, tag='mat-icon', name='add')
+    if verify:
+        selected = await tools.click(glyph, field='tag')
+        assert selected['field_verified'] is True
+    else:
+        from unittest.mock import AsyncMock
+
+        sms.capability_readback = AsyncMock(return_value={'tag': False})
+        with pytest.raises(V2Stop, match='SMS_WRITE_READBACK_MISMATCH') as error:
+            await tools.click(glyph, field='tag')
+        assert sms.terminal and error.value.unsafe is True
+        with pytest.raises(V2Stop, match='SMS_SHARED_WRITE_NOT_AUTHORIZED'):
+            await tools.click(target, field='tag')
+    assert await browser.page.evaluate('window.tagPickClicks') == 1
+    assert claims == [0] and not tools.ledger and sms.terminal is not verify

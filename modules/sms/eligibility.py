@@ -16,6 +16,10 @@ APPROVED_DIGEST = '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0
 PREVIOUS_APPROVED_DIGEST = 'aeebe367b8c3ab4ea5e0b304725886ddfb5abc67ef32c4374cbe0aee46f72b7a'
 RENEWAL_FROM = 'ac5fa2839308f569eec35097cd0a6093074c414c76068bdf1a2029961245571d'
 HISTORICAL_ATTEMPT = 'b5e98717-5a2a-410c-847a-1f83d2d45c49'
+ISOLATED_OBSERVER_STOPS = frozenset({
+    (HISTORICAL_ATTEMPT, 'a6ac3480687d4822a13564f5f4094346', RENEWAL_FROM),
+    ('191eb91b-4aa0-4128-af1b-0cc1be170e19', '6a0bcbab10c24f3699b19190d2ca6233', PREVIOUS_APPROVED_DIGEST),
+})
 
 
 def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity):
@@ -61,6 +65,22 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
         observer_stop = (failure is not None and failure['owner'] == 'observer'
                          and failure['code'] == 'SMS_WRITE_READBACK_MISMATCH'
                          and failure == seal['failure'] == evidence.get('failure'))
+        reconciled = False
+        uncertain = failure is not None and (failure.get('unsafe') is True
+                     or str(failure.get('category', '')).startswith('UNCERTAIN_'))
+        if uncertain and not (observer_stop and (attempt, run_id, expected_digest) in ISOLATED_OBSERVER_STOPS):
+            from modules.sms.workflow import _read_only_receipt
+            try:
+                receipt = json.loads(claim_path.with_name(f'{claim_path.stem}.{run_id}.settled').read_bytes())
+                reconciled = (failure.get('category') in {'UNCERTAIN_FIELD_MUTATION', 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
+                              and failure.get('owner') in {'observer', 'uncertain_write', 'browser'}
+                              and failure == seal['failure'] == evidence.get('failure')
+                              and receipt == _read_only_receipt(claim_raw, run_id, expected_digest,
+                                                                receipt['reconciliation_run_id']))
+            except (OSError, ValueError, KeyError, TypeError):
+                reconciled = False
+            if not reconciled:
+                raise ConfigurationError(f'Prior independent SMS claim {attempt} requires read-only reconciliation')
         fingerprint = seal.get('failure_fingerprint') or {}
         safe_tag_stop = (
             failure is not None and expected_digest in {APPROVED_DIGEST, PREVIOUS_APPROVED_DIGEST}
@@ -92,14 +112,16 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             and not str(failure.get('category', '')).startswith('UNCERTAIN_')
             and outcome.get('status') == failure.get('code')
             and not any(row.get('unsafe') is True for row in seal.get('execution', ())))
-        if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop):
+        if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop or reconciled):
             raise ValueError
+    except ConfigurationError:
+        raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified') from None
     return {'independent_attempt_id': attempt, 'run_id': run_id, 'payload_sha256': expected_digest,
             'claim_sha256': sha256(claim_raw).hexdigest(), 'reservation_sha256': sha256(reserved_raw).hexdigest(),
             'outcome_sha256': sha256(outcome_raw).hexdigest(), 'sealed_evidence_sha256': sha256(seal_raw).hexdigest(),
-            'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': False}
+            'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': reconciled}
 
 
 def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
