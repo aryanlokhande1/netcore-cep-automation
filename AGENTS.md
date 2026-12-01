@@ -65,20 +65,41 @@ adding guidance for later sessions.
 - For the Phase 2 target, LangGraph automatically orchestrates up to three
   authorized learning iterations and owns authorization, lifecycle, and failure
   routing. Each iteration starts with fresh owned headed Chromium, the Login
-  Doer, and explicit human confirmation of successful Login and the correct
+  Doer, and independent verification of authenticated access to the correct
   tenant. Preserve protected tabs, session continuity within each iteration,
   the navigation guard, credential broker, one-credential-submission limit,
   and established working Login/Campaign behavior.
+- Autonomous execution is the normal path. The operator's explicit launch
+  authorization (live and inference authorization, the exact approved payload
+  digest, channel, tenant, single-use attempt identity, acceptance of possible
+  test drafts and an expiry) replaces routine terminal confirmations. The
+  normal path requires zero routine terminal prompts: no Login "y"
+  confirmation, no separate payload confirmation and no per-stage approvals.
+  Each iteration validates its own grant and binds it to that iteration's
+  owned browser and protected tab. Expiry must be enforced without turning an
+  ordinary pre-dispatch stop into an uncertain write.
+- Autonomous Login success requires independent evidence: the protected
+  origin and tenant route, the current owned document, actual DOM and/or
+  accessibility application state, and the absence of authentication
+  rejection, restriction or security challenges. Screenshots may corroborate.
+  A URL transition, elapsed settling time or new screen alone is not proof.
+  Do not invent account indicators, selectors or authenticated endpoints;
+  derive landmarks from captured live evidence. Record `authentication_verified`
+  only when these gates pass. A wrong tenant, rejected or unverifiable
+  authentication, lost authorization or an expired grant stops precisely with
+  its failed predicates recorded. MFA, CAPTCHA and other challenges are never
+  bypassed; they stop autonomous execution and may route to a separately
+  selected human workflow.
 - Never retry rejected credentials or uncertain writes. Security failures, lost
   authorization, uncertain target identity and irrecoverable transport failures
   remain fail-closed.
-- The supervised campaign pathway must work without `NETCORE_EVIDENCE_FILE`.
-  Require the owned-session and security checks and report the session-bound
-  human checkpoint as `OPERATOR_CONFIRMED`. Preserve independent authentication
-  verification as a separate capability. Set `authentication_verified` only
-  when its own gates pass. A URL transition, elapsed settling time or new
-  screen alone is not authentication proof. Do not invent account indicators,
-  selectors or authenticated endpoints.
+- Supervised, diagnostic and Login-only modes remain selectable capabilities.
+  They must work without `NETCORE_EVIDENCE_FILE`, require the owned-session and
+  security checks, and report their session-bound human checkpoint as
+  `OPERATOR_CONFIRMED`, which is distinct from `authentication_verified`.
+  Eligibility, retry and reconciliation gates must accept both autonomous
+  verified and operator-confirmed Login receipts where each is applicable;
+  they must not require an operator receipt from an autonomous run.
 - One continuous Campaign Doer per iteration owns all normal campaign navigation
   and interactions through MCP across Setup, Audience, Content, Schedule and
   Preview. LangGraph handles orchestration and does not perform normal campaign
@@ -90,8 +111,8 @@ adding guidance for later sessions.
   this scope. Never click Save & Publish, Publish, Activate or Send.
   Existing separately authorized draft routes retain their safeguards.
   A Teacher recommendation or nominal audience never grants authorization.
-- For new supervised SMS creation, proceed from confirmed Login to approved
-  payload and the continuous Campaign Doer without a Campaigns search or
+- For new SMS creation, proceed from verified (autonomous) or confirmed
+  (supervised) Login to the authorized payload and the continuous Campaign Doer without a Campaigns search or
   operator name-availability attestation. Possible name reuse alone does not
   block creation. Stop on an explicit Netcore duplicate-name rejection.
   Proven non-persisting picker preparation does not require a claim. Claim
