@@ -1,5 +1,9 @@
 # Implementation status
 
+## Focused checkpoint follow-up, 1 December 2026
+
+Local Chromium reproduced a pre-dispatch typing defect in `2a46460`. A textless, focusable custom cover was classified as passive, and the approved fill dispatched through it. Shared obstruction checks now recognize focusable and semantic controls, content editing, pointer affordances and click handler properties on the hit element and its ancestors. They also recognize native modal dialogs. The focus exception applies to passive page layers, and pointer actions retain their hit tests. The local gallery tests did not reproduce the reported intermittency. The active strategy and its evidence remain intact pending a live run through the existing Teacher patch flow.
+
 ## Browser exploration and Teacher learning-quality corrections, 1 December 2026
 
 Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is the batch `5b28d3a16b7e4da194a37f05d62bc4c7` (iteration 1), `d81978dde3b64f87b1a2bd2462d1e77a` (iteration 2) and `eb1b5fe4b2514651af00baf5c0bfc9aa` (iteration 3), plus two operator DevTools screenshots of the live gallery.

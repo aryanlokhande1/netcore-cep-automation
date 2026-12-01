@@ -183,14 +183,18 @@ HELPERS = r'''
  const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(16); };
  const signature = n => [n.localName, role(n) || '', cut(fullName(n), 80), context(n)];
  const container = el => el && el.closest('mat-form-field,.mat-mdc-form-field,fieldset,[formcontrolname],label');
- const obstruction = (h, n) => { const r = h.getBoundingClientRect(); let fixed = false;
-   for (let el = h; el && el !== document.body; el = el.parentElement)
-     if (['fixed', 'sticky'].includes(getComputedStyle(el).position)) { fixed = true; break; }
+ const obstruction = (h, n) => { const r = h.getBoundingClientRect(); let fixed = false, interactive = false;
+   for (let el = h; el && el !== document.body; el = el.parentElement) {
+     const style = getComputedStyle(el);
+     fixed ||= ['fixed', 'sticky'].includes(style.position);
+     interactive ||= ROLES.has(role(el)) || el.tabIndex >= 0 || el.isContentEditable ||
+       style.cursor === 'pointer' || typeof el.onclick === 'function';
+   }
    const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)), v = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
    return {scope: scopeOf(h), same_field_container: !!container(n) && container(n) === container(h),
-     modal: !!h.closest('[role=dialog],[role=alertdialog],[aria-modal=true],.cdk-overlay-backdrop,mat-dialog-container'),
+     modal: !!h.closest('dialog:modal,[role=dialog],[role=alertdialog],[aria-modal=true],.cdk-overlay-backdrop,mat-dialog-container'),
      fixed_layer: fixed, viewport_coverage_percent: Math.round(100 * w * v / (innerWidth * innerHeight)),
-     has_text: !!norm(h.innerText), interactive: !!h.closest(BUTTONLIKE + ',input,select,textarea,[role=option]')}; };
+     has_text: !!norm(h.innerText), interactive}; };
 '''
 
 INVENTORY = r'''(cfg => {''' + HELPERS + r'''
@@ -318,7 +322,7 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
      // Text entry is delivered by focusing the element itself, not by a pointer event. A passive layer
      // (no text, not interactive, not modal, not a popup) cannot receive it, so it does not block entry.
      // Pointer actions still require the hit test.
-     const passive = facts && !facts.modal && !facts.has_text && !facts.interactive && facts.scope !== 'overlay';
+     const passive = facts && !facts.modal && !facts.has_text && !facts.interactive && facts.scope === 'page';
      if (['fill', 'type'].includes(cfg.mode) && passive && !disabled(n)) { hit = n; x = null; passiveLayer = facts; }
      else return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null, obstruction: facts}; }
  } else if (x != null) { hit = document.elementFromPoint(x, y); if (!hit) return {ok: false, code: 'NO_ELEMENT_AT_POINT'}; }

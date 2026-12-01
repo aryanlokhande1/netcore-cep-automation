@@ -483,6 +483,21 @@ async def test_passive_veil_blocks_pointers_not_focused_text_entry_and_a_modal_s
     assert pointer['obstruction'] == {'scope': 'page', 'same_field_container': False, 'modal': False,
                                       'fixed_layer': True, 'viewport_coverage_percent': 100, 'has_text': False,
                                       'interactive': False}
+    # A textless custom layer can still receive keyboard focus or pointer input.
+    interactive_attributes = [
+        ('tabindex', '0'),
+        ('role', 'tab'),
+        ('style', 'position:fixed;inset:0;z-index:999;cursor:pointer'),
+    ]
+    for attribute, value in interactive_attributes:
+        await browser.page.evaluate("(([attribute,value])=>document.querySelector('#veil').setAttribute(attribute,value))("
+                                    + json.dumps([attribute, value]) + ')')
+        blocked = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+        assert blocked['code'] == 'SMS_TARGET_OBSTRUCTED' and blocked['dispatched'] is False
+        assert blocked['obstruction']['interactive'] is True and not claims
+        await browser.page.evaluate("(attribute=>document.querySelector('#veil').removeAttribute(attribute))("
+                                    + json.dumps(attribute) + ')')
+    await browser.page.evaluate("document.querySelector('#veil').setAttribute('style','position:fixed;inset:0;z-index:999')")
     filled = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
     assert filled['field_verified'] is True and filled['delivered_by_focus'] is True and claims == [0]
     assert filled['passive_layer']['viewport_coverage_percent'] == 100
@@ -492,6 +507,12 @@ async def test_passive_veil_blocks_pointers_not_focused_text_entry_and_a_modal_s
     assert first['code'] == 'SMS_TARGET_OBSTRUCTED' and first['obstruction']['modal'] is True
     again = await tools.type_text(name, '', field='campaign_name')
     assert again['repeated_refusal'] is True
+    await browser.page.evaluate("""document.querySelector('#veil').remove();
+        document.body.insertAdjacentHTML('beforeend', '<dialog id="native-modal"></dialog>');
+        document.querySelector('#native-modal').showModal(); true""")
+    native = await tools.type_text(name, '', field='campaign_name')
+    assert native['code'] == 'SMS_TARGET_OBSTRUCTED' and native['dispatched'] is False
+    assert native['obstruction']['modal'] is True
     assert await browser.page.evaluate("document.querySelector('form input:not([type])').value") == PAYLOAD.campaign_name
 
 
