@@ -529,3 +529,19 @@ def test_unclaimed_reservation_is_eligible_only_with_sealed_proof_of_no_write(tm
     with pytest.raises(Exception, match='unclaimed reservation'):
         eligibility.unclaimed_reservation_link(reserved, root=copy_root, expected_digest=digest,
                                                expected_identity=identity)
+
+
+def test_unclaimed_read_only_document_change_is_not_an_uncertain_write():
+    from app.config import PRIVATE_STATE
+    from modules.sms import eligibility
+
+    run = 'b24c7dc0757d4243a1486776053ad482'
+    result = Path('outputs/human-assisted') / f'login-whatsapp-{run}' / 'sms-result.json'
+    if not result.exists():
+        pytest.skip('retained live evidence is not present in this checkout')
+    attempt = json.loads(result.read_text())['independent_attempt_id']
+    reserved = PRIVATE_STATE / 'sms-preview' / 'independent-attempts' / f'{attempt}.reserved'
+    payload, digest = eligibility.load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
+    identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    link = eligibility.unclaimed_reservation_link(reserved, expected_digest=digest, expected_identity=identity)
+    assert link['run_id'] == run and link['claimed'] is False

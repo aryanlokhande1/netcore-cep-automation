@@ -44,6 +44,8 @@ ALLOWED_KEYS = ('Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowDown', 'ArrowUp', '
 FORBIDDEN_CONTROL = (r'\b(publish|activate|launch|send|schedule campaign|save|draft|finish later|delete|discard|archive|'
                      r'duplicate|create|edit|approve|submit|export|import|upload|download|log ?out|sign ?out|settings|'
                      r'confirm schedule|finally schedule)\b|^schedule$')
+# Inside a field's browse region, these control names commit a value and need the exact owned commit target.
+COMMIT_CONTROL = r'\b(use|select|choose|apply|done|confirm|ok|add|insert|attach)\b'
 TRANSITION_CONTROL = (r'\b(next step|save (and|&) preview|previous step)\b|'
                       r'^(next|preview|continue|back|previous|prev)\b(?!\s+(month|page)\b)')
 MAX_REFS = 800
@@ -282,15 +284,22 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
      if (inner.length !== 1) return {ok: false, code: 'TARGET_NOT_TEXT_INPUT', effective: describe(effective)};
      fill = path(inner[0]); } }
  const target = fill ? document.querySelector(fill) : cfg.mode === 'focus' && n ? n : hit;
- const bound = cfg.targets && Object.entries(cfg.targets).map(([q, kind]) => [document.querySelector(q), kind])
-   .find(([el]) => el && (el === target || el.contains(target) || el === associated));
+ // The innermost owned target that contains the receiver decides its part (a browse region
+ // never overrides an exact owned control inside it).
+ const owners = cfg.targets ? Object.entries(cfg.targets).map(([q, kind]) => [document.querySelector(q), kind])
+   .filter(([el]) => el && (el === target || el.contains(target) || el === associated)) : [];
+ const bound = owners.find(([el]) => !owners.some(([other]) => other !== el && el.contains(other)));
  if (cfg.targets && !bound) return {ok: false, code: 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD', effective: describe(effective)};
  const part = bound?.[1]?.part || null;
- if (cfg.mode === 'type' && (part !== 'search' || target !== n))
+ const searchable = part === 'search' || (part === 'browse' && !!fill);
+ if (part === 'browse' && !fill && (new RegExp(cfg.commit, 'i').test(fullName(effective)) ||
+     new RegExp(cfg.commit, 'i').test(fullName(hit || effective))))
+   return {ok: false, code: 'COMMIT_REQUIRES_OWNED_TARGET', effective: describe(effective)};
+ if (cfg.mode === 'type' && (!searchable || target !== n))
    return {ok: false, code: 'KEYSTROKE_TARGET_NOT_OWNED_SEARCH'};
- if (cfg.key && ((['Enter','Space'].includes(cfg.key) && (part === 'search' || effective.matches('input,textarea,select'))) ||
+ if (cfg.key && ((['Enter','Space'].includes(cfg.key) && (searchable || effective.matches('input,textarea,select'))) ||
      (['Enter','Space'].includes(cfg.key) && effective.getAttribute('aria-expanded') === 'true') ||
-     (effective.matches('input,select,textarea') && part !== 'search' &&
+     (effective.matches('input,select,textarea') && !searchable &&
        !['Tab','Shift+Tab','Escape'].includes(cfg.key))))
    return {ok: false, code: 'KEY_NOT_SAFE_FOR_BOUND_CONTROL'};
  if (cfg.mode === 'select' && n && n.localName !== 'select') return {ok: false, code: 'TARGET_NOT_NATIVE_SELECT', effective: describe(effective)};
@@ -305,7 +314,7 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
  }
  return {ok: true, code: null, effective: describe(effective), point: x != null ? [x, y] : null, fill,
    part, option, bound_values: bound?.[1]?.values || null,
-   search_value: part === 'search' && cfg.mode === 'type' ? target.value : null,
+   search_value: searchable && cfg.mode === 'type' ? target.value : null,
    scroll: [scrollX, scrollY]};
 })'''
 
@@ -394,6 +403,7 @@ class BrowserCapabilities:
         self.observation_count = 0
         self.inspections = {}
         self.refusals = set()  # (operation, page digest, code) refused before dispatch
+        self.page_states = {}  # stage -> recent page digests, to recognise an action that only toggles
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -478,7 +488,7 @@ class BrowserCapabilities:
             entry['selector'] = match['selector']
             entry['backend'] = identity[-1]
         if protected_document(self.browser) != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=False)
         entry['rebound'] = rebound
         return entry, identity
 
@@ -498,6 +508,19 @@ class BrowserCapabilities:
                 return True
             await asyncio.sleep(.25)
         return False
+
+    async def same_document(self, document):
+        """Recheck the protected document after a read. A fragment-only route update on the same
+        protected document is application settling (refs stay bound to the document); any other change
+        stops. Nothing was dispatched here, so the stop is not an uncertain write."""
+        current = await self.channel.capability_document()
+        if current == document:
+            return current
+        same = getattr(self.channel, 'capability_same_document', None)
+        if same is not None and same(document, current):
+            self.event('browser_route_settled', ok=True, same_document=True)
+            return current
+        raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=False)
 
     # ----- ownership: which targets the action boundary accepts (observation, not instruction) ---
 
@@ -565,6 +588,7 @@ class BrowserCapabilities:
         stages = '^\\d*\\s*(' + '|'.join(map(re.escape, self.channel.capability_stage_names())) + ')\\b'
         return {'selector': selector, 'mode': mode, 'x': point[0] if point else None, 'y': point[1] if point else None,
                 'approved': approved, 'transition': TRANSITION_CONTROL, 'forbidden': FORBIDDEN_CONTROL,
+                'commit': COMMIT_CONTROL,
                 'stages': stages, 'targets': targets, 'key': key, 'option': option}
 
     def allowed_text(self, field, text, *, partial=False):
@@ -672,8 +696,7 @@ class BrowserCapabilities:
         key = json.dumps([self.channel.stage, mode, root, query, include_offscreen])
         previous = self.observations.get(key)
         if previous and previous['fingerprint'] == fingerprint and previous['document'] == identity:
-            if await self.channel.capability_document() != document:
-                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            await self.same_document(document)
             result = {'ok': True, 'mode': mode, 'unchanged': True, 'same_as_observation': previous['number'],
                       'elements_omitted': previous['elements'], 'owned_targets': previous['owned_targets'],
                       **({'target_conditions': previous['pending']} if previous['pending'] else {}),
@@ -724,8 +747,7 @@ class BrowserCapabilities:
                 result['target_conditions'] = ownership['pending']
             if ownership['gaps']:
                 result['target_gaps'] = ownership['gaps']
-        if await self.channel.capability_document() != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        await self.same_document(document)
         result.update(stage=self.channel.stage, verified_fields=self.channel.capability_verified_fields())
         status = self.field_status()
         if status:
@@ -800,8 +822,7 @@ class BrowserCapabilities:
                                                  if prop.get('name') in AX_STATES}}
         except (RuntimeError, TimeoutError) as error:
             facts['accessibility_gap'] = getattr(error, 'code', type(error).__name__)
-        if await self.channel.capability_document() != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        await self.same_document(document)
         matched = self.matches(facts['element'].get('name'), facts['element'].get('entered'),
                                *(option['text'] for option in facts['options'] if option['selected']), *facts['chips'])
         ownership = await self.ownership(document)
@@ -840,8 +861,9 @@ class BrowserCapabilities:
             return [{'type': 'text', 'text': json.dumps({'ok': False, 'code': 'SCREENSHOT_UNAVAILABLE', 'capture_gap': gap,
                                                          'next': 'Use browser_observe or browser_inspect.'})}], {}
         png, shot = capture
-        if await self.channel.capability_document() != document or shot.get('document', document) != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        current = await self.same_document(document)
+        if shot.get('document', document) not in (document, current):
+            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=False)
         if not before or (await self.digest())[0] != before:
             raise Recoverable(self.code('SCREENSHOT_LAYOUT_CHANGED'))
         key = uuid4().hex[:12]
@@ -871,8 +893,7 @@ class BrowserCapabilities:
         else:
             moved = await self.evaluate(SCROLL, {'selector': selector, 'delta': delta_y, 'container': bool(ref)})
             moved['scrolled'] = moved['before'] != moved['after']
-        if await self.channel.capability_document() != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        await self.same_document(document)
         self.images = {}
         self.event('browser_scroll', ok=True, ref=ref, delta_y=delta_y)
         return {'ok': True, **moved, 'next': 'Observe again for fresh positions.'}
@@ -911,8 +932,7 @@ class BrowserCapabilities:
             if met or monotonic() >= deadline:
                 break
             await asyncio.sleep(.25)
-        if await self.channel.capability_document() != document:
-            raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        await self.same_document(document)
         self.event('browser_wait', condition=condition, met=met, ok=True)
         return {'ok': True, 'condition': condition, 'met': met}
 
@@ -940,8 +960,13 @@ class BrowserCapabilities:
 
         async def prepare():
             nonlocal check, before, overlays_before, text_relation
-            if await self.channel.capability_document() != document:
-                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            current = await self.channel.capability_document()
+            if current != document:
+                same = getattr(self.channel, 'capability_same_document', None)
+                if same is not None and same(document, current):
+                    # Settled route on the same document before dispatch: re-observe, nothing was sent.
+                    raise Recoverable(self.code('BROWSER_ROUTE_SETTLED_REOBSERVE'), field=field)
+                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=False)
             found = await self.field_targets(field, document) if writes else None
             targets = found['targets'] if found is not None else None
             current_entry, current_identity = (await self.resolve(ref)) if ref else (None, None)
@@ -980,7 +1005,7 @@ class BrowserCapabilities:
                 raise Recoverable(self.code(check['code']), field=field, ref=ref,
                                   effective=self.public_facts(check.get('effective')), **details)
             if text is not None:
-                search = check['part'] == 'search'
+                search = check['part'] in {'search', 'browse'}
                 entered = (check['search_value'] or '') + text if mode == 'type' else text
                 text_relation = ('empty' if entered == '' else 'exact_approved' if self.allowed_text(field, entered)
                                  else 'approved_part')
@@ -1008,6 +1033,9 @@ class BrowserCapabilities:
         changed = after != before
         if not changed:
             self.no_effect.add((signature, before))
+        history = self.page_states.setdefault(self.channel.stage, [])
+        revisited = changed and after in history
+        history[:] = [*history, before][-40:]
         self.images = {}
         effective = self.public_facts(check.get('effective'))
         result = {'ok': True, 'dispatched': True, 'tool': tool, 'effective_target': effective,
@@ -1026,6 +1054,10 @@ class BrowserCapabilities:
                     result['target_after']['chips'] = target['chips']
         if text_relation:
             result['entered_text'] = text_relation
+        if revisited:
+            result.update(page_state_revisited=True, note=(
+                'This action returned the page to a state seen earlier in this stage: it toggles rather than '
+                'advances. Repeating it alternates between the same states; use a different control or method.'))
         failed_approach = False
         if field is not None:
             fields = await self.channel.capability_readback()
@@ -1063,7 +1095,8 @@ class BrowserCapabilities:
                    action_part=check.get('part'), failed_approach=failed_approach, digest=after,
                    effective_target=effective, field_verified=result.get('field_verified'),
                    entered_text=text_relation, target_after=result.get('target_after'),
-                   overlay_change=result['overlay_change'], field_status=result.get('field_status'))
+                   overlay_change=result['overlay_change'], field_status=result.get('field_status'),
+                   page_state_revisited=revisited or None)
         if writes:
             self.channel.capability_finish_write()
         return result
@@ -1190,7 +1223,10 @@ class BrowserCapabilities:
              'Discover visible controls, dropdowns, popups/overlays, chips, menus, calendars, headings and messages '
              'with refs, roles, names, labels, state and entered text. mode=accessibility reads the AX tree. '
              'query filters by text; within scopes to a ref. owned_targets lists the refs that field writes may '
-             'currently target (field and part); target_conditions names what a field\'s other parts still await. '
+             'currently target (field and part); part browse is a region: any control inside it may be clicked, '
+             'hovered, keyed or searched with that field to browse (pages, filters, menus), except controls that '
+             'commit a value, which need the commit target. target_conditions names what a field\'s other parts '
+             'still await. '
              'An identical observation of an unchanged page returns unchanged=true and keeps earlier refs current.'),
             ('browser_inspect', self.inspect, model('BrowserInspect', ref=Ref),
              'Inspect one ref: DOM subtree, accessibility node, state, entered text, owned options, nearby chips, '

@@ -1,5 +1,36 @@
 # Implementation status
 
+## Content template browsing and settling corrections, 1 December 2026
+
+Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live runs `30eb013e0e8f49fcba1e2cfb6787cf54` (verified through Content except template; Teacher activated `4c3ab825…`) and `b24c7dc0757d4243a1486776053ad482` (loaded `4c3ab825…`, stopped in Setup).
+
+Root causes:
+1. **Template selection was blocked at the action boundary; procedural knowledge was not missing.**
+   - All five template clicks went to the one owned template target: an unnamed, accessibility-ignored `span` that `galleryCategory` binds as the Category control. Each click toggled the list between two states (43 and 90 inventory rows, overlays unchanged).
+   - At the stop, the Observer saw 10 rendered template IDs: no exact name, no exact ID, no recognized gallery search toggle and no recognized pagination. Numbered page links 1–4 were visible on the page but are not a recognized cue.
+   - Every generic write must target an Observer-owned element, so the Doer had no permitted way to reach the approved card.
+   - Teacher's revision correctly recorded diagnostic guidance only (`content-template-target-diagnosis`). No executable write path existed.
+   - The legacy composed path had bound the exact card's menu through `template_menu_context`; generic dispatch never set it.
+2. **The Setup document change was a fragment settle, and it was mislabelled unsafe.**
+   - During iteration 2's read-only `browser_wait`, the protected document identity stayed the same (session, target, document generation 4, path hash). There was no navigation after the route opened. Only the URL fragment or query changed while Setup initialized, as with create → `#setup`.
+   - Same-document navigations are not recorded, so this is established by elimination.
+   - The capability layer compared full URLs and labelled the stop `unsafe=True` although nothing had been dispatched, which caused `FAILURE_SAFETY_UNESTABLISHED`.
+
+Changes:
+- **Field browse regions** (`browser/capabilities.py`).
+  - Channels may name a region owned by a field. Inside it, field writes may browse: pages, filters, menus, hover, keys and approved search text.
+  - Controls named like a commit (use, select, apply, …) need the exact owned commit target. Forbidden, transition, navigation and scope checks are unchanged.
+  - The innermost owned target decides the part. Browse actions never count as failed approaches.
+  - SMS supplies the template gallery region (heading, IDs and pagination) only when it contains no other field's control. It also reports `EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE` or `TEMPLATE_USE_AWAITS_EXACT_CARD_MENU`.
+- **Observer context retention:** generic template writes set the exact card-menu context so the card's Use action can be bound, as in the audience fix.
+- **Same-document tolerance and safety labelling.**
+  - Read-only capability tools accept a fragment-only change of the same protected document; refs stay bound to the document.
+  - A write pre-check returns a recoverable re-observe result instead.
+  - Any other change still stops. A stop with nothing dispatched is not marked unsafe.
+- **Progress feedback:** an action that returns the page to an earlier state of the stage reports `page_state_revisited` (it toggles).
+- **Eligibility:** an unclaimed reservation with proven zero dispatch may end in a browser-owned stop. Security, authorization, payload and uncertain outcomes still fail closed.
+- **Strategy store:** the strategy renderer is unchanged, so the seed and the live Teacher version `4c3ab825…` remain valid and active.
+
 ## Live learning continuity correction, 1 December 2026
 
 Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live run `b7bf9faafaa74918a312feb6589d1f29`. In that run a real-provider Teacher revision validated and activated for the first time (`2d0ff36c…`).

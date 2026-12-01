@@ -14,6 +14,8 @@ References are stage- and document-bound. Generic writes require the current app
 
 Ownership is observable (1 December 2026, learning loop). Each `browser_observe` and `browser_inspect` result reports `owned_targets`: the refs a field write may target now, with their field and part (control, search, widget or commit). It also reports `target_conditions`: what the remaining parts await, for example `OPTION_AWAITS_SEARCH_EQUAL_TO_APPROVED_VALUE`. A `TARGET_NOT_OWNED_BY_PAYLOAD_FIELD` refusal lists them. Write results report `field_status` and `entered_text`. These are observations, not controller-selected actions.
 
+Browse regions (1 December 2026): an `owned_targets` entry with part `browse` is a region owned by a field. Field writes may act on any control inside it to browse. A commit-like control inside it is refused with `COMMIT_REQUIRES_OWNED_TARGET` unless it is the owned commit target. Results may report `page_state_revisited`. A fragment-only change of the same protected document does not stop read-only tools.
+
 ## Autonomous launch amendment, 30 November 2026
 
 Selected autonomous SMS/RCS execution uses an exact expiring launch grant after independent protected DOM/AX Login verification. The grant replaces routine operator Login/payload prompts, not action-boundary ownership, authorization, fixed-value readback or uncertainty checks. Browser/Login/channel boundaries enforce expiry. Manual field assistance is unavailable in this mode; exhaustion returns a terminal evidence-backed stop for the existing post-cleanup Teacher. Supervised/diagnostic mode retains its checkpoints.

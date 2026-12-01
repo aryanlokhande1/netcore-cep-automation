@@ -177,8 +177,11 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
                 or any(row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True
                        for row in seal['execution'])
                 or failure is None or failure != seal['failure'] or failure != evidence.get('failure')
-                or failure.get('unsafe') is not False or str(failure.get('category', '')).startswith('UNCERTAIN_')
-                or failure.get('owner') not in {'model', 'recognition', 'observer'}
+                or str(failure.get('category', '')).startswith(('UNCERTAIN_', 'SECURITY'))
+                or failure.get('owner') not in {'model', 'recognition', 'observer', 'browser'}
+                # With zero dispatch proven above, a browser stop cannot be an uncertain write (earlier
+                # records labelled read-only document changes unsafe); every other unsafe stop fails closed.
+                or failure.get('unsafe') is not False and failure.get('owner') != 'browser'
                 or outcome['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED' or cleanup['state'] != 'CONFIRMED'
                 or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
             raise ValueError

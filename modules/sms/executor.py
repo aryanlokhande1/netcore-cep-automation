@@ -291,6 +291,8 @@ SURFACE = r'''(config => {
    const pagination = inline.filter(n=>n.matches('button,[role=button],a[href]') &&
      namedAction(n).some(value=>/^(?:load more|show more templates|next page|previous page)$/.test(value)) &&
      !prohibited(n) && safeActions(n.parentElement).includes(n));
+   const enclosing = list => { let a = list[0]; while (a && !list.every(x => a.contains(x))) a = a.parentElement; return a; };
+   const galleryRegion = gallery && ids.length ? enclosing([gallery, ...ids, ...pagination]) : null;
    const selectedMatch = changes.length || summaryIds.length ? !!summary?.name_matches && summary.id_matches :
      !!selected && selected.getAttribute('data-selected-template-id')===String(config.template_id) && text(selected)===wanted;
    return {...state(card), hover:state(match?.name || card), pointer_over: !!card && card.matches(':hover'),
@@ -306,6 +308,7 @@ SURFACE = r'''(config => {
      use: state(match ? use : card && buttons(card,['use'])),
      gallery_ids:ids.map(idOf), pagination:pagination.map(selector),
      gallery_search_toggle:selector(searchToggle), gallery_category:selector(galleryCategory(root)),
+     gallery_region:selector(galleryRegion && root.contains(galleryRegion) ? galleryRegion : null),
      gallery_menu_popup:selector(popup),
      visible_menus:[...document.querySelectorAll('[role=menu]')].filter(templateVisible).map(selector),
      gallery_search:{search:selector(search), by_id:byId, search_count:searches.length,
@@ -3031,12 +3034,24 @@ class SMSExecutor:
             add(state.get('option'), 'commit')
         if field == 'template':
             targets.clear()
+            pending.clear()
             for name in ('gallery_search_toggle', 'gallery_category', 'menu'):
                 add(state.get(name))
             for selector in state.get('pagination', ()):
                 add(selector)
             add(state.get('gallery_search', {}).get('search'), 'search')
             add(state.get('use'), 'commit')
+            region = state.get('gallery_region')
+            others = [row.get('selector') for name, row in states.items() if name != 'template' and row.get('selector')]
+            if region and not await self.browser.page.evaluate(
+                    '(c=>{const r=document.querySelector(c.region);return !r||c.others.some(q=>{const n=document.querySelector(q);'
+                    'return n&&r.contains(n)})})(' + json.dumps({'region': region, 'others': others}) + ')'):
+                add(region, 'browse')  # pages, filters, search and card menus; never a commit
+            checks = state.get('binding_checks') or {}
+            if not (state.get('use') or {}).get('selector'):
+                pending.append('TEMPLATE_USE_AWAITS_EXACT_CARD_MENU' if checks.get('exact_name_and_id_count')
+                               else 'EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE')
+            self.capability_template_state = state
         if self.stage == 'schedule':
             when = datetime.fromisoformat(self.payload.schedule_datetime)
             view = await self.browser.page.evaluate(schedule_calendar_view(when))
@@ -3067,6 +3082,12 @@ class SMSExecutor:
         if await self.protect() != document:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
         return {'targets': targets, 'pending': pending}
+
+    def capability_same_document(self, before, after):
+        """The same protected document whose URL changed only in its fragment (for example the create
+        route settling to #setup). Both identities were already route-validated by protect()."""
+        return (self.stage != 'entry' and before[:-1] == after[:-1]
+                and urlsplit(before[-1])._replace(fragment='') == urlsplit(after[-1])._replace(fragment=''))
 
     def capability_verified_fields(self):
         return {name: ok is True for name, ok in self.last_readbacks.get(self.stage, {}).get('fields', {}).items()}
@@ -3103,6 +3124,12 @@ class SMSExecutor:
         """Claim-guarded generic dispatch; the protected document and route are rechecked afterwards."""
         document = await self.protect()
         operation = await prepare()
+        template = getattr(self, 'capability_template_state', None) if field == 'template' else None
+        menu = ((template or {}).get('menu') or {}).get('selector')
+        if menu and (self.template_menu_context or {}).get('trigger') != menu:
+            # As in the composed path: remember the exact card menu and the menus already open, so the
+            # Observer can bind the Use action of the menu this write may open.
+            self.template_menu_context = {'trigger': menu, 'prior': template.get('visible_menus', [])}
         trigger = getattr(self, 'capability_bound_controls', {}).get(field) if field == 'include_audience' else None
         if trigger:
             # A selection replaces the picker's placeholder cue with the chosen value. Retain the exact

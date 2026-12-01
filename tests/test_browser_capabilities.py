@@ -486,3 +486,125 @@ async def test_obstructed_fill_is_refused_with_diagnosable_facts_in_chromium(loc
     await browser.page.evaluate("document.querySelector('#veil').remove()")
     filled = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
     assert filled['field_verified'] is True and claims == [0]
+
+
+GALLERY = r'''(p => {
+  const card = (name, id, use=false) => `<article style="border:1px solid;width:420px;padding:12px;margin:4px">
+    <button type="button" aria-label="More options" aria-haspopup="menu" aria-expanded="false" class="dots"
+      style="visibility:hidden">⋮</button><h3>${name}</h3><p>ID: ${id}</p>
+    ${use ? '<button type="button" class="card-use">Use</button>' : ''}</article>`;
+  const page = n => n === 1
+    ? Array.from({length: 10}, (_, i) => card('OTHER_TEMPLATE_' + i, 9000 + i, i === 0)).join('')
+    : card(p.template, p.template_id);
+  document.body.innerHTML = `<main><h1>Content</h1>
+    <label>Channel<select><option>${p.channel}</option></select></label>
+    <label>Sender ID<select><option>${p.sender_id}</option></select></label>
+    <label>Custom domain<select><option>${p.custom_domain}</option></select></label>
+    <section id="gallery"><h2>Select from existing templates</h2>
+      <div><span id="category" style="cursor:pointer">Category</span></div><div id="filters"></div>
+      <div id="cards">${page(1)}</div>
+      <div class="pages"><a id="p1" href="javascript:void(0)">1</a> <a id="p2" href="javascript:void(0)">2</a></div></section>
+    <div id="summary"></div></main>`;
+  window.useClicks = 0; window.wrongUse = 0;
+  const bind = () => {
+    for (const c of document.querySelectorAll('article')) {
+      const dots = c.querySelector('.dots');
+      c.addEventListener('pointerover', () => dots.style.visibility = 'visible');
+      dots.addEventListener('click', () => {
+        dots.setAttribute('aria-expanded', 'true');
+        const r = dots.getBoundingClientRect(), menu = document.createElement('div');
+        menu.setAttribute('role', 'menu');
+        menu.style.cssText = `position:fixed;left:${r.left}px;top:${r.bottom}px;background:white;z-index:10`;
+        menu.innerHTML = '<button type="button" role="menuitem">Use</button>';
+        menu.querySelector('button').onclick = () => {
+          window.useClicks++; menu.remove();
+          const g = document.querySelector('#gallery');  // the cards give way to the selected summary
+          g.querySelectorAll(':scope > div').forEach(n => n.remove());
+          g.insertAdjacentHTML('beforeend', `<div><button type="button">Change Template</button>
+            <p>${c.querySelector('h3').textContent}</p><p>Template ID: ${c.querySelector('p').textContent.slice(4)}</p></div>`);
+        };
+        document.body.append(menu);
+      });
+    }
+    document.querySelector('.card-use')?.addEventListener('click', () => window.wrongUse++);
+  };
+  bind();
+  document.querySelector('#category').onclick = () => {
+    const f = document.querySelector('#filters'); f.innerHTML = f.innerHTML ? '' : '<span>All</span>';
+  };
+  for (const n of [1, 2]) document.querySelector('#p' + n).onclick = () => {
+    document.querySelector('#cards').innerHTML = page(n); bind(); };
+})'''
+
+
+@pytest.mark.asyncio
+async def test_template_gallery_browse_region_select_and_verify_in_chromium(local_browser):
+    """Live 30eb013e: only a Category toggle was owned; numbered pages and the card menu were unreachable."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(GALLERY + '(' + json.dumps(PAYLOAD.model_dump()) + ')')
+    sms.stage = 'content'
+    sms.last_readbacks['content'] = (await sms.readback())
+    tools = sms.capabilities
+    seen = await tools.observe()
+    owned = {row['part']: row for row in seen['owned_targets'] if row['field'] == 'template'}
+    assert 'browse' in owned and 'commit' not in owned
+    assert seen['target_conditions']['template'] == ['EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE']
+    # Toggling Category twice returns to an earlier page state: the result says it only toggles.
+    category = owned['widget']['ref']
+    await tools.click(category, field='template')
+    toggled = await tools.click(category, field='template')
+    assert toggled['page_state_revisited'] is True and not tools.ledger
+    # A commit-like control of another card inside the region is refused before dispatch.
+    region = await tools.observe(within=owned['browse']['ref'])
+    wrong = next(row['ref'] for row in region['elements'] if row.get('name') == 'Use')
+    refused = await tools.click(wrong, field='template')
+    assert refused['code'] == 'SMS_COMMIT_REQUIRES_OWNED_TARGET' and await browser.page.evaluate('window.wrongUse') == 0
+    page_two = next(row['ref'] for row in region['elements'] if row.get('name') == '2')
+    paged = await tools.click(page_two, field='template', approach='content-template-browse')
+    assert paged['ok'] and not paged['field_verified'] and not tools.ledger  # browsing is not a failed approach
+    seen = await tools.observe(query=PAYLOAD.template)
+    name = next(row['ref'] for row in seen['elements'] if row.get('matches_payload') == ['template'])
+    assert (await tools.hover(name))['ok']
+    seen = await tools.observe()
+    menu = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'widget'
+                and row.get('name') == 'More options')
+    opened = await tools.click(menu, field='template')
+    assert opened['ok'] and opened['overlays_open'] >= 1
+    seen = await tools.observe()
+    use = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'commit')
+    selected = await tools.click(use, field='template', approach='content-template-browse')
+    assert selected['field_verified'] is True and selected['field_status']['template'] == 'VERIFIED'
+    assert await browser.page.evaluate('window.useClicks') == 1 and claims == [0]
+
+
+@pytest.mark.asyncio
+async def test_fragment_settling_is_tolerated_but_a_new_document_still_stops(local_browser):
+    """Live b24c7dc0: the create route settled to its stage fragment during a read-only browser_wait."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    tools = sms.capabilities
+    calls, protect = [], sms.protect
+
+    async def settling(**options):  # the create route settles to its #setup fragment on the same document
+        document = await protect(**options)
+        calls.append(document)
+        return document if len(calls) == 1 else (*document[:-1], document[-1].split('#')[0] + '#setup')
+    sms.protect = settling
+    assert (await tools.wait('stable', timeout_ms=400))['ok']
+    observed = await tools.observe()
+    assert (await tools.inspect(observed['elements'][0]['ref']))['ok']  # refs stay bound to the document
+    events = [row['agent_execution'] for row in browser.trace.events
+              if row.get('agent_execution', {}).get('kind') == 'browser_capability']
+    assert any(event.get('tool') == 'browser_route_settled' for event in events)
+    changes = []
+    sms.capability_document = lambda: _changed_document(sms, changes)
+    with pytest.raises(V2Stop, match='SMS_BROWSER_DOCUMENT_CHANGED') as stop:
+        await tools.wait('stable', timeout_ms=300)
+    assert stop.value.unsafe is False and claims == []  # nothing dispatched: not an uncertain write
+
+
+async def _changed_document(sms, changes):
+    document = await SMSExecutor.capability_document(sms)
+    changes.append(1)  # a different document generation appears after the wait starts
+    return document if len(changes) == 1 else (*document[:3], document[3] + 1, *document[4:])
