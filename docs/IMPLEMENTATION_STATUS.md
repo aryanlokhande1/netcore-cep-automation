@@ -1,5 +1,11 @@
 # Implementation status
 
+## Browse icon discovery follow-up, 1 December 2026
+
+In live `c4bde459f39549d09fb852b2a0023d79`, Content observation 14 found a visible search icon and two owned template browse regions, but the icon row did not identify its region. Subsequent filtered observations returned the region refs without the icon, and no search control, exact card or commit target was bound. The page moved on all three scrolls. Five screenshots passed capture checks, and the first four reached Doer requests before the request reserve stopped the attempt. Strategy `6dba676f…` adds an untested scroll, inspect and hover recovery, but does not cover discovering or opening icon-only search.
+
+The shared `browser_observe` now reports visible icon candidates under each owned browse region, including with an empty text search result. The local Chromium gallery fixture exercises the returned search ref through the existing generic click, text entry, exact card selection and independent readback. Live search activation and binding remain unverified. The strategy version and provenance were preserved.
+
 ## Focused checkpoint follow-up, 1 December 2026
 
 Local Chromium reproduced a pre-dispatch typing defect in `2a46460`. A textless, focusable custom cover was classified as passive, and the approved fill dispatched through it. Shared obstruction checks now recognize focusable and semantic controls, content editing, pointer affordances and click handler properties on the hit element and its ancestors. They also recognize native modal dialogs. The focus exception applies to passive page layers, and pointer actions retain their hit tests. The local gallery tests did not reproduce the reported intermittency. The active strategy and its evidence remain intact pending a live run through the existing Teacher patch flow.

@@ -720,14 +720,22 @@ async def test_live_shaped_gallery_icon_search_text_cards_and_hover_menu_in_chro
     handlers = (await tools.inspect(icon['ref']))['event_handlers']['handlers']
     assert any(row['level'] >= 1 and 'click' in row['events'] for row in handlers)  # the glyph's parent listens
     # Plain card text is readable on request: not on page 1, then found after paging a list item.
-    assert not (await tools.observe(query=PAYLOAD.template))['elements']
+    empty = await tools.observe(query=PAYLOAD.template)
+    assert not empty['elements']
+    search_regions = [row for row in empty['owned_targets'] if row['field'] == 'template' and row['part'] == 'browse'
+                      and any(icon['icon_hint'] == 'search' for icon in row.get('icon_candidates', []))]
+    assert len(search_regions) == 1
+    search_icons = [row for row in search_regions[0]['icon_candidates'] if row['icon_hint'] == 'search']
+    assert len(search_icons) == 1 and search_icons[0]['in_viewport']
+    repeated = await tools.observe(query=PAYLOAD.template)
+    assert repeated['unchanged'] and repeated['owned_targets'] == empty['owned_targets']
     page_two = next(row['ref'] for row in (await tools.observe(within=browse[-1]))['elements'] if row.get('name') == '2')
     paged = await tools.click(page_two, field='template', approach='content-template-browse')
     assert paged['ok'] and paged['page_changed'] and not tools.ledger
     found = await tools.observe(query=PAYLOAD.template)
     assert [row['kind'] for row in found['elements'] if row.get('matches_payload') == ['template']] == ['text']
     # The icon-only search: click the glyph (handled by its parent) and type the approved name.
-    assert (await tools.click(icon['ref'], field='template', approach='content-template-search'))['ok']
+    assert (await tools.click(search_icons[0]['ref'], field='template', approach='content-template-search'))['ok']
     seen = await tools.observe()
     search = ref_for(seen, tag='input', name='Search')
     typed = await tools.type_text(search, PAYLOAD.template, field='template', approach='content-template-search')

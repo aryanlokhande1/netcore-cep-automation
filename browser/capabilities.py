@@ -420,9 +420,18 @@ SIGNATURE_AT = r'''(selector => {''' + HELPERS + r''' const n = document.querySe
 # Describe the channel-bound targets the action boundary accepts, so observation can
 # report them with fresh refs. Read-only; never interacts.
 DESCRIBE_SELECTORS = r'''(cfg => {''' + HELPERS + r'''
+ const browse = new Set(cfg.browse || []);
  return cfg.selectors.map(q => { const n = document.querySelector(q); if (!n) return null;
+   const icons = [];
+   if (browse.has(q)) for (const el of n.querySelectorAll(ICONISH)) {
+     if (scopeOf(el) === 'app_chrome' || !visible(el) || concealed(el)) continue;
+     const hint = iconHint(el);
+     if (!hint || hint === 'unrecognized') continue;
+     icons.push({selector: path(el), signature: signature(el), icon_hint: hint, in_viewport: !!viewportRect(el)});
+   }
    return {selector: q, signature: signature(n), tag: n.localName, role: role(n) || null, name: cut(fullName(n)),
-     visible: visible(n), concealed: !visible(n) && concealed(n), in_viewport: !!viewportRect(n), state: state(n)}; });
+     visible: visible(n), concealed: !visible(n) && concealed(n), in_viewport: !!viewportRect(n), state: state(n),
+     icons: icons.sort((a, b) => Number(b.in_viewport) - Number(a.in_viewport)).slice(0, 6)}; });
 })'''
 SAMPLE_LIMIT = 40
 
@@ -658,13 +667,15 @@ class BrowserCapabilities:
                 result['pending'][field] = list(found['pending'])
         return result
 
-    async def owned_refs(self, ownership, identity, issued=None):
+    async def owned_refs(self, ownership, identity, issued=None, *, include_browse_icons=False):
         """Issue fresh refs for owned targets (reusing refs already issued for the same element)."""
         if not ownership or not ownership['targets']:
             return []
         issued = {} if issued is None else issued
         selectors = list(ownership['targets'])
-        described = await self.evaluate(DESCRIBE_SELECTORS, {'selectors': selectors}) or []
+        browse = [selector for selector in selectors if any(owner['part'] == 'browse'
+                  for owner in ownership['targets'][selector])] if include_browse_icons else []
+        described = await self.evaluate(DESCRIBE_SELECTORS, {'selectors': selectors, 'browse': browse}) or []
         rows = []
         for selector, row in zip(selectors, described):
             for owner in ownership['targets'][selector]:
@@ -677,6 +688,13 @@ class BrowserCapabilities:
                         'role': self.public_facts(row['role'], 'role') if row['role'] else None,
                         'name': self.public_text(row['name']) if row['name'] else None,
                         'in_viewport': row['in_viewport'], 'concealed': row.get('concealed') or None}
+                if owner['part'] == 'browse' and row.get('icons'):
+                    item['icon_candidates'] = []
+                    for icon in row['icons']:
+                        candidate = issued.get(icon['selector']) or self.issue(icon, document=identity)
+                        issued[icon['selector']] = candidate
+                        item['icon_candidates'].append({'ref': candidate, 'icon_hint': icon['icon_hint'],
+                                                        'in_viewport': icon['in_viewport']})
                 rows.append({key: value for key, value in item.items() if value is not None})
         return rows
 
@@ -844,7 +862,7 @@ class BrowserCapabilities:
                 item['matches_payload'] = matched
             elements.append(item)
         ownership = await self.ownership(document)
-        owned = await self.owned_refs(ownership, identity, issued)
+        owned = await self.owned_refs(ownership, identity, issued, include_browse_icons=True)
         owners = {}
         for row in owned:
             if 'ref' in row:
@@ -1412,7 +1430,8 @@ class BrowserCapabilities:
              'currently target (field and part); part browse is a region: any control inside it may be clicked, '
              'hovered, keyed or searched with that field to browse (pages, filters, menus), except controls that '
              'commit a value, which need the commit target. target_conditions names what a field\'s other parts '
-             'still await. '
+             'still await. Browse regions list visible icon_candidates even when query returns no matches. '
+             'Inspect a relevant candidate or try its current ref with the region field; normal write checks apply. '
              'An identical observation of an unchanged page returns unchanged=true and keeps earlier refs current.'),
             ('browser_inspect', self.inspect, model('BrowserInspect', ref=Ref),
              'Inspect one ref: DOM subtree, accessibility node, state, entered text, owned options, nearby chips, '

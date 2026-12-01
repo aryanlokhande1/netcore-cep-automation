@@ -24,7 +24,7 @@ Exploration facts (1 December 2026, later):
 - **`browser_scroll`:** returns `scrolled_element`, `moved`, `position`, `max` and `remaining_down/up`.
 - **`browser_type`:** delivers text by focus through a passive layer (no text, not interactive, not modal, not a popup) and reports `delivered_by_focus`. Every pointer action keeps its hit test.
 - **Repetition:** unchanged observation or inspection results list `untried_on_this_page`.
-- **Browse region:** a field's browse region may consist of several sub-containers.
+- **Browse region:** a field's browse region may consist of several sub-containers. Each `browser_observe` browse entry can list up to six visible `icon_candidates` with current refs, fixed-vocabulary hints and viewport state, including when a text filter finds no matches. Candidates are discovery evidence and still go through normal interaction checks.
 
 Browse regions (1 December 2026): an `owned_targets` entry with part `browse` is a region owned by a field. Field writes may act on any control inside it to browse. A commit-like control inside it is refused with `COMMIT_REQUIRES_OWNED_TARGET` unless it is the owned commit target. Results may report `page_state_revisited`. A fragment-only change of the same protected document does not stop read-only tools.
 
