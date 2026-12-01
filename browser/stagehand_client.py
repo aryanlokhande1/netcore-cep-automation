@@ -69,6 +69,9 @@ class StagehandClient:
         self.login_submissions += 1
 
     def budget(self):
+        grant = getattr(self, 'launch_grant', None)
+        if grant is not None:
+            grant.require_unexpired()
         actions_used=self.trace.actions
         actions_limit=self.config.max_actions
         if actions_used>=actions_limit:

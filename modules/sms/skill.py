@@ -488,7 +488,7 @@ def graduation_summary(attempt, *, root=STRATEGY_ROOT):
     """Count original, authorized live Preview receipts for the loaded version."""
     from learning.skill_storage.registry import SkillStore
     from modules.sms.contract import CREATE_URL
-    from modules.sms.workflow import STAGES, independent_attempt_claim_path, verified_stage
+    from modules.sms.workflow import STAGES, independent_attempt_claim_path, verified_stage, campaign_login_authorized
 
     evidence = attempt.get('dashboard_handoff_evidence') or {}
     strategy = evidence.get('loaded_strategy') or {}
@@ -515,7 +515,7 @@ def graduation_summary(attempt, *, root=STRATEGY_ROOT):
             and independent_id and attempt.get('status') == 'SMS_PREVIEW_VERIFIED'
             and not evidence.get('operator_assisted')
             and attempt.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
-            and attempt.get('login_verification') == 'OPERATOR_CONFIRMED' and attempt.get('login_submissions') == 1
+            and campaign_login_authorized(attempt) and attempt.get('login_submissions') == 1
             and login_usage.get('provider_responses', 0) > 0 and tool_usage.get('provider_responses', 0) > 0
             and grant.get('accepted') is True and grant.get('independent_attempt_id') == independent_id
             and grant.get('payload_sha256') == attempt['payload_sha256'] and proof.get('sha256')

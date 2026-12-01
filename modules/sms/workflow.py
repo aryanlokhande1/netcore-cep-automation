@@ -94,7 +94,8 @@ class CampaignPermissions(PermissionMiddleware):
         state = {'stage': stage, 'last_verified_stage': self.executor.last_verified_stage,
                  'fields': current.get('fields', {}), 'blocker': self.executor.last_blocker,
                  'earliest_unresolved': self.earliest_unresolved,
-                 'blocked_shortcuts': self.failed_shortcuts}
+                 'blocked_shortcuts': self.failed_shortcuts,
+                 'required_tag_binding_attempt': self.required_tag_operation()}
         tools = [tool for tool in request.tools if (tool.name if hasattr(tool, 'name') else
                  tool.get('name', tool.get('function', {}).get('name'))) in self.allowed]
         stage_tools = []
@@ -112,7 +113,7 @@ class CampaignPermissions(PermissionMiddleware):
         tools = stage_tools
         state_message = HumanMessage(content='Current independent state: ' + json.dumps(state))
         request = request.override(messages=([human] if human else []) + [state_message, *recent], tools=tools)
-        choice = (self.required_template_operation(current.get('fields', {}))
+        choice = (self.required_tag_operation() or self.required_template_operation(current.get('fields', {}))
                   or self.required_schedule_operation(current.get('fields', {}))
                   or self.required_visual_operation())
         if choice and choice in self.allowed and any(getattr(tool, 'name', None) == choice for tool in tools):
@@ -149,6 +150,15 @@ class CampaignPermissions(PermissionMiddleware):
         if (reserve and self.executor.stage in ('entry', 'setup', 'audience', 'content')
                 and self.budget.max_requests - self.budget.requests <= reserve):
             raise V2Stop('SMS_SCHEDULE_PREVIEW_REQUEST_RESERVE', owner='controller')
+
+    def required_tag_operation(self):
+        executor = self.executor
+        if (executor.stage == 'setup' and not executor.terminal and not executor.stop
+                and getattr(executor, 'tag_recovery_operation', None) == 'select_sms_tag_dom'
+                and getattr(executor, 'last_readbacks', {}).get('setup', {}).get('fields', {}).get('tag') is not True
+                and 'dom' not in executor.tag_attempts):
+            return 'select_sms_tag_dom'
+        return None
 
     def required_template_operation(self, fields):
         if self.executor.stage != 'content' or getattr(self.executor, 'content_diagnostic', False):
@@ -468,7 +478,10 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
         name='sms_campaign_doer', system_prompt=(
             'Execute the approved SMS campaign through independently verified Preview. Start with open_sms_campaign. '
             'Follow the stage procedure below and prefer the matching validated working strategy. Reuse the most recent '
-            'owned references. In Audience, prefer the established select_sms_audience_label action when '
+            'owned references. In Setup, a retry-safe tag owned-option miss can return next_operation=select_sms_tag_dom. '
+            'Use that distinct binding attempt once; it needs no browser reference and still requires a current exact '
+            'visible approved label and owned plus before selection. A failed binding is not a selected tag. '
+            'Never retry an uncertain selection. In Audience, prefer the established select_sms_audience_label action when '
             'the scoped observation reports label_bound. Use the generic mode action only if the associated label '
             'is unavailable and the actual radio is actionable. After the mode verifies and when the current Include '
             'Audience control is bound, prefer set_sms_field for include_audience. Its existing composed procedure binds, '
@@ -820,11 +833,13 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
     trace = browser.trace
     verify_future_schedule(schedule=run.payload.schedule_datetime)
     executor = SMSExecutor(browser, binding, run.payload, continuous=True)
+    executor.launch_grant = getattr(run, 'launch_grant', None)
     executor.content_diagnostic = getattr(run, 'content_diagnostic', False)
     engineering = getattr(run, 'engineering_recovery_seconds', None)
     executor.engineering_recovery_seconds = engineering or 0
     await executor.protect()
-    evidence = {'last_verified_step': 'OPERATOR_CONFIRMED', 'iteration': run.campaign_iteration}
+    evidence = {'last_verified_step': 'LOGIN_INDEPENDENTLY_VERIFIED' if getattr(run, 'autonomous_campaign', False)
+                else 'OPERATOR_CONFIRMED', 'iteration': run.campaign_iteration}
     independent_id = getattr(run, 'independent_attempt_id', None)
     try:
         if independent_id:
@@ -909,7 +924,8 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
             trace.agent_event('sms_campaign_doer_invoked', role='doer', stage='entry', task_prompt=TASK_PROMPT)
             try:
                 await run_campaign_doer(model, executor, client, trace, doer_budget, skill, strategy,
-                                       operator_console=lambda: run.console(browser),
+                                       operator_console=(None if getattr(run, 'autonomous_campaign', False)
+                                                         else lambda: run.console(browser)),
                                        operator_handoff_seconds=getattr(run, 'operator_handoff_seconds', 900))
             except V2Stop as stop:
                 capture_failure(evidence, stop, executor)
@@ -975,8 +991,10 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
     if stage in STAGES and failure.get('owner') not in {'authentication', 'authorization', 'browser'}:
         try:
             async with asyncio.timeout(25):
+                if stage == 'setup' and getattr(executor, 'tag_diagnostic_document', None) is not None:
+                    await executor.finish_tag_diagnostics()
                 scoped, focus = await executor.failure_observation()
-                if stage == 'setup' and failure and scoped.get('field') == 'tag' and not failure.get('unsafe'):
+                if stage == 'setup' and failure and (failure.get('field') or scoped.get('field')) == 'tag':
                     try:
                         async with asyncio.timeout(4):
                             observer, tag = await read_tag(executor)
@@ -1016,9 +1034,9 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
     elif failure:
         gaps.append('SMS_PROTECTED_STAGE_EVIDENCE_UNAVAILABLE')
 
-    if failure and scoped.get('field') and failure.get('unsafe') is False:
+    if failure and scoped.get('field'):
         trace.agent_event('sms_terminal_unresolved_field', role='observer', stage=stage, field=scoped['field'],
-                          code=failure['predicate'], retry_safe=failure.get('owner') != 'payload',
+                          code=failure['predicate'], retry_safe=failure.get('unsafe') is False and failure.get('owner') != 'payload',
                           earliest_unresolved=scoped.get('earliest_unresolved'), status='OBSERVED_UNRESOLVED')
     observations = {**executor.last_readbacks, 'terminal': scoped, 'capture_gaps': gaps}
     if tag:
@@ -1098,7 +1116,9 @@ def capture_failure(evidence, stop, executor):
                     'SMS_SHARED_REFERENCE_STALE', 'DROPDOWN_OPEN_NOT_VERIFIED', 'BROWSER_OPERATION_TIMEOUT'}
                 else 'UNRESOLVED_CONTROL' if owner == 'recognition' else 'EXECUTION_STOPPED')
     evidence.update(status=code, failure={'code': code, 'owner': owner, 'unsafe': unsafe, 'stage': executor.stage,
-                                         'category': category, 'predicate': executor.last_blocker or code})
+                                         'category': category, 'predicate': code if unsafe else executor.last_blocker or code,
+                                         **(getattr(executor, 'tag_dispatch', None) or {}
+                                            if executor.stage == 'setup' and executor.terminal else {})})
     print(f'[DOER] {executor.stage} {category} | {code}', flush=True)
     executor.browser.trace.agent_event('sms_task_outcome', role='controller', stage=executor.stage,
                                        status='BLOCKED', code=stop.code, owner=owner, retry_safe=not unsafe)
@@ -1106,6 +1126,12 @@ def capture_failure(evidence, stop, executor):
 
 class SMSLearningState(TypedDict):
     attempts: list[dict]
+
+
+def campaign_login_authorized(attempt):
+    return (attempt.get('login_verification') == 'OPERATOR_CONFIRMED'
+            or attempt.get('login_verification') == 'AUTHENTICATED_AND_VERIFIED'
+            and attempt.get('authentication_verified') is True)
 
 
 async def run_learning_iterations(run_iteration, max_iterations, *, independent_batch=False, repeatability=False):
@@ -1140,7 +1166,7 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
                 'ITERATION_LIMIT_REACHED': len(attempts) + 1 >= max_iterations,
                 'REPEATED_UNCHANGED_BLOCKER': not repeatability and bool(unchanged_blocker),
                 'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED',
-                'LOGIN_NOT_OPERATOR_CONFIRMED': last.get('login_verification') != 'OPERATOR_CONFIRMED',
+                'LOGIN_NOT_OPERATOR_CONFIRMED': not campaign_login_authorized(last),
                 'PAYLOAD_AUTHORIZATION_UNESTABLISHED': authorization.get('accepted') is not True
                     or authorization.get('independent_attempt_id') != last.get('independent_attempt_id')
                     or authorization.get('duplicate_uncertainty_accepted') is not True,
@@ -1163,7 +1189,7 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
                     'DOER_TOOL_CALL_BUDGET_EXHAUSTED', 'DOER_REASONING_TURN_LIMIT',
                     'BROWSER_ACTION_BUDGET_EXHAUSTED', 'BROWSER_SESSION_DEADLINE_EXCEEDED'},
                 'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED',
-                'LOGIN_NOT_OPERATOR_CONFIRMED': last.get('login_verification') != 'OPERATOR_CONFIRMED',
+                'LOGIN_NOT_OPERATOR_CONFIRMED': not campaign_login_authorized(last),
                 'RETRY_SAFETY_UNESTABLISHED': not preview and failure.get('unsafe') is not False,
                 'CODE_FIX_REQUIRED': not preview and (failure.get('category') == 'CODE_FIX_REQUIRED'
                     or teacher.get('classification') == 'CODE_FIX_REQUIRED'),

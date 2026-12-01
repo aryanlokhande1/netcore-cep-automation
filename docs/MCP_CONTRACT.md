@@ -1,5 +1,11 @@
 # Browser MCP contract
 
+## Autonomous launch amendment, 30 November 2026
+
+Selected autonomous SMS/RCS execution uses an exact expiring launch grant after independent protected DOM/AX Login verification. The grant replaces routine operator Login/payload prompts, not action-boundary ownership, authorization, fixed-value readback or uncertainty checks. Browser/Login/channel boundaries enforce expiry. Manual field assistance is unavailable in this mode; exhaustion returns a terminal evidence-backed stop for the existing post-cleanup Teacher. Supervised/diagnostic mode retains its checkpoints.
+
+RCS TTL remains read-only: DOM/accessibility discovery must establish the selected mode and complete unchanged expiry before calendar dispatch. Bounded semantic display diagnostics alone do not establish preservation. Schedule recommendations expose untried TTL observations while this prerequisite is unresolved instead of repeating the field operation; rejected calls retain their arguments and dispatch status. SMS `select_sms_tag_dom` takes no opaque reference and can make one distinct safe binding attempt after an owned searched-popup pre-dispatch miss with zero chips. Actual selection still requires an exact existing approved label/plus and independent selected-chip verification. `click_sms_tag_add` still needs a fresh actionable crop and exact live ownership/hit test. Uncertain selections cannot be retried.
+
 [Architecture](ARCHITECTURE.md) defines target responsibilities. This contract records the implementation boundary and the Phase 2 acceptance standard.
 
 | Current path | Registration and dispatch | Execution and verification |

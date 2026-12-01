@@ -54,11 +54,30 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                 or cleanup['state'] != 'CONFIRMED'
                 or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
             raise ValueError
-        # This renewal isolates this exact known observer stop; it does not
-        # create a generic exception for security, transport or target failures.
-        if (outcome['failure']['owner'] != 'observer'
-                or outcome['failure']['code'] != 'SMS_WRITE_READBACK_MISMATCH'
-                or seal['failure']['code'] != outcome['failure']['code']):
+        # Preserve original observer-stop isolation and the authorized fresh draft
+        # after a sealed safe Setup tag binding miss. Neither reconciles claims.
+        failure = outcome['failure']
+        observer_stop = (failure['owner'] == 'observer'
+                         and failure['code'] == 'SMS_WRITE_READBACK_MISMATCH'
+                         and failure == seal['failure'] == evidence.get('failure'))
+        fingerprint = seal.get('failure_fingerprint') or {}
+        safe_tag_stop = (
+            expected_digest == APPROVED_DIGEST
+            and failure == seal['failure'] == evidence.get('failure')
+            and failure.get('owner') == 'recognition'
+            and failure.get('code') == 'SMS_STUCK_NO_MEANINGFUL_PROGRESS'
+            and failure.get('unsafe') is False and failure.get('stage') == 'setup'
+            and failure.get('predicate') == 'SMS_TAG_OWNED_EXISTING_OPTION_UNVERIFIED'
+            and fingerprint == evidence.get('failure_fingerprint')
+            and fingerprint.get('stage') == 'setup' and fingerprint.get('field') == 'tag'
+            and fingerprint.get('operation') == 'set_sms_field'
+            and fingerprint.get('predicate') == failure['predicate']
+            and fingerprint.get('dispatch') is False
+            and isinstance(seal.get('execution'), list)
+            and not any(row.get('field') == 'tag' and (
+                row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True)
+                for row in seal.get('execution', ())))
+        if not (observer_stop or safe_tag_stop):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified') from None
@@ -90,13 +109,18 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
     # The named predecessor never authorizes ignoring a later renewal execution.
     # Retain every new-grant claim and require its original linked stop/cleanup
     # proof too. Security, identity and incomplete outcomes still fail closed.
-    for reservation in (PRIVATE_STATE / 'sms-preview/independent-attempts').glob('*.reserved'):
+    histories = PRIVATE_STATE / 'sms-preview/independent-attempts'
+    pairs = {}
+    for record_path in (*histories.glob('*.reserved'), *histories.glob('*.json')):
         try:
-            record = json.loads(reservation.read_bytes())
+            record = json.loads(record_path.read_bytes())
         except (OSError, ValueError):
-            raise ConfigurationError('SMS historical reservation unreadable') from None
-        if record.get('payload_sha256') == digest and record.get('campaign_name') == payload.campaign_name:
-            historical_link(reservation.with_suffix('.json'), expected_digest=digest, expected_identity=identity)
+            raise ConfigurationError('SMS historical claim or reservation unreadable') from None
+        if (record.get('payload_sha256') == digest
+                and record.get('campaign_name', payload.campaign_name) == payload.campaign_name):
+            pairs[record_path.stem] = record_path.with_suffix('.json')
+    for claim in pairs.values():
+        historical_link(claim, expected_digest=digest, expected_identity=identity)
     return {'status': 'SMS_CHECK_PASSED', 'payload_sha256': digest, 'future_schedule': scheduled.isoformat(),
             'independent_attempt_ids': [str(value) for value in ids], 'historical_link': link,
             'attempt_reserved': False, 'live_execution': 'NOT_EXECUTED', 'provider_inference': 'NOT_EXECUTED'}

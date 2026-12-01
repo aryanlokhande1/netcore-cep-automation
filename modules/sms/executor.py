@@ -378,7 +378,11 @@ SURFACE = r'''(config => {
      const classified=rows.map(n=>{
        const chip=chipParts(n,'+');
        const plain=n.matches('mat-option[role=option]')&&!n.querySelector('button,a,[role=button]');
-       const action=exactTagAddAction(n,wanted)||(plain&&text(n)===wanted?n:null);
+       // A label and a distinct add glyph do not make the row itself the add
+       // control. Match the existing SMS DOM procedure; bubbling still reaches
+       // row handlers, while glyph-only Angular handlers receive the click.
+       const exact=chip.label===wanted;
+       const action=(exact?(chip.action===n?chip.glyph:chip.action):null)||(plain&&text(n)===wanted?n:null);
        const selectable=existing(n)&&existing(action||n)&&enabled(n)&&enabled(action);
        return {action:selectable?action:null, facts:{visible:visible(n),enabled:enabled(n),
          whole_row_exact:text(n)===wanted,label_exact:chip.label===wanted,
@@ -823,9 +827,11 @@ class SMSExecutor:
         self.stop = None
         self.mutation_count = 0
         self.tag_preparation = None
+        self.tag_dispatch = None
         self.tag_preparation_dispatched = False
         self.tag_approach = None
         self.tag_attempts = set()
+        self.tag_recovery_operation = None
         self.tag_screenshot = None
         self.engineering_recovery_seconds = 0
         self.engineering_deadline = None
@@ -842,6 +848,9 @@ class SMSExecutor:
         return 'sms_campaign' if self.continuous else self.stage
 
     async def protect(self, *, settling_setup=False):
+        grant = getattr(self, 'launch_grant', None)
+        if grant is not None:
+            grant.require_unexpired()
         await self.binding.require_current(self.browser)
         before = protected_document(self.browser)
         if self.approved_session is not None and before[:3] != self.approved_session:
@@ -2159,6 +2168,26 @@ class SMSExecutor:
             checks = {}
             if field == 'tag':
                 checks = {'binding_checks': getattr(error, 'binding_checks', facts.get('tag_checks', {}))}
+                if not unsafe:
+                    current, _ = await self.snapshot()
+                    checks.update(dispatch_status='NOT_DISPATCHED', failed_predicate=error.code,
+                                  field_state=self.stage_field_state(current).get(field))
+                    tag = current['fields'].get('tag', {})
+                    self.tag_recovery_operation = None
+                    if (error.code == 'SMS_TAG_OWNED_EXISTING_OPTION_UNVERIFIED'
+                            and tag.get('popup') and tag.get('query_matches_payload') is True
+                            and tag.get('selected_count') == 0 and 'dom' not in self.tag_attempts):
+                        self.tag_recovery_operation = 'select_sms_tag_dom'
+                        checks.update(next_operation=self.tag_recovery_operation,
+                                      recovery_kind='DISTINCT_PREDISPATCH_BINDING_ATTEMPT',
+                                      selection_requires='current exact visible label and distinct owned plus')
+                    rebinds = getattr(self, 'tag_safe_rebinds', 0)
+                    if (error.code in {'SMS_TARGET_NOT_CURRENTLY_VISIBLE', 'SMS_STAGE_FIELD_BINDING_CHANGED',
+                                       'SMS_TAG_WIDGET_BINDING_CHANGED', 'SMS_TAG_EXISTING_OPTION_BINDING_CHANGED',
+                                       'SMS_TAG_DIAGNOSTIC_TARGET_UNBOUND'} and rebinds < 1):
+                        self.tag_safe_rebinds = rebinds + 1
+                        self.tag_attempts.discard('owned_option')
+                        checks['supported_recovery'] = ['observe_sms_stage', 'inspect_sms_tag', 'set_sms_field']
             elif shortcut and not unsafe:
                 self.shortcut_failures[(action, field)] = progress
                 checks = {'binding_checks': self.stage_field_state(facts).get(field),
@@ -2233,9 +2262,15 @@ class SMSExecutor:
         self.ensure_persistence_claim(dispatch_kind)
         self.terminal = True
         self.mutation_count += 1
+        if interaction in {'tag_owned_option', 'tag_dom', 'tag_visual'}:
+            action = {'tag_owned_option': 'set_sms_field', 'tag_dom': 'select_sms_tag_dom',
+                      'tag_visual': 'click_sms_tag_add'}[interaction]
+            self.tag_dispatch = {'field': 'tag', 'action': action, 'sub_operation': interaction,
+                                 'dispatch_status': 'DISPATCHED'}
         self.browser.trace.agent_event('sms_campaign_mutation_dispatched',
                                        role='doer' if self.continuous else 'controller', stage=self.stage,
-                                       mutation_count=self.mutation_count, dispatch_kind=dispatch_kind)
+                                       mutation_count=self.mutation_count, dispatch_kind=dispatch_kind,
+                                       **(self.tag_dispatch if interaction in {'tag_owned_option', 'tag_dom', 'tag_visual'} else {}))
         try:
             await self.engineering_event(interaction or dispatch_kind, operation, dispatch_kind=dispatch_kind)
         except Exception:
@@ -2467,14 +2502,18 @@ class SMSExecutor:
         group = await observed_node(self.browser, entry['group'])
         grid = await observed_node(self.browser, entry['grid'])
         prepared = (document, identity, group, grid)
-        searched = bool(entry.get('query_matches_payload') and entry['expanded'] and self.tag_preparation == prepared)
+        # Current independently bound state can establish the approved query
+        # after an input rerender. A historical native-node tuple cannot veto
+        # fresh ownership/readback evidence before any selection dispatch.
+        searched = bool(self.continuous and entry.get('query_matches_payload'))
         if entry['selected_count'] or not (entry['query_empty'] or searched):
             raise V2Stop('SMS_TAG_WIDGET_INITIAL_STATE_UNVERIFIED', owner='recognition')
         opened_here = not entry['expanded']
         if opened_here:
-            if (await self.protect() != document or
-                    await observed_node(self.browser, entry['selector']) != identity):
+            if await self.protect() != document:
                 raise V2Stop('SMS_TAG_WIDGET_BINDING_CHANGED', owner='browser', unsafe=True)
+            if await observed_node(self.browser, entry['selector']) != identity:
+                raise V2Stop('SMS_TAG_WIDGET_BINDING_CHANGED', owner='recognition', unsafe=self.terminal)
             await self.prepare_tag_picker('open', lambda: locator.click(timeout=3000))
         for attempt in range(6):
             facts, current = await self.snapshot()
@@ -2485,7 +2524,8 @@ class SMSExecutor:
                     or await observed_node(self.browser, entry['selector']) != identity
                     or await observed_node(self.browser, entry['group']) != group
                     or await observed_node(self.browser, entry['grid']) != grid):
-                raise V2Stop('SMS_TAG_WIDGET_BINDING_CHANGED', owner='browser', unsafe=True)
+                unsafe = current != document or tag.get('selected_count') != 0 or self.terminal
+                raise V2Stop('SMS_TAG_WIDGET_BINDING_CHANGED', owner='browser' if unsafe else 'recognition', unsafe=unsafe)
             if tag['option']['enabled'] or attempt == 5:
                 self.browser.trace.agent_event('sms_tag_action_checks', role='doer', stage='setup',
                     binding_checks={**facts['tag_checks'], 'target_fresh': True})
@@ -2517,7 +2557,9 @@ class SMSExecutor:
                 or await observed_node(self.browser, entry['grid']) != grid
                 or await observed_node(self.browser, tag['popup']) != popup_identity
                 or await observed_node(self.browser, tag['option']['selector']) != option_identity):
-            raise V2Stop('SMS_TAG_EXISTING_OPTION_BINDING_CHANGED', owner='browser', unsafe=True)
+            unsafe = current != document or fresh['fields'].get('tag', {}).get('selected_count') != 0 or self.terminal
+            raise V2Stop('SMS_TAG_EXISTING_OPTION_BINDING_CHANGED', owner='browser' if unsafe else 'recognition', unsafe=unsafe)
+        await self.begin_tag_diagnostics(fresh, document, tag['option']['selector'])
         await self.write(lambda: option.click(timeout=3000), dispatch_kind='TAG_SELECTION_PERSISTENCE_UNVERIFIED',
                          interaction='tag_owned_option')
         self.tag_preparation = None
@@ -2595,6 +2637,11 @@ class SMSExecutor:
                 or tuple(await self.browser.page.evaluate('[scrollX,scrollY]')) != shot['scroll']
                 or await self.browser.page.evaluate(expression) != hit or monotonic() - shot['captured'] > 20):
             return {'ok': False, 'code': 'SMS_TAG_SCREENSHOT_STALE'}
+        await self.begin_tag_diagnostics(facts, document, hit['target'])
+        if (await self.browser.page.evaluate(expression) != hit
+                or tuple(await self.browser.page.evaluate('[scrollX,scrollY]')) != shot['scroll']
+                or monotonic() - shot['captured'] > 20):
+            return {'ok': False, 'code': 'SMS_TAG_SCREENSHOT_STALE'}
         await self.write(lambda: self.browser.page.click(x, y), dispatch_kind='TAG_SELECTION_PERSISTENCE_UNVERIFIED',
                          interaction='tag_visual')
         self.tag_preparation = None
@@ -2605,6 +2652,7 @@ class SMSExecutor:
         from modules.sms.tags import tag_popup_target
 
         self.tag_screenshot = None
+        self.tag_recovery_operation = None
         facts, document = await self.snapshot()
         entry = facts['fields'].get('tag', {})
         if entry.get('matched'):
@@ -2618,7 +2666,10 @@ class SMSExecutor:
         expression = tag_popup_target(entry['popup'], self.payload.tag)
         hit = await self.browser.page.evaluate(expression)
         if hit['status'] != 'EXACT_ADD':
-            return self.blocked_field('select_sms_tag_dom', 'tag', 'SMS_TAG_DOM_ADD_TARGET_UNVERIFIED', {})
+            return self.blocked_field('select_sms_tag_dom', 'tag', 'SMS_TAG_DOM_ADD_TARGET_UNVERIFIED',
+                                      {'dispatch_status': 'NOT_DISPATCHED',
+                                       'failed_predicate': hit.get('status'),
+                                       'binding_checks': facts.get('tag_checks', {})})
         nodes = (entry['selector'], entry['grid'], entry['group'], entry['popup'], hit['row'], hit['target'])
         identities = {selector: await observed_node(self.browser, selector) for selector in nodes}
         target, identity = await self.locator({'enabled': True, 'selector': hit['target']}, document)
@@ -2629,6 +2680,7 @@ class SMSExecutor:
         for selector, prior in identities.items():
             if await observed_node(self.browser, selector) != prior:
                 raise V2Stop('SMS_TAG_EXISTING_OPTION_BINDING_CHANGED', owner='browser', unsafe=True)
+        await self.begin_tag_diagnostics(current, document, hit['target'])
         await self.write(lambda: target.click(timeout=3000), dispatch_kind='TAG_SELECTION_PERSISTENCE_UNVERIFIED',
                          interaction='tag_dom')
         self.tag_preparation = None
@@ -2647,6 +2699,33 @@ class SMSExecutor:
         self.browser.trace.agent_event('sms_tag_picker_preparation', role='doer', stage='setup', action=action)
 
     async def confirm_write(self, field):
+        if field == 'tag':
+            # Poll the independently observed selected state, with an elapsed
+            # deadline rather than a fixed number of transport round trips.
+            deadline = monotonic() + 5
+            matched = 0
+            sample = 0
+            try:
+                while True:
+                    facts, _ = await self.snapshot()
+                    sample += 1
+                    selected = facts['fields'].get(field, {}).get('matched') is True
+                    self.browser.trace.agent_event('sms_tag_selection_evidence', role='observer', stage=self.stage,
+                        field='tag', checkpoint='readback', dispatch_status='DISPATCHED', sample=sample,
+                        predicate='EXACT_OWNED_SELECTED_CHIP', matched=selected,
+                        binding_checks=facts.get('tag_checks', {}))
+                    matched = matched + 1 if selected else 0
+                    if matched >= 2:
+                        break
+                    if monotonic() >= deadline:
+                        break
+                    await asyncio.sleep(min(.2, max(0, deadline - monotonic())))
+            finally:
+                await self.finish_tag_diagnostics()
+            if matched >= 2:
+                self.terminal = False
+                return
+            raise V2Stop('SMS_WRITE_READBACK_MISMATCH', owner='observer', unsafe=True)
         for attempt in range(6):
             facts, _ = await self.snapshot()
             if facts['fields'].get(field, {}).get('matched') is True:
@@ -2655,6 +2734,16 @@ class SMSExecutor:
             if attempt < 5:
                 await asyncio.sleep(.2)
         raise V2Stop('SMS_WRITE_READBACK_MISMATCH', owner='observer', unsafe=True)
+
+    async def begin_tag_diagnostics(self, facts, document, target):
+        from modules.sms.tags import begin_tag_diagnostics
+
+        await begin_tag_diagnostics(self, facts, document, target)
+
+    async def finish_tag_diagnostics(self):
+        from modules.sms.tags import finish_tag_diagnostics
+
+        await finish_tag_diagnostics(self)
 
     async def find_template(self, facts, document):
         """Open and search the owned gallery before binding the exact Template card."""
@@ -2965,7 +3054,7 @@ class SMSExecutor:
                     description='Read a privacy-filtered screenshot of the currently verified Audience scope.'),
                 StructuredTool.from_function(coroutine=self.select_tag_dom, name='select_sms_tag_dom',
                     args_schema=EmptyArguments,
-                    description='Select the approved tag using the exact visible DOM label and separate + inside the owned searched popup. Does not use option roles.'),
+                    description='Select the approved tag using the exact visible DOM label and separate + inside the owned searched popup. Does not use option roles or require a browser reference. After a retry-safe owned-option miss, attempt this distinct binding once. If the exact label and plus cannot be proven it performs no selection and reports the failed predicate.'),
                 StructuredTool.from_function(coroutine=self.view_tag_popup, name='view_sms_tag_popup',
                     args_schema=EmptyArguments, response_format='content_and_artifact',
                     description='Read a privacy-filtered crop of the owned, searched Add tags popup in Setup.'),

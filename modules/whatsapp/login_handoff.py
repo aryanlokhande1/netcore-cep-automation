@@ -7,6 +7,7 @@ from deep_agents.live_tools import LiveBrowserTools, LoginCompletionGate
 class SupervisedLoginCompletionGate(LoginCompletionGate):
     @hook_config(can_jump_to=['end'])
     async def abefore_model(self, state, runtime):
+        self.login_tools.require_launch_authorization()
         if self.login_tools.supervised_submission_completed():
             self.login_tools.browser.trace.agent_event('login_doer_yielded_for_confirmation',
                                                        role='controller')
@@ -16,6 +17,15 @@ class SupervisedLoginCompletionGate(LoginCompletionGate):
 
 class HandoffLoginTools(LiveBrowserTools):
     supervised_confirmation = False
+
+    def require_launch_authorization(self):
+        grant = getattr(self.browser, 'launch_grant', None)
+        if grant is not None:
+            grant.require_unexpired()
+
+    async def submit(self, account_reference, username_reference, password_reference, submit_reference):
+        self.require_launch_authorization()
+        return await super().submit(account_reference, username_reference, password_reference, submit_reference)
 
     def completion_middleware(self):
         if self.supervised_confirmation:

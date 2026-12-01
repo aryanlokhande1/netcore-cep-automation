@@ -1660,6 +1660,10 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
     phase2_sms = sms_launch and getattr(args, 'phase2_sms', False)
     rcs_launch = getattr(args, 'command', None) == 'rcs' and after_dashboard_handoff is not None
     supervised_campaign = phase2_sms or rcs_launch
+    autonomous_campaign = getattr(args, 'autonomous_campaign', False)
+    launch_grant = getattr(args, 'launch_grant', None)
+    if autonomous_campaign and (not supervised_campaign or launch_grant is None):
+        raise ConfigurationError('Autonomous campaign requires a validated exact launch grant')
     if phase2_sms:
         from modules.sms.workflow import phase2_provider_usage as role_usage
     else:
@@ -1708,7 +1712,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
             args.manual_form_test = args.page1_through_audience = args.through_schedule = True
             args.one_approval_draft = args.save_schedule_draft = args.preview_draft_validation = True
     validate_human_assisted_authorization(args,24)
-    if not unattended and not sys.stdin.isatty():
+    if not unattended and not autonomous_campaign and not sys.stdin.isatty():
         raise ConfigurationError('Human-assisted diagnostic requires an interactive VS Code terminal')
     review_seconds=getattr(args,'operator_review_seconds',300)
     session_seconds=getattr(args,'session_seconds',900)
@@ -2039,6 +2043,9 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         budget.teacher_reserve_output=slots*settings.teacher_output
     browser=StagehandClient(config,OriginPolicy(set(permit.origins)),trace,
         fixture=False,evidence=evidence,live_permit=permit)
+    if autonomous_campaign:
+        launch_grant.require_unexpired()
+        browser.launch_grant = launch_grant
     # Match standalone Login verification for an ordinary reviewed document.
     # Alternative resource contracts still require current passive evidence.
     browser.evidence_review = not operator_confirmed_mode and (
@@ -2426,6 +2433,20 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 raise V2Stop('HUMAN_ACTION_REQUIRED', owner='authentication', unsafe=True)
             if error and error not in LOGIN_RESOURCE_STOPS:
                 raise login_execution_stop(login_result)
+            if autonomous_campaign:
+                from browser.protected_tabs import bind_confirmed_primary_tab
+                from modules.login.autonomous import verify_autonomous_login
+                binding = bind_confirmed_primary_tab(browser, route_allowed=operator_tenant_route_allowed)
+                proof = await verify_autonomous_login(browser, binding, launch_grant)
+                context.update(operator_tab=binding, session_safe=True, doer_requested=True,
+                    verification=proof['verification'], autonomous_authenticated=True,
+                    source_context=source_identity(proof['page_context']), source_url=await browser.page.url(),
+                    last_verified_step='LOGIN_INDEPENDENTLY_VERIFIED')
+                trace.agent_event('login_verification', role='observer', **proof)
+                if after_dashboard_handoff is not None:
+                    after_dashboard_handoff.launch_grant = launch_grant
+                    after_dashboard_handoff.autonomous_campaign = True
+                return
             await confirm_operator_tenant()
             return
         if browser.page is None or browser.guard is None or browser.guard.failed or browser.guard.blocking_hosts:
@@ -2695,7 +2716,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 login_task = DEFAULT_TASK
                 if supervised_campaign:
                     login_task = ('Use the approved Login skill and trusted broker for one Netcore sign-in submission. '
-                                  'The controller checks the protected current browser and asks the operator to confirm Login and tenant.')
+                                  + ('The controller independently verifies the protected authenticated tenant.' if autonomous_campaign else
+                                   'The controller checks the protected current browser and asks the operator to confirm Login and tenant.'))
                 elif login_doer_required:
                     login_task += (' Once the single sign-in submission reaches the Netcore application, '
                                    'finish the Login Doer and report independent evidence accurately. '
@@ -2721,7 +2743,9 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         route=human_assisted_route(observation,
             diagnostic_consent=context['diagnostic_consent'],
             session_safe=context['session_safe'])
-        if operator_confirmed_mode and context.get('operator_tab') is not None:
+        if autonomous_campaign and context.get('autonomous_authenticated') is True:
+            route='VERIFIED'
+        elif operator_confirmed_mode and context.get('operator_tab') is not None:
             route='OPERATOR_CONFIRMED'
         if route=='VERIFIED' and not context['doer_requested']:
             route='VERIFIED_ONLY'
@@ -2751,12 +2775,14 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         if dashboard_handoff_only:
             from browser.inspection import inspection_hold
             binding = context.get('operator_tab')
-            if route != 'OPERATOR_CONFIRMED' or binding is None:
+            if route != ('VERIFIED' if autonomous_campaign else 'OPERATOR_CONFIRMED') or binding is None:
                 raise V2Stop('DASHBOARD_TENANT_CONFIRMATION_REQUIRED', owner='authorization')
             await binding.require_current(browser)
             if after_dashboard_handoff is not None:
                 context['failure_stage'] = 'dashboard_handoff_callback'
                 usage_start = len(trace.model_diagnostics)
+                if autonomous_campaign:
+                    await launch_grant.require(browser, binding, launch_grant.digest, launch_grant.attempt_id)
                 evidence = await after_dashboard_handoff(browser, binding, artifact_dir, settings=settings, budget=budget,
                                                          task_request_limit=caps['task'])
                 if evidence.get('task_doer_invoked'):
@@ -2767,7 +2793,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                     context['candidate_result'] = evidence['teacher_review'].get('candidate')
                 context['dashboard_handoff_evidence'] = evidence
                 context['last_verified_step'] = evidence['last_verified_step']
-                return {'status': evidence['status'], 'route': route, 'authentication_verified': False,
+                return {'status': evidence['status'], 'route': route, 'authentication_verified': autonomous_campaign,
                         'task_doer_invoked': bool(evidence.get('task_doer_invoked')), 'persistence_allowed': False,
                         **({'failure': evidence['failure']} if supervised_campaign and evidence.get('failure') else {})}
             seconds = min(300, int(human_assisted_remaining_seconds(session_seconds, context['started'])))
@@ -3932,7 +3958,7 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         'login_verification':context.get('verification','NOT_OBSERVED'),
         'login_gate_status':context.get('gate_status',{}),
         'evidence_configuration':evidence_status,
-        'login_mode': 'unattended' if unattended else 'operator_confirmed' if operator_confirmed_mode else 'operator' if operator_login else 'doer',
+        'login_mode': 'autonomous_campaign' if autonomous_campaign else 'unattended' if unattended else 'operator_confirmed' if operator_confirmed_mode else 'operator' if operator_login else 'doer',
         'unattended_action': unattended.action if unattended else None,
         'last_verified_step': (context['last_verified_step'] if context.get('last_verified_step') in
                                {'ALL_SETUP_FIELDS_VERIFIED','AUDIENCE_VISIBLE','AUDIENCE_FIELDS_VERIFIED',

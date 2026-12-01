@@ -38,10 +38,10 @@ def test_historical_corruption_blocks(tmp_path, change):
              "payload_sha256": "b"*64, "independent_attempt_id": str(uuid4())}
     reservation = {"independent_attempt_id": claim["independent_attempt_id"], "payload_sha256": "b"*64,
                    "tenant": "bajajfinservmarket", "campaign_name": "25nov_sms_final_testing", "create_url": "approved"}
-    sealed = {"run_id": "a"*32, "payload_sha256": "b"*64, "failure": {"code": "SMS_WRITE_READBACK_MISMATCH"}}
+    sealed = {"run_id": "a"*32, "payload_sha256": "b"*64, "failure": {"owner": "observer", "code": "SMS_WRITE_READBACK_MISMATCH"}}
     outcome = {"run_id": "a"*32, "payload_sha256": "b"*64, "independent_attempt_id": claim["independent_attempt_id"],
                "cleanup": "CLOSED_AND_PROFILE_REMOVED", "failure": {"owner": "observer", "code": "SMS_WRITE_READBACK_MISMATCH"},
-               "dashboard_handoff_evidence": {"payload_approval": {"accepted": True, "duplicate_uncertainty_accepted": True, **reservation},
+               "dashboard_handoff_evidence": {"failure": {"owner": "observer", "code": "SMS_WRITE_READBACK_MISMATCH"}, "payload_approval": {"accepted": True, "duplicate_uncertainty_accepted": True, **reservation},
                  "attempt_evidence": {"file": "sms-attempt-evidence.json", "sha256": sha256(json.dumps(sealed).encode()).hexdigest()}}}
     summary = {"cleanup_diagnostic": {"state": "CONFIRMED", "process_exit_confirmed": True, "profile_removed": True, "transport_closed": True}}
     if change == "digest": outcome["payload_sha256"] = "c"*64
@@ -126,11 +126,12 @@ async def test_reserialized_renewed_payload_cannot_bypass_exact_grant(tmp_path):
         await run(args)
 
 
-def test_named_predecessor_does_not_bypass_later_incomplete_or_security_stop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", [".reserved", ".json"])
+def test_named_predecessor_does_not_bypass_later_incomplete_or_security_stop(tmp_path, monkeypatch, suffix):
     from modules.sms import eligibility
     monkeypatch.setattr(eligibility, 'PRIVATE_STATE', tmp_path)
     folder = tmp_path / 'sms-preview/independent-attempts'; folder.mkdir(parents=True)
-    later = folder / (str(uuid4()) + '.reserved')
+    later = folder / (str(uuid4()) + suffix)
     later.write_text(json.dumps({'payload_sha256': eligibility.APPROVED_DIGEST, 'campaign_name': '25nov_sms_final_testing'}))
     verified = []
     def link(path, **kwargs):

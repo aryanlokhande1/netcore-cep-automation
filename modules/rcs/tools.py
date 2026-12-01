@@ -173,6 +173,9 @@ class CampaignTools:
         return self.observer.stage
 
     async def protect(self):
+        grant = getattr(self, 'launch_grant', None)
+        if grant is not None:
+            grant.require_unexpired()
         return await self.observer.protect(allow_source=self.transition_source)
 
     def event(self, action, **details):
@@ -214,6 +217,13 @@ class CampaignTools:
             picker = picker_state.get(remaining[0], {})
             if blocker and blocker.get('field') == remaining[0] and picker.get('expanded') is False:
                 recommendation = {'tool': 'rcs_picker', 'arguments': {'field': remaining[0], 'step': 'keyboard_open'}}
+        if self.stage == 'schedule' and current.get('visible') and current.get('fields', {}).get('send_later') is True and current.get('fields', {}).get('ttl') is not True:
+            attempted = {event.get('arguments', {}).get('approach') for event in self.events
+                         if event.get('stage') == self.stage and event.get('action') == 'observe_rcs'
+                         and event.get('arguments', {}).get('focus') == 'ttl'}
+            approach = next((mode for mode in ('dom', 'accessibility') if mode not in attempted), None)
+            recommendation = ({'tool': 'observe_rcs', 'arguments': {'approach': approach, 'focus': 'ttl'}}
+                              if approach and not self.stop and not self.pending else None)
         return {'stage': self.stage, 'page_visible': bool(current.get('visible')), 'ready_to_advance': ready,
                 'verified': verified, 'remaining': remaining, 'summary_conflicts': conflicts,
                 'picker_state': picker_state, 'last_unresolved_failure': blocker,
@@ -251,7 +261,11 @@ class CampaignTools:
                 self.record_strategy_application(args['field'], 'verified_composed_field')
             if outcome.get('ok') is False:
                 self.last_tool_failure = {'stage': stage, 'tool': name, 'field': args.get('field'),
-                                          'code': outcome.get('code')}
+                                          'code': outcome.get('code'),
+                                          'approved_field': args.get('field'),
+                                          'failed_sub_operation': 'preserve_default_ttl' if str(outcome.get('code', '')).startswith('RCS_TTL_') else name,
+                                          'dispatch_status': 'OUTCOME_UNVERIFIED' if self.pending else 'NOT_DISPATCHED',
+                                          'supported_alternatives': [{'tool':'observe_rcs', 'arguments':{'approach':mode, 'focus':'ttl'}} for mode in ('dom','accessibility')] if str(outcome.get('code', '')).startswith('RCS_TTL_') else []}
             elif self.last_tool_failure and self.last_tool_failure.get('field') == args.get('field'):
                 self.last_tool_failure = None
             trace.agent_event('rcs_tool_finished', role='doer', tool=name, arguments=args, stage=stage, source=source,
@@ -271,7 +285,9 @@ class CampaignTools:
                 if self.schedule_rejected_calls >= 2:
                     self.stop = {'ok':False,'code':'RCS_SCHEDULE_REPEATED_REJECTED_CALL',
                                  'owner':'recognition','terminal':True,'retry_safe':not self.pending}
+                    self.event(name, arguments=args, **self.stop, rejected_before_dispatch=True)
                     return self.stop
+            self.event(name, arguments=args, ok=False, code=code, rejected_before_dispatch=True)
             return {'ok':False,'code':code,'stage':self.stage}
         if (self.stage == 'entry') != (name == 'open_rcs_campaign'):
             return rejected('RCS_TOOL_OUTSIDE_STAGE')
@@ -291,6 +307,13 @@ class CampaignTools:
                                       or (args['gesture'] != 'wheel' and not args['screenshot_id'])):
             return rejected('RCS_UNSUPPORTED_POINTER_ARGUMENTS')
         signature = (self.stage, self.control_revision, name, tuple(sorted(args.items())))
+        if (signature in self.failures and str(self.failures[signature]).startswith('RCS_TTL_')
+                and name == 'set_rcs_field' and field == 'schedule' and not self.pending):
+            current = await self.read()
+            if current.get('fields', {}).get('ttl') is True and self.observer.original_ttl is not None:
+                # A newly verified prerequisite resolves this pre-dispatch miss.
+                # Retain every other failure and all uncertain-write boundaries.
+                del self.failures[signature]
         if signature in self.failures:
             return rejected('RCS_REPEAT_REQUIRES_DISTINCT_APPROACH')
         try:
@@ -326,7 +349,12 @@ class CampaignTools:
                 self.stop = result
         if isinstance(result, list):
             return result
-        self.event(name, arguments=args, **{key: result[key] for key in ('ok', 'code', 'field') if key in result})
+        causal = {}
+        if field and result.get('ok') is False:
+            causal = {'approved_field': field,
+                      'failed_sub_operation': 'preserve_default_ttl' if str(result.get('code', '')).startswith('RCS_TTL_') else name,
+                      'dispatch_status': 'OUTCOME_UNVERIFIED' if self.pending else 'NOT_DISPATCHED'}
+        self.event(name, arguments=args, **{key: result[key] for key in ('ok', 'code', 'field') if key in result}, **causal)
         return {'stage': self.stage, **result}
 
     async def read(self):
@@ -512,19 +540,25 @@ class CampaignTools:
                     facts['focus_diagnostics']['code'] = error.code
         if focus == 'ttl':
             facts['diagnostic_source'] = 'owned_ttl_dom'
-        if approach == 'accessibility' and focus != 'ttl':
+        if approach == 'accessibility':
             sample, document = await self.observer.sample()
             ax = await self.browser.guard.send('Accessibility.getFullAXTree', {'depth': 12}, document[1])
             if await self.protect() != document:
                 raise V2Stop('RCS_ACCESSIBILITY_DOCUMENT_CHANGED', owner='browser', unsafe=True)
             approved = {label.casefold() for spec in FIELDS.values() for label in spec.labels}
-            approved |= {'next step', 'save and preview', 'apply', 'discard', 'summary', 'preview'}
+            approved |= {'next step', 'save and preview', 'apply', 'discard', 'summary', 'preview',
+                         'specific date and time', 'expiry date and time', 'expiry date', 'expiry time',
+                         'specify date and time'}
             known = []
             for node in ax.get('nodes', []):
                 name = node.get('name', {}).get('value', '')
                 if not node.get('ignored') and isinstance(name, str) and name.casefold().rstrip(' :*') in approved:
                     known.append({'role': node.get('role', {}).get('value'), 'name': name})
             facts['accessibility'] = known[:32]
+            if focus == 'ttl':
+                facts['diagnostic_source'] = 'owned_ttl_dom_with_accessibility'
+                # AX confirms semantic presence only. DOM ownership and full
+                # actual expiry readback remain the independent write gate.
             facts['action_display'] = {key: value['rect'] for key, value in sample['fields'].items() if value['target']}
             self.event('accessibility', facts=facts)
         signature = (self.stage, approach, json.dumps(facts, sort_keys=True))
@@ -949,6 +983,11 @@ class CampaignTools:
                 await monitor.close()
 
     async def handoff_obstruction(self, original, expected_fields):
+        if getattr(self, 'autonomous_mode', False):
+            self.event('transition_autonomous_stop', dispatch_status='OUTCOME_UNVERIFIED' if self.pending else 'NOT_DISPATCHED',
+                       operator_assistance_permitted=False)
+            raise V2Stop('RCS_DISPATCH_OUTCOME_UNVERIFIED' if self.pending else 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED',
+                         owner='uncertain_write' if self.pending else 'recognition', unsafe=True)
         from browser.operator_console import OperatorConsole
 
         obstruction = self.transition_obstruction or {}
@@ -1246,7 +1285,7 @@ class CampaignTools:
         entries = (
             ('open_rcs_campaign', EmptyArguments, self.open, 'At entry only, open the exact granted RCS Setup URL.'),
             ('observe_rcs', ObserveArgs, self.observe, 'Inspect RCS DOM or sanitized accessibility. Schedule supports focus=send_later, schedule or ttl independently of screenshot availability. TTL focus returns owned DOM diagnostics; TTL visual focus is unsupported. Visual privacy restrictions remain required. TTL is never writable.'),
-            ('set_rcs_field', FieldArgs, self.set_field, 'Set a current-stage field to its approved value with Observer readback. Send later uses bounded pre-dispatch DOM rebinding then an independent accessibility binding. Only after safe autonomous exhaustion may one scoped Schedule operator handoff select Send later and apply the approved date/time, retaining verified default TTL. The Doer owns Save and Preview afterward. Never retry an uncertain dispatch.'),
+            ('set_rcs_field', FieldArgs, self.set_field, 'Set a current-stage field to its approved value with Observer readback. Send later uses bounded pre-dispatch DOM rebinding then an independent accessibility binding. When operator assistance is authorized, only after safe autonomous exhaustion may one scoped Schedule operator handoff select Send later and apply the approved date/time, retaining verified default TTL. The Doer owns Save and Preview afterward. Never retry an uncertain dispatch.'),
             ('rcs_picker', PickerArgs, self.picker, 'Inspect, open, keyboard_open, search, select or dismiss a current-stage owned picker. Keyboard open needs an independently closed combobox.'),
             ('advance_rcs', EmptyArguments, self.advance, 'Verify the current stage, then advance once and verify the destination.'),
             ('rcs_pointer', PointerArgs, self.pointer, 'Wheel in the current viewport. A fresh screenshot is required to move, hover, or click an approved picker opener or GA switch.'),

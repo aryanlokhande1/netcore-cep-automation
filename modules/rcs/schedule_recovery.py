@@ -223,6 +223,11 @@ class ScheduleRecovery:
 
     async def handoff(self):
         tools = self.tools
+        if getattr(tools, 'autonomous_mode', False):
+            tools.event('schedule_autonomous_stop', dispatch_status='OUTCOME_UNVERIFIED' if tools.pending else 'NOT_DISPATCHED',
+                        approaches=list(self.approaches), operator_assistance_permitted=False)
+            raise V2Stop('RCS_DISPATCH_OUTCOME_UNVERIFIED' if tools.pending else 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED',
+                         owner='uncertain_write' if tools.pending else 'recognition', unsafe=True)
         if self.handoff_used or tools.pending:
             raise V2Stop('RCS_SCHEDULE_RECOVERY_EXHAUSTED', owner='recognition', unsafe=True)
         deadline = getattr(tools, 'tool_deadline', None)

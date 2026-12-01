@@ -68,6 +68,96 @@ def tag_popup_target(popup, value, *, point=None):
     return TAG_POPUP_TARGET.replace('ARGS', json.dumps(arguments))
 
 
+# Diagnostic listeners never prevent or synthesize events. They retain only
+# approved-value comparisons and bounded widget structure, never customer text.
+TAG_DIAGNOSTICS = r'''(s=>{
+ const key=Symbol.for('netcore.sms.tag.diagnostics');
+ window[key]?.close();
+ const group=document.querySelector(s.group),grid=document.querySelector(s.grid),
+       popup=document.querySelector(s.popup),target=document.querySelector(s.target),
+       input=document.querySelector(s.input);
+ if(!group?.contains(grid)||!group.contains(input)||!popup?.contains(target))return null;
+ const visible=n=>!!n&&n.getClientRects().length>0&&getComputedStyle(n).visibility==='visible';
+ const text=n=>String(n?.innerText??'').replace(/\s+/g,' ').trim();
+ const shape=n=>({tag:n?.localName??null,role:['option','button','combobox','grid','row'].includes(n?.getAttribute('role'))?
+   n.getAttribute('role'):null});
+ const state=()=>{
+   const chips=[...group.querySelectorAll('mat-chip-grid mat-chip-row,mat-chip-grid mat-chip,mat-chip-grid mat-chip-option')].filter(visible);
+   return {selected_chip_count:chips.length,grid_connected:grid.isConnected,
+     exact_visible_label_count:chips.filter(chip=>{
+       const labels=[...chip.querySelectorAll('.mat-mdc-chip-action-label,.mdc-evolution-chip__text-label')].filter(visible);
+       return labels.length?labels.every(n=>text(n)===s.value):text(chip)===s.value;
+     }).length,popup_visible:visible(popup),expanded:input.getAttribute('aria-expanded')==='true',
+     query_matches_payload:input.value===s.value};
+ };
+ const history=[state()];let truncated=false;
+ const sample=()=>{
+   const now=state();if(JSON.stringify(now)===JSON.stringify(history.at(-1)))return;
+   if(history.length<16)history.push(now);else truncated=true;
+ };
+ const clicks=[];
+ const click=event=>{
+   if(!popup.contains(event.target))return;
+   if(clicks.length<2)clicks.push({...shape(event.target),bound_target_hit:target===event.target||target.contains(event.target),
+     target_is_row:target.getAttribute('role')==='option',x:Math.round(event.clientX),y:Math.round(event.clientY),trusted:event.isTrusted});
+ };
+ const observer=new MutationObserver(sample);
+ observer.observe(group,{childList:true,subtree:true,characterData:true,attributes:true,
+   attributeFilter:['aria-selected','aria-expanded','class','hidden']});
+ window.addEventListener('click',click,true);
+ const close=()=>{sample();observer.disconnect();window.removeEventListener('click',click,true);
+   delete window[key];return {states:history,clicks,truncated};};
+ window[key]={close};
+ return {...shape(target),target_is_row:target.getAttribute('role')==='option'};
+})(ARGS)'''
+
+
+async def begin_tag_diagnostics(executor, facts, document, target):
+    tag = facts['fields']['tag']
+    selectors = [tag[key] for key in ('selector', 'group', 'grid', 'popup')] + [target]
+    identities = {selector: await observed_node(executor.browser, selector) for selector in selectors}
+    if await executor.protect() != document:
+        raise V2Stop('SMS_TAG_EVIDENCE_CHANGED', owner='browser', unsafe=True)
+    config = dict(input=tag['selector'], group=tag['group'], grid=tag['grid'], popup=tag['popup'],
+                  target=target, value=executor.payload.tag)
+    shape = await executor.browser.page.evaluate(TAG_DIAGNOSTICS.replace('ARGS', json.dumps(config)))
+    if await executor.protect() != document or any([
+            await observed_node(executor.browser, selector) != identity for selector, identity in identities.items()]):
+        raise V2Stop('SMS_TAG_EVIDENCE_CHANGED', owner='browser', unsafe=True)
+    if shape is None:
+        raise V2Stop('SMS_TAG_DIAGNOSTIC_TARGET_UNBOUND', owner='recognition')
+    executor.tag_diagnostic_document = document
+    executor.browser.trace.agent_event('sms_tag_selection_evidence', role='observer', stage='setup', field='tag',
+        checkpoint='before_dispatch', dispatch_status='NOT_DISPATCHED', target_identity={**shape,
+            'backend_node_id': identities[target][-1]}, predicate='EXACT_OWNED_SELECTED_CHIP',
+        binding_checks={**facts.get('tag_checks', {}), 'query_matches_payload': tag.get('query_matches_payload'),
+                        'selected_count': tag.get('selected_count')})
+
+
+async def finish_tag_diagnostics(executor):
+    document = getattr(executor, 'tag_diagnostic_document', None)
+    if document is None:
+        return
+    executor.tag_diagnostic_document = None
+    if await executor.protect() != document:
+        raise V2Stop('SMS_TAG_EVIDENCE_CHANGED', owner='browser', unsafe=True)
+    try:
+        history = await executor.browser.page.evaluate(
+            "window[Symbol.for('netcore.sms.tag.diagnostics')]?.close() ?? null")
+    except (V2Stop, PermissionError):
+        raise
+    except Exception as error:
+        history = None
+        gap = getattr(error, 'code', type(error).__name__)
+    else:
+        gap = 'SMS_TAG_TRANSIENT_HISTORY_UNAVAILABLE' if history is None else None
+    if await executor.protect() != document:
+        raise V2Stop('SMS_TAG_EVIDENCE_CHANGED', owner='browser', unsafe=True)
+    executor.browser.trace.agent_event('sms_tag_selection_evidence', role='observer', stage='setup', field='tag',
+        checkpoint='after_dispatch', dispatch_status=(getattr(executor, 'tag_dispatch', None) or {}).get('dispatch_status', 'NOT_DISPATCHED'),
+        tag_history=history, diagnostic_gap=gap)
+
+
 TAG_REGION = r'''(rootSelector => {
  const root=document.querySelector(rootSelector);
  if(!root) return {anchor_count:0, controls:[], region:null};

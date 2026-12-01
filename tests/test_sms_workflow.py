@@ -148,6 +148,8 @@ FIXTURE = r'''(payload=>{
      let option=payload.child_tag_action
        ? `<mat-option role="option"><span>${el('tag')}</span><button type="button" data-action="tag-pick">+</button></mat-option>`
        : `<mat-option role="option" data-action="tag-pick">${el('tag')}</mat-option>`;
+     if(payload.glyph_tag)option=`<mat-option role="option" style="display:block;width:300px;height:40px">
+       <span>${el('tag')}</span><mat-icon data-action="tag-pick" style="display:inline-block;margin-left:220px">add</mat-icon></mat-option>`;
      if(payload.dom_tag)option=`<div style="height:40px"><span>Test</span><button
        style="position:absolute;left:80px;top:6px;width:20px" type="button" data-action="prohibited">+</button></div>
        <div style="height:40px"><span>${el('tag')}</span><button

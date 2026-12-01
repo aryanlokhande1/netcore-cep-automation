@@ -177,6 +177,7 @@ async def test_ttl_observation_rejects_other_stages_before_browser_access():
     obj.observer = SimpleNamespace(stage='setup')
     obj.stop = None
     obj.schedule_rejected_calls = 0
+    obj.event = lambda *args, **kwargs: None
     async def forbidden(**kwargs): raise AssertionError('browser invoked')
     result = await obj.invoke('observe_rcs', forbidden, {'approach':'dom', 'focus':'ttl'})
     assert result['code'] == 'RCS_VISUAL_FOCUS_OUTSIDE_SCOPE'

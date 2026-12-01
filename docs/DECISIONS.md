@@ -1,5 +1,12 @@
 # Architecture decisions
 
+## Autonomous normal execution amendment, 30 November 2026
+
+- The operator explicitly replaces routine Login/tenant and redundant payload terminal confirmation in selected autonomous SMS/RCS launches with an exact, expiring payload/attempt/tenant/channel grant and independent protected DOM/AX Login verification. The original supervised and diagnostic capabilities remain selectable; WhatsApp is kept compatible without migrating its campaign architecture.
+- Positive independent verification requires actual current semantic application, tenant and navigation evidence with protected origin/route/ownership and security checks. Sanitized historical runs lacking those observations are not promoted to authenticated proof. Do not invent selectors, endpoints or reviewed evidence files. Missing proof stops precisely.
+- Autonomous mode never falls back to individual field assistance. Recovery exhaustion seals useful evidence, cleans up owned resources and routes to the existing Teacher; it does not authorize new attempts or uncertain retries.
+- This assignment permits local engineering checks only. Delivery actions remain prohibited. Both exact approved payloads retain 1 December 2026, 16:00 Asia/Kolkata, with no automatic renewal.
+
 - Phase 1 migrates persistent state and records the target. Phase 2 implements it. Phase 3 supplies live SMS evidence under separate authorization.
 - Preserve the existing browser stack, trusted Login, and approved WhatsApp execution behavior. Reuse the existing graph and version registry when consolidating SMS execution.
 - LangGraph automatically conducts up to three authorized iterations and owns orchestration, authorization, lifecycle and failure routing. A single continuous Campaign Doer per iteration owns all normal navigation and interactions through MCP. Observer verifies independently.

@@ -2,6 +2,12 @@
 
 This is the approved target for Phase 2. See [implementation status](IMPLEMENTATION_STATUS.md) for the current behavior and saved evidence, and [MCP contract](MCP_CONTRACT.md) for capability boundaries. Phase 1 changes storage and documentation only.
 
+## Autonomous SMS and RCS amendment, 30 November 2026
+
+The second engineering assignment authorizes a separately selected autonomous normal path. An explicit exact-byte payload grant, live/inference authorization, test-draft acceptance and fresh independent attempt identity replace routine terminal Login/payload confirmations. The owned Login Doer remains unchanged; a separate independent capability must establish the protected origin, exact tenant dashboard route, coherent current owned document, actual semantic DOM/AX application and tenant landmarks, and absence of security/authentication negatives. A URL transition or operator confirmation does not satisfy it. Missing landmarks produce a precise authentication failure without a manual fallback or fabricated evidence configuration. The existing reviewed-resource authentication capability remains separate.
+
+The grant is expiring, binds the protected browser and tenant/attempt/channel, and permits only the exact approved campaign through independently verified Preview. Channel dispatch retains current target ownership, fixed payload/readback, claims and uncertain-write gates. Autonomous recovery cannot open an operator assistance console; exhaustion stops with captured predicates for post-cleanup Teacher. Supervised/diagnostic mode retains its explicit operator checkpoints below. WhatsApp retains its existing independently selected pathways.
+
 ## Supervised campaign execution
 
 1. LangGraph owns the authorized iteration loop, lifecycle, approval, failure routing and cleanup. Each iteration opens fresh owned headed Chromium, invokes the existing Login Doer and checks the protected origin, session, tenant and security signals. The operator confirms Login and tenant in that session. Report `OPERATOR_CONFIRMED` and retain the independent `authentication_verified` gate. The supervised route works with `NETCORE_EVIDENCE_FILE` unset.

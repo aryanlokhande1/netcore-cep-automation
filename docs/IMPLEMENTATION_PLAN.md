@@ -2,6 +2,8 @@
 
 Each prompt is a separate authorization boundary. Phase 1 authorized local engineering only. The 29 November 2026 RCS request activates RCS engineering, suspends further SMS work and requires a separate live grant.
 
+The second 30 November assignment reauthorizes targeted SMS engineering alongside RCS TTL/Schedule and shared autonomous Login/launch authorization. It supersedes the routine confirmation requirement only in explicitly selected autonomous SMS/RCS mode. Its scope includes focused tests and local Chromium checks, but prohibits live Netcore execution and runtime paid inference through Codex. See [scoped implementation plan](superpowers/plans/2026-11-30-autonomous-rcs-sms.md). Existing phase acceptance and historical supervision criteria below remain historical baselines; no live autonomous or Preview acceptance follows from local tests.
+
 | Work package | Scope and exit criteria |
 | --- | --- |
 | Prompt 1 | Checkpoint and dependency audit, private state migration, bounded output retention, current configuration audit, authoritative documents and focused offline verification. |

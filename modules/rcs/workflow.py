@@ -30,6 +30,7 @@ from deep_agents.models import openai_model
 from deep_agents.permissions import InferenceBudget, PermissionMiddleware, restrict_harness
 from deep_agents.teacher import create_teacher
 from modules.login.credentials import LocalCredentials
+from modules.login.autonomous import CampaignLaunchGrant
 from modules.rcs.contract import (
     APPROVED_DIGEST, SCHEDULE_RENEWAL_FROM,
     FIRST_ATTEMPT, FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
@@ -135,6 +136,13 @@ class CampaignCompletion(AgentMiddleware):
 
 class Iterations(TypedDict):
     attempts: list[dict]
+
+
+def iteration_login_verified(report, *, autonomous):
+    if autonomous:
+        return (report.get('login_verification') == 'AUTHENTICATED_AND_VERIFIED'
+                and report.get('authentication_verified') is True)
+    return report.get('login_verification') == 'OPERATOR_CONFIRMED'
 
 
 def recorded_budget_stop(record):
@@ -287,6 +295,11 @@ class Attempt:
         self.trace = trace = browser.trace
         self.evidence = evidence = {'iteration': self.number, 'attempt_id': self.attempt_id,
             'payload_sha256': self.digest, 'task_doer_invoked': False, 'last_verified_step': 'OPERATOR_CONFIRMED'}
+        grant = getattr(self, 'launch_grant', None)
+        if grant is not None:
+            await grant.require(browser, binding, self.digest, self.attempt_id)
+            evidence['last_verified_step'] = 'AUTHENTICATED_AND_VERIFIED'
+            evidence['authorization_source'] = 'EXACT_LAUNCH_GRANT'
         if (not tenant_route(await browser.page.url()) or browser.login_submissions != 1
                 or browser.config.headless or not browser.config.incognito):
             raise V2Stop('RCS_LOGIN_SESSION_SCOPE_UNVERIFIED', owner='authorization', unsafe=True)
@@ -307,6 +320,8 @@ class Attempt:
             raise V2Stop('RCS_CONFIRMED_DASHBOARD_UNAVAILABLE', owner='browser', unsafe=True)
         browser.page = page
         self.tools = tools = CampaignTools(browser, campaign_binding, self.payload, self.claim, dashboard=binding)
+        tools.autonomous_mode = grant is not None
+        tools.launch_grant = grant
         tools.loaded_strategy = self.strategy.metadata
         if 'bot_name recovery. Live-observed' in self.strategy.content:
             tools.learned_bot_strategy = evidence['strategy_version']
@@ -386,7 +401,7 @@ class Attempt:
                        'owner': 'uncertain_write' if tools.pending else 'unknown',
                        'retry_safe': not tools.pending}
         evidence.update(status='RCS_PREVIEW_VERIFIED' if tools.preview_verified else failure['code'],
-                        failure=failure, last_verified_step=tools.stage_progress or 'OPERATOR_CONFIRMED',
+                        failure=failure, last_verified_step=tools.stage_progress or evidence['last_verified_step'],
                         field_readback=tools.observer.last, verified_stages=tools.verified_stages,
                         last_recoverable_failure=next((
                             {'stage': event['stage'], 'operation': event['action'], 'code': event['code'],
@@ -461,7 +476,12 @@ class Attempt:
                     not in ('RCS_OBSERVATION_UNCHANGED', 'RCS_REPEAT_REQUIRES_DISTINCT_APPROACH')]
         ready = next((event for event in reversed(stage_events) if self.cited_ready_readback(event)), None)
         terminal_tool = next((event for event in failures if event['action'] == 'advance_rcs'), None) if ready else None
-        terminal_tool = (terminal_tool or next(iter(failures), None)) if failure else None
+        # A later diagnostic failure must not replace the field operation that
+        # actually prevented progress. Rejected calls remain separately visible.
+        field_failure = next((event for event in failures
+                              if event['action'] in ('set_rcs_field', 'rcs_picker')
+                              and event.get('arguments', {}).get('field') in FIELDS), None)
+        terminal_tool = (terminal_tool or field_failure or next(iter(failures), None)) if failure else None
         transition_events = [event for event in stage_events if event['action'].startswith('transition_')]
         if awaiting_destination or (terminal_tool and terminal_tool['action'] == 'advance_rcs') or (
                 stage != 'preview' and transition_events and failure.get('owner') == 'uncertain_write'):
@@ -477,6 +497,8 @@ class Attempt:
         last_success = next((event for event in reversed(events)
                              if event.get('ok') is True and event['action'] in sealed['catalog']), None)
         context = {'stage': stage, 'failed_operation': operation,
+                   'approved_field': (terminal_tool or {}).get('arguments', {}).get('field'),
+                   'failed_sub_operation': (terminal_tool or {}).get('failed_sub_operation'),
                    'failure_code': failure.get('code'), 'operation_code': (terminal_tool or {}).get('code'),
                    'failed_predicates': (predicate or {}).get('failed_predicates', []),
                    'predicate_code': (predicate or {}).get('code'),
@@ -485,7 +507,8 @@ class Attempt:
                    'dispatch_status': 'UNCERTAIN' if sealed.get('dispatch_uncertain') else
                        'NOT_DISPATCHED' if operation == 'advance_rcs' and not any(
                            event['action'] == 'transition_dispatch' for event in stage_events) else
-                       'DISPATCHED' if operation == 'advance_rcs' else None,
+                       'DISPATCHED' if operation == 'advance_rcs' else
+                       (terminal_tool or {}).get('dispatch_status'),
                    'verified_fields': [field for field, value in readback.get('fields', {}).items() if value is True],
                    'last_success': {key: last_success[key] for key in ('id', 'stage', 'action')} if last_success else None}
         packet = {key: sealed[key] for key in ('status', 'failure', 'catalog', 'working_strategy')}
@@ -494,8 +517,10 @@ class Attempt:
                          or bool(sealed.get('dispatch_uncertain')))
         packet.update(failure_context=context, events=[],
                       proposal_permissions={'new_failure_recovery': not analysis_only,
-                          'successful_procedures': True,
-                          'instruction': ('Use approach none for this failure. A separately cited successful procedure '
+                          'successful_procedures': failure.get('code') != 'CODE_FIX_REQUIRED',
+                          'instruction': ('Use approach none; deterministic implementation defects permit analysis only.'
+                                          if failure.get('code') == 'CODE_FIX_REQUIRED' else
+                                          'Use approach none for this failure. A separately cited successful procedure '
                                           'may still justify guidance.' if analysis_only else
                                           'Only supported, untried recovery with valid same-stage citations is eligible.')})
         if operation == 'advance_rcs':
@@ -719,7 +744,8 @@ class Attempt:
         record = {'status': 'ANALYZED', 'owner': proposal.owner, 'citations': proposal.citations}
         if proposal.approach == 'none':
             return {**record, 'status': 'NO_CHANGE', 'detail': 'No new supported recovery or efficiency guidance'}
-        if proposal.owner == 'code_fix_required':
+        failure = self.evidence.get('failure') or {}
+        if proposal.owner == 'code_fix_required' or failure.get('code') == 'CODE_FIX_REQUIRED':
             raise ValueError('A deterministic implementation defect requires a code fix and permits analysis only')
         cited = [seen[key] for key in proposal.citations]
         if proposal.approach in ('advance_when_ready', 'avoid_repeating_verified_field',
@@ -744,7 +770,9 @@ class Attempt:
                 or proposal.owner == 'code_fix_required' or proposal.field not in FIELDS
                 or proposal.approach not in RECOVERY):
             raise ValueError('This outcome only permits analysis')
-        if not any(seen[key].get('arguments', {}).get('field') == proposal.field
+        if not any(seen[key]['action'] in ('set_rcs_field', 'rcs_picker')
+                   and seen[key]['stage'] == FIELDS[proposal.field].stage
+                   and seen[key].get('arguments', {}).get('field') == proposal.field
                    and seen[key].get('ok') is False for key in proposal.citations):
             raise ValueError('Cite a failed action for the same approved field')
         stage = FIELDS[proposal.field].stage
@@ -753,8 +781,16 @@ class Attempt:
         attempted = {'inspect_accessibility': ('observe_rcs', 'accessibility'),
                      'inspect_visual': ('observe_rcs', 'visual'),
                      'dismiss_picker': ('rcs_picker', 'dismiss')}.get(proposal.approach)
+        relevant_focus = {None, proposal.field}
+        if proposal.field == 'schedule' and any(
+                event['action'] == 'set_rcs_field' and event.get('arguments', {}).get('field') == 'schedule'
+                and str(event.get('code', '')).startswith('RCS_TTL_') for event in cited):
+            relevant_focus.add('ttl')
         if attempted and any(event['stage'] == stage and event.get('ok') is False
                              and event['action'] == attempted[0]
+                             and event.get('arguments', {}).get(
+                                 'focus' if attempted[0] == 'observe_rcs' else 'field')
+                                 in relevant_focus
                              and attempted[1] in event.get('arguments', {}).values() for event in events):
             raise ValueError('The proposed recovery already failed on this stage')
         if proposal.approach == 'keyboard_picker' and not any(
@@ -812,7 +848,8 @@ def startup_handoff(args):
     return argparse.Namespace(command='rcs', dashboard_handoff_only=True, operator_confirmed_login=True,
         authorized_live=True, authorized_inference=True, login_api_budget=6, task_api_budget=0,
         total_api_budget=6, operator_review_seconds=300, session_seconds=SESSION_SECONDS,
-        browser_actions=BROWSER_ACTIONS, console_verbosity=getattr(args, 'console_verbosity', 'normal'))
+        browser_actions=BROWSER_ACTIONS, console_verbosity=getattr(args, 'console_verbosity', 'normal'),
+        autonomous_campaign=getattr(args, 'autonomous_campaign', False))
 
 
 def validate_startup_configuration(handoff):
@@ -877,12 +914,18 @@ async def run(args):
             raise ConfigurationError('RCS iteration labels must fit the authorized independent batch')
         if independent and not args.attempt_id:
             raise ConfigurationError('An independent RCS grant requires explicit fresh attempt UUIDs')
+        autonomous = getattr(args, 'autonomous_campaign', False)
+        if autonomous and (not independent or not args.attempt_id):
+            raise ConfigurationError('Autonomous RCS requires explicit independent attempt UUIDs')
         if not args.check_only and not (args.authorized_live and args.authorized_inference
-                                        and args.accept_test_drafts and sys.stdin.isatty()):
-            raise ConfigurationError('Interactive RCS requires explicit live, inference and test-draft authorization')
+                                        and args.accept_test_drafts and (autonomous or sys.stdin.isatty())):
+            raise ConfigurationError('RCS requires explicit live, inference and test-draft authorization')
         effective = validate_startup_configuration(handoff)
         payload, digest, scheduled, lock = prerequisites(
             args.payload, args.approve_payload_sha256, ids, independent=independent)
+        if autonomous and not args.check_only:
+            for ident in ids:
+                CampaignLaunchGrant.from_args(args, channel='rcs', digest=digest, attempt_id=ident)
         skill, strategy = load()
     except Exception as error:
         summarize_startup_failure('RCS launcher', error, launcher_started, before_handoff=True,
@@ -892,6 +935,7 @@ async def run(args):
                      'scheduled': scheduled.isoformat(), 'startup': 'fresh owned headed Chromium, native Incognito, same-context campaign tab',
                      'attempt_ids': [str(value) for value in ids], 'scope': 'RCS creation through Save and Preview',
                      'independent_attempts': independent, 'first_iteration': first_iteration,
+                     'execution_mode': 'autonomous' if autonomous else 'supervised',
                      'console': getattr(args, 'console_verbosity', 'normal'),
                      'campaign_doer_limits': {'requests': DOER_REQUESTS, 'input_tokens': DOER_INPUT_TOKENS,
                          'output_tokens': DOER_OUTPUT_TOKENS, 'browser_actions': BROWSER_ACTIONS,
@@ -912,6 +956,9 @@ async def run(args):
         index = len(state['attempts'])
         number = first_iteration + index
         attempt = Attempt(payload, digest, ids[index], number)
+        if autonomous:
+            handoff.launch_grant = CampaignLaunchGrant.from_args(
+                args, channel='rcs', digest=digest, attempt_id=ids[index])
         if state['attempts']:
             attempt.previous_blocker = state['attempts'][-1].get('last_recoverable_failure')
         before_handoff = True
@@ -926,7 +973,8 @@ async def run(args):
                         ] if independent else []},
                         'RCS_ATTEMPT_RESERVED')
             print(f'[ITERATION] {number}/{first_iteration + len(ids) - 1} fresh owned Login', flush=True)
-            print(f'[LOGIN DOER] Sign in and confirm {TENANT}', flush=True)
+            print(f'[LOGIN DOER] Sign in and independently verify {TENANT}' if autonomous else
+                  f'[LOGIN DOER] Sign in and confirm {TENANT}', flush=True)
             before_handoff = False
             result = await run_human_assisted(handoff, after_dashboard_handoff=attempt)
         except Exception as error:
@@ -996,7 +1044,7 @@ async def run(args):
         if last['status'] == 'RCS_PREVIEW_VERIFIED':
             return 'iteration'
         failure = last.get('failure') or {}
-        if (last.get('login_verification') != 'OPERATOR_CONFIRMED' or not last.get('task_doer_invoked')
+        if (not iteration_login_verified(last, autonomous=autonomous) or not last.get('task_doer_invoked')
                 or last.get('dispatch_uncertain') or failure.get('retry_safe') is not True
                 or failure.get('terminal') or failure.get('owner') in (
                     'authorization', 'authentication', 'security', 'uncertain_write', 'executor')):

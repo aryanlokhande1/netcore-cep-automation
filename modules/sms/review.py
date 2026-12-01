@@ -271,7 +271,7 @@ def ordered_evidence(trace, observation, *, continuous=False):
              'sms_no_meaningful_progress', 'sms_owned_option_before_dispatch', 'sms_content_selection_sample',
              'sms_teacher_screenshot_unavailable', 'sms_doer_image_input', 'sms_shortcut_retry_blocked',
              'mcp_tool_request', 'sms_teacher_screenshot_checkpoint', 'model_result', 'sms_provider_inference_retry',
-             'sms_picker_open_ownership_unverified', 'sms_owned_picker_procedure'}
+             'sms_picker_open_ownership_unverified', 'sms_owned_picker_procedure', 'sms_tag_selection_evidence'}
     keys = {'id', 'kind', 'status', 'verification', 'category', 'operation', 'phase', 'campaign_name_count',
             'setup_view', 'approved_route_verified', 'timezone_values', 'table_count', 'visible_rows',
             'search_count', 'search_trigger_count', 'load_finished', 'empty_state_visible', 'code', 'stage', 'role',
@@ -288,7 +288,8 @@ def ordered_evidence(trace, observation, *, continuous=False):
             'picker_closed', 'selection_verified', 'unobstructed', 'arguments', 'result', 'target_part', 'call_id', 'valid_approach', 'field_state', 'earliest_unresolved', 'evidence_refs',
             'failure', 'invocation_id', 'image_sha256', 'temporary_paint_isolation', 'discovery', 'scroll_sample', 'unchanged_calls', 'observer_action_ref', 'option_representation', 'displayed_representations', 'image_count',
             'match_basis', 'matched', 'selected_attributes', 'selected_count', 'excluded_clear_control', 'picker_expanded', 'unsupported_paint', 'animations',
-            'surface_count', 'searched', 'independently_verified'}
+            'surface_count', 'searched', 'independently_verified', 'dispatch_status', 'target_identity',
+            'predicate', 'sample', 'tag_history', 'diagnostic_gap', 'sub_operation', 'dispatch_kind'}
     events = [item['agent_execution'] for item in trace.events if 'agent_execution' in item]
     events = [{key: item[key] for key in keys & item.keys()} for item in events if item['kind'] in kinds
               and (item['kind'] != 'model_result' or item.get('status') == 'FAILED')]
@@ -311,6 +312,8 @@ def ordered_evidence(trace, observation, *, continuous=False):
                     and event.get('unsafe') is True and event.get('field') and event.get('error')):
                 failure_action = {key: event[key] for key in ('id', 'stage', 'field', 'action', 'error', 'unsafe')}
     retained_ids.update(stage_checkpoints.values())
+    retained_ids.update(event['id'] for event in events if event['kind'] == 'sms_tag_selection_evidence'
+                        and event.get('checkpoint') in {'before_dispatch', 'after_dispatch'})
     if failure_action:
         retained_ids.add(failure_action['id'])
     # Keep the current model-facing catalog even if later action traces filled the window.
@@ -458,6 +461,8 @@ def bounded_campaign_evidence(evidence, input_cap):
             break
         bounded['scoped_dom'].pop(key)
     def priority(event):
+        if event['kind'] == 'sms_tag_selection_evidence':
+            return 10 if event.get('checkpoint') in {'before_dispatch', 'after_dispatch'} else 5
         if event['id'] in {initial_failure, terminal_dispatch} or event['id'] in linked:
             return 10
         if event['id'] in focus:

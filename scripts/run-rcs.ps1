@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$Run,
+    [switch]$Autonomous,
+    [string]$GrantExpiresAt,
     [switch]$AcceptTestDrafts,
     [switch]$IndependentAttempts,
     [ValidateSet('Compact', 'Normal', 'Verbose')][string]$ConsoleVerbosity = 'Normal',
@@ -24,6 +26,12 @@ foreach ($id in $AttemptId) {
 }
 if ($IndependentAttempts) {
     $arguments += '--independent-attempts'
+}
+if ($Autonomous) {
+    if (-not $GrantExpiresAt) {
+        $GrantExpiresAt = [DateTimeOffset]::UtcNow.AddMinutes(15).ToString('o')
+    }
+    $arguments += @('--autonomous-campaign', '--launch-tenant', 'bajajfinservmarket', '--launch-expires-at', $GrantExpiresAt)
 }
 if ($Run) {
     if (-not $AcceptTestDrafts) {

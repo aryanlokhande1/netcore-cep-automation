@@ -65,14 +65,29 @@ TTL_DISCOVERY = r'''
    if(!headings.length)return state;
    const modeQuery='input[type=radio],[role=radio]';
    const inputQuery='input:not([type=hidden]):not([type=password]):not([type=radio]):not([type=checkbox]):not([type=button]):not([type=submit]),select,[role=combobox]';
+   // Diagnostic display discovery is read-only and never substitutes for a
+   // bound expiry control. Retain only date-shaped text, never arbitrary prose.
+   const displayNodes=root=>{
+     const nodes=[...root.querySelectorAll('output,time,[role=textbox],button,[role=button],span,div')].filter(n=>{
+       const value=text(n);
+       return painted(n)&&value.length<=72&&/\b20\d{2}\b/.test(value)&&
+         /^(?:[\d\s:/.,+TZ-]|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|AM|PM)+$/i.test(value);
+     });
+     return nodes.filter(n=>!nodes.some(other=>other!==n&&n.contains(other)));
+   };
    const roots=[...new Set(headings.map(heading=>{
+     let fallback=null;
      for(let n=heading.parentElement,depth=0;n&&n!==document.body&&depth<7;n=n.parentElement,depth++){
        // Never climb into the send card, global form, Summary or page root.
        if(n.matches('main,[role=main],form')||[...n.querySelectorAll(headingQuery)].some(e=>
          painted(e)&&/^(?:when to send|summary|campaign summary)$/i.test(text(e))))break;
-       if(n.querySelector(modeQuery)||n.matches('section,fieldset,mat-card,[role=group],[role=region]'))return n;
+       // Radio rows can be siblings of the expiry field. Keep the first
+       // scope for diagnostics, but bind the smallest complete TTL owner.
+       const modes=n.querySelector(modeQuery);
+       if(!fallback&&(modes||n.matches('section,fieldset,mat-card,[role=group],[role=region]')))fallback=n;
+       if(modes&&([...n.querySelectorAll(inputQuery)].some(visible)||displayNodes(n).length))return n;
      }
-     return null;
+     return fallback;
    }).filter(Boolean))];
    state.diagnostics.section_count=roots.length;
    if(!roots.length)return state;
@@ -89,15 +104,24 @@ TTL_DISCOVERY = r'''
      const mode=modeNode?campaignText(fieldLabel(modeNode,'dom')).slice(0,120):null;
      const controls=[...root.querySelectorAll(inputQuery)].filter(owned);
      const candidates=controls.filter(n=>!controls.some(other=>other!==n&&n.contains(other)));
-     const controlNode=candidates.length===1?candidates[0]:null;
+     const dates=candidates.filter(n=>n.matches('input[type=date]'));
+     const times=candidates.filter(n=>n.matches('input[type=time]'));
+     const split=candidates.length===2&&dates.length===1&&times.length===1;
+     const controlNode=candidates.length===1?candidates[0]:split?dates[0]:null;
      const diagnostics={mode_count:modes.length,selected_mode_count:selected.length,control_count:candidates.length,
+       display_candidates:displayNodes(root).slice(0,6).map(n=>({tag:n.tagName,role:n.getAttribute('role'),
+         displayed_value:text(n),aria_controls_present:n.hasAttribute('aria-controls'),
+         readonly:n.getAttribute('aria-readonly')==='true'})),
        controls:candidates.slice(0,6).map(n=>({tag:n.tagName,role:n.getAttribute('role'),
          label:campaignText(fieldLabel(n,'dom')||n.getAttribute('placeholder')||'').slice(0,120),
          disabled:!!n.disabled||n.getAttribute('aria-disabled')==='true',readonly:!!n.readOnly}))};
-     const status=!candidates.length?'CONTROL_MISSING':candidates.length!==1?'CONTROL_AMBIGUOUS':
+     const status=!candidates.length?'CONTROL_MISSING':candidates.length!==1&&!split?'CONTROL_AMBIGUOUS':
        !modeNode||!/^specific date and time$/i.test(mode||'')?'MODE_UNVERIFIED':
-       controlNode.disabled||controlNode.getAttribute('aria-disabled')==='true'?'CONTROL_DISABLED':'BOUND';
-     return {root,modeNode,controlNode,status,mode,diagnostics};
+       candidates.some(n=>n.disabled||n.getAttribute('aria-disabled')==='true')?'CONTROL_DISABLED':'BOUND';
+     const value=split?(dates[0].value&&times[0].value?dates[0].value+'T'+times[0].value:''):
+       controlNode?campaignText(controlNode.matches('select')?controlNode.selectedOptions[0]?.textContent:
+         controlNode.value??controlNode.innerText):null;
+     return {root,modeNode,controlNode,status,mode,value,diagnostics};
    });
    // A Summary label has no mode control. Nested aliases count once only when
    // they bind the exact same checked radio and expiry node, never just equal text.
@@ -112,8 +136,7 @@ TTL_DISCOVERY = r'''
    const chosen=configurations.length===1?configurations[0]:inspected[0]; // Unique scope only.
    const control=chosen.controlNode;
    return {...state,status:chosen.status,section:cssPath(chosen.root),control:control?cssPath(control):null,
-     mode:chosen.mode,value:chosen.status==='BOUND'?campaignText(control.matches('select')?
-       control.selectedOptions[0]?.textContent:control.value??control.innerText):null,
+     mode:chosen.mode,value:chosen.status==='BOUND'?chosen.value:null,
      diagnostics:{...state.diagnostics,...chosen.diagnostics}};
  };
 '''

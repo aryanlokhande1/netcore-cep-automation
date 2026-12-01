@@ -57,6 +57,8 @@ def local_server(request):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('scenario,expected', [
     ('normal', 'LOCAL_HANDOFF'),
+    ('autonomous', 'LOCAL_HANDOFF'),
+    ('autonomous_insufficient', 'BLOCKED_SECURITY_OR_SCOPE'),
     ('headed_chromium', 'LOCAL_HANDOFF'),
     ('budget_after_submit', 'LOCAL_HANDOFF'),
     ('budget_before_submit', 'BLOCKED_LOGIN_RESOURCE_EXHAUSTED'),
@@ -213,10 +215,30 @@ async def test_supervised_sms_login_checkpoint(monkeypatch, tmp_path, local_serv
     args.phase2_sms = args.operator_confirmed_login = args.dashboard_handoff_only = True
     args.task_api_budget = 0
     args.login_api_budget = args.total_api_budget = 3 if scenario.startswith('budget_before_submit') else 4
+    if scenario.startswith('autonomous'):
+        from datetime import datetime, timedelta, timezone
+        from uuid import uuid4
+        from modules.login.autonomous import CampaignLaunchGrant
+        from modules.whatsapp.contract import V2Stop
+        import modules.login.autonomous
+        args.autonomous_campaign = args.accept_test_drafts = True
+        args.launch_tenant = 'bajajfinservmarket'
+        args.approve_payload_sha256 = 'a'*64
+        args.launch_expires_at = (datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()
+        args.launch_grant = CampaignLaunchGrant.from_args(args,channel='sms',digest='a'*64,attempt_id=uuid4())
+        async def autonomous_proof(browser,binding,grant):
+            assert browser.login_submissions == 1
+            if scenario == 'autonomous_insufficient':
+                raise V2Stop('AUTONOMOUS_AUTHENTICATION_LANDMARKS_INSUFFICIENT',owner='authentication',unsafe=True)
+            await grant.bind(browser,binding)
+            return {'verification':'AUTHENTICATED_AND_VERIFIED','authentication_verified':True,
+                'page_context':{'primary_document_coherent':True,'sdk_page_active':True}}
+        monkeypatch.setattr(modules.login.autonomous,'verify_autonomous_login',autonomous_proof)
+        monkeypatch.setattr(sys,'stdin',NS(isatty=lambda:False))
     result = await workflow.run_human_assisted(args, after_dashboard_handoff=campaign)
 
     assert result['status'] == expected, result.get('failure')
-    assert result['authentication_verified'] is False
+    assert result['authentication_verified'] is (scenario == 'autonomous')
     assert result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED'
     assert model.calls == args.login_api_budget
     assert prompt.await_count == int(scenario in {'normal', 'headed_chromium', 'budget_after_submit', 'declined', 'changed_after_confirmation'})

@@ -93,6 +93,13 @@ async def run(args):
         scheduled = None
         if payload:
             scheduled = verify_future_schedule(schedule=payload.schedule_datetime)
+        if getattr(args, 'autonomous_campaign', False):
+            if not phase2 or not independent_ids or content_diagnostic or recovery_seconds:
+                raise ConfigurationError('Autonomous SMS requires exact independent Preview attempts without operator recovery')
+            if not getattr(args, 'check_only', False):
+                from modules.login.autonomous import CampaignLaunchGrant
+                for ident in independent_ids:
+                    CampaignLaunchGrant.from_args(args, channel='sms', digest=digest, attempt_id=ident)
         check_only = getattr(args, 'check_only', False)
         if check_only and (not phase2 or not independent_ids):
             raise ConfigurationError('SMS check-only requires through-preview and an independent attempt UUID')
@@ -122,7 +129,7 @@ async def run(args):
                                          'Use --login-api-budget, SMS_DOER_MAX_* and TEACHER_* instead.')
             if not 1 <= args.login_api_budget <= 8:
                 raise ConfigurationError('Supervised SMS Login allows one to eight provider requests')
-            if not sys.stdin.isatty():
+            if not getattr(args, 'autonomous_campaign', False) and not sys.stdin.isatty():
                 raise ConfigurationError('Run supervised SMS in an interactive PowerShell terminal with stdin available')
             claim = preview_claim_path(PRIVATE_STATE, payload)
             lock = claim.with_suffix('.lock')
@@ -147,6 +154,9 @@ async def run(args):
                 diagnostic.content_diagnostic = content_diagnostic
                 diagnostic.operator_handoff_seconds = operator_handoff_seconds
                 handoff = argparse.Namespace(**vars(args))
+                if getattr(args, 'autonomous_campaign', False):
+                    from modules.login.autonomous import CampaignLaunchGrant
+                    handoff.launch_grant = CampaignLaunchGrant.from_args(args, channel='sms', digest=digest, attempt_id=independent_id)
                 handoff.dashboard_handoff_only = handoff.operator_confirmed_login = handoff.phase2_sms = True
                 handoff.browser_actions = 800
                 handoff.sms_terminal_progress = True
@@ -568,6 +578,11 @@ def build_parser():
     sms_preflight.add_argument('--authorized-teacher-screenshots', action='store_true',
                                help='Authorize privacy-masked campaign UI captures for the read-only Teacher')
     sms_preflight.add_argument('--session-seconds', type=int, default=900)
+    sms_preflight.add_argument('--accept-test-drafts', action='store_true')
+    for campaign_parser in (sms_preflight, rcs):
+        campaign_parser.add_argument('--autonomous-campaign', action='store_true', help='Use independently verified normal Login and exact launch payload authorization')
+        campaign_parser.add_argument('--launch-tenant', default='bajajfinservmarket')
+        campaign_parser.add_argument('--launch-expires-at', help='Timezone-aware ISO expiry required for an autonomous live grant')
     human_assisted=sub.add_parser('whatsapp-human-assisted',
         help='One headed Login attempt and consent-gated WhatsApp Doer diagnostic (read-only by default)')
     human_assisted.add_argument('--browser-mode', choices=('direct', 'mcp'), default='direct',

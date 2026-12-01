@@ -221,7 +221,13 @@ class Preflight:
         browser = observer.browser
         payload = self.payload
         document = await observer.protect()
-        seconds = self.operator_seconds(browser)
+        autonomous = getattr(self, 'autonomous_campaign', False)
+        if autonomous:
+            grant = getattr(self, 'launch_grant', None)
+            if grant is None or self.campaign_iteration is None or self.content_diagnostic:
+                raise V2Stop('SMS_LAUNCH_GRANT_REQUIRED', owner='authorization')
+            await grant.require(browser, observer.binding, self.digest, self.independent_attempt_id)
+        seconds = 0 if autonomous else self.operator_seconds(browser)
         summary = (f'{payload.campaign_name} · tag {payload.tag} · {payload.audience_type}: {payload.include_audience} · '
                    f'{payload.channel} / {payload.sender_id} / {payload.custom_domain} · '
                    f'{payload.template} ({payload.template_id}) · {payload.send_type} {payload.schedule_datetime} '
@@ -233,7 +239,7 @@ class Preflight:
         if self.independent_attempt_id:
             summary += (f' Independent attempt {self.independent_attempt_id}. By answering y, you accept the '
                         'possibility of an additional test draft with this name.')
-        decision = 'timeout'
+        decision = 'yes' if autonomous else 'timeout'
         if seconds > 0:
             console = self.console(browser)
             decision = (await console.confirm_sms_payload(summary, seconds, content_diagnostic=True)
@@ -253,7 +259,10 @@ class Preflight:
         if self.independent_attempt_id:
             approval.update(independent_attempt_id=str(self.independent_attempt_id),
                             duplicate_uncertainty_accepted=decision == 'yes')
-        approval_ref = browser.trace.agent_event('sms_payload_approval', role='operator', **approval)
+        if autonomous:
+            approval['source'] = 'SESSION_BOUND_LAUNCH_GRANT'
+        approval_ref = browser.trace.agent_event('sms_payload_approval',
+            role='controller' if autonomous else 'operator', **approval)
         evidence['payload_approval'] = {**approval, 'evidence_ref': approval_ref}
         if decision != 'yes':
             raise V2Stop('SMS_PAYLOAD_APPROVAL_TIMEOUT' if decision == 'timeout' else 'SMS_PAYLOAD_DECLINED',
