@@ -60,7 +60,7 @@ def load_skill(*, version=None, expected_digest=None, task_digest=None, candidat
 STRATEGY_HEADER = '# SMS working strategy\n'
 STRATEGY_ROOT = CANDIDATES.parent
 GENERIC_STRATEGY_PATH = SKILL_PATH.with_name('strategy.generic.md')
-GENERIC_STRATEGY_SHA256 = 'aec165b4bd86c8048b7946a5ced09eb09a91dbeced7e24fc315eaa65276de277'
+GENERIC_STRATEGY_SHA256 = '37861068cf945d31e08adf284870cc5c2e193769bf9e8700b805825974af8dd3'  # rendered generic seed
 STRATEGY_RECOVERIES = {
     'scoped_scroll': 'Use browser_dom to find the matching offscreen candidate. Bring its current reference into view with browser_scroll and obtain fresh browser_dom evidence before the approved shortcut.',
     'semantic': 'Use observe_sms_stage with approach=semantic to resolve the scoped accessible label.',
@@ -198,25 +198,11 @@ def load_strategy(*, root=STRATEGY_ROOT, generic_only=False):
     from learning.skill_storage.registry import SkillStore
 
     if generic_only:
-        # The existing pointer describes the legacy procedure vocabulary. Keep
-        # its provenance and history for compatible callers while validating the
-        # exact guidance-only seed shipped for this tool contract.
-        parent = load_strategy(root=root)
-        from browser.capabilities import TOOLS
+        # The autonomous generic Doer has its own versioned lineage (modules/sms/learning.py):
+        # a complete working skill per version, separate from the legacy step vocabulary below.
+        from modules.sms.learning import load_generic_strategy
 
-        try:
-            raw = GENERIC_STRATEGY_PATH.read_bytes()
-            text = raw.decode('utf-8')
-            digest = hashlib.sha256(raw).hexdigest()
-            names = set(re.findall(r'`((?:browser_\w+|\w+_sms_\w+))`', text))
-            if digest != GENERIC_STRATEGY_SHA256 or names != TOOLS | {
-                    'open_sms_campaign', 'observe_sms_stage', 'advance_sms_stage'}:
-                raise ValueError
-        except (OSError, ValueError):
-            raise V2Stop('SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED', owner='authorization', unsafe=True) from None
-        return SkillSnapshot(text, digest, {'version': 'generic-catalog-v1', 'source': 'GENERIC_CATALOG_BASELINE',
-                                             'status': 'VALIDATED_FOR_USE', 'steps': [],
-                                             'legacy_parent_sha256': parent.digest}, False)
+        return load_generic_strategy(root=root)
 
     store = SkillStore(root)
     baseline = _baseline_strategy()
@@ -317,7 +303,8 @@ def save_working_strategy(trace, task_digest, step, *, parent, root=STRATEGY_ROO
 def record_strategy_loaded(strategy, trace, *, root=STRATEGY_ROOT):
     from learning.skill_storage.registry import SkillStore
 
-    if strategy.metadata['version'] == 'baseline' or strategy.metadata.get('source') == 'GENERIC_CATALOG_BASELINE':
+    if strategy.metadata['version'] == 'baseline' or strategy.metadata.get('source') in {
+            'GENERIC_CATALOG_BASELINE', 'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'}:
         return
     store = SkillStore(root)
     row = {'state': 'LOADED', 'run_id': trace.run_id, 'strategy_sha256': strategy.digest}
@@ -518,8 +505,16 @@ def graduation_summary(attempt, *, root=STRATEGY_ROOT):
     version = strategy.get('version')
     if not version or version == 'baseline':
         return {'state': 'NO_CANDIDATE', 'required': 3, 'verified_runs': 0}
-    store = SkillStore(root)
-    folder = _strategy_directory(store, version)
+    generic = strategy.get('source') in {'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'}
+    if generic:
+        from modules.sms.learning import generic_root, receipt_folder
+
+        store = SkillStore(generic_root(root))
+        folder = receipt_folder(version, root)
+        folder.mkdir(parents=True, exist_ok=True)
+    else:
+        store = SkillStore(root)
+        folder = _strategy_directory(store, version)
     with store.lock():
         receipts = folder / 'live-preview-receipts.json'
         records = json.loads(receipts.read_bytes()) if receipts.exists() else []
@@ -543,8 +538,9 @@ def graduation_summary(attempt, *, root=STRATEGY_ROOT):
             and grant.get('accepted') is True and grant.get('independent_attempt_id') == independent_id
             and grant.get('payload_sha256') == attempt['payload_sha256'] and proof.get('sha256')
             and all(stage in readbacks and verified_stage(readbacks[stage]) for stage in STAGES)
-            and bool(strategy.get('steps'))
-            and {row['step'] for row in exercises} == set(range(len(strategy['steps'])))
+            and (bool(exercises) and all(row['outcome'] == 'VERIFIED' for row in exercises) if generic else
+                 bool(strategy.get('steps'))
+                 and {row['step'] for row in exercises} == set(range(len(strategy['steps']))))
         )
         if eligible:
             claim = independent_attempt_claim_path(PRIVATE_STATE, independent_id)

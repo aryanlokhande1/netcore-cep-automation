@@ -17,6 +17,7 @@ channel re-verifies the protected document and route after every dispatch.
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -322,6 +323,15 @@ SELECTOR_FOR_NODE = r'''function() {
 
 SIGNATURE_AT = r'''(selector => {''' + HELPERS + r''' const n = document.querySelector(selector); return n ? signature(n) : null; })'''
 
+# Describe the channel-bound targets the action boundary accepts, so observation can
+# report them with fresh refs. Read-only; never interacts.
+DESCRIBE_SELECTORS = r'''(cfg => {''' + HELPERS + r'''
+ return cfg.selectors.map(q => { const n = document.querySelector(q); if (!n) return null;
+   return {selector: q, signature: signature(n), tag: n.localName, role: role(n) || null, name: cut(fullName(n)),
+     visible: visible(n), in_viewport: !!viewportRect(n), state: state(n)}; });
+})'''
+SAMPLE_LIMIT = 40
+
 AX_STATES = frozenset({'focused', 'disabled', 'expanded', 'checked', 'selected', 'required', 'readonly', 'invalid',
                        'pressed', 'haspopup', 'autocomplete', 'multiselectable'})
 AX_ROLES = frozenset({'button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'option', 'menuitem', 'menuitemcheckbox',
@@ -369,6 +379,9 @@ class BrowserCapabilities:
         self.images = {}
         self.ledger = {}
         self.no_effect = set()
+        self.observations = {}  # equivalent observation key -> last result on that page state
+        self.observation_count = 0
+        self.inspections = {}
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -474,6 +487,67 @@ class BrowserCapabilities:
             await asyncio.sleep(.25)
         return False
 
+    # ----- ownership: which targets the action boundary accepts (observation, not instruction) ---
+
+    async def field_targets(self, field, document):
+        """Channel-bound targets for one field plus the unmet conditions for its remaining parts."""
+        adapter = getattr(self.channel, 'capability_field_targets', None)
+        if adapter is not None:
+            return await adapter(field, document)
+        return {'targets': await self.channel.capability_action_targets(field, document), 'pending': []}
+
+    async def ownership(self, document):
+        """Owned targets of every unverified current-stage field. Never blocks observation."""
+        if self.channel.capability_read_only() or not (
+                hasattr(self.channel, 'capability_field_targets') or hasattr(self.channel, 'capability_action_targets')):
+            return None
+        verified = self.channel.capability_verified_fields()
+        result = {'targets': {}, 'pending': {}, 'gaps': {}}
+        for field in self.channel.capability_stage_fields():
+            if verified.get(field) is True:
+                continue
+            try:
+                found = await self.field_targets(field, document)
+            except Recoverable as error:
+                result['gaps'][field] = error.code
+                continue
+            except V2Stop:
+                raise
+            except Exception as error:  # recognition gaps stay observable; they never block observation
+                result['gaps'][field] = self.code('OWNERSHIP_UNAVAILABLE_' + type(error).__name__.upper())
+                continue
+            for selector, spec in found['targets'].items():
+                result['targets'].setdefault(selector, []).append({'field': field, 'part': spec.get('part')})
+            if found.get('pending'):
+                result['pending'][field] = list(found['pending'])
+        return result
+
+    async def owned_refs(self, ownership, identity, issued=None):
+        """Issue fresh refs for owned targets (reusing refs already issued for the same element)."""
+        if not ownership or not ownership['targets']:
+            return []
+        issued = {} if issued is None else issued
+        selectors = list(ownership['targets'])
+        described = await self.evaluate(DESCRIBE_SELECTORS, {'selectors': selectors}) or []
+        rows = []
+        for selector, row in zip(selectors, described):
+            for owner in ownership['targets'][selector]:
+                if not row or not row['visible']:
+                    rows.append({**owner, 'visible': False})
+                    continue
+                ref = issued.get(selector) or self.issue(row, document=identity)
+                issued[selector] = ref
+                item = {'ref': ref, **owner, 'tag': self.public_facts(row['tag'], 'tag'),
+                        'role': self.public_facts(row['role'], 'role') if row['role'] else None,
+                        'name': self.public_text(row['name']) if row['name'] else None,
+                        'in_viewport': row['in_viewport']}
+                rows.append({key: value for key, value in item.items() if value is not None})
+        return rows
+
+    def field_status(self):
+        status = getattr(self.channel, 'capability_field_status', None)
+        return status() if status else None
+
     def policy(self, mode, selector=None, point=None, *, targets=None, key=None, option=None):
         approved = sorted({_normalize(value) for _, value in self.channel.capability_approved_texts()})
         stages = '^\\d*\\s*(' + '|'.join(map(re.escape, self.channel.capability_stage_names())) + ')\\b'
@@ -568,8 +642,11 @@ class BrowserCapabilities:
         if within:
             entry, _ = await self.resolve(within)
             root = entry['selector']
+        issued = {}
         if mode == 'accessibility':
-            result = await self.observe_accessibility(identity, root, query)
+            rows, extra = await self.observe_accessibility(identity, root, query)
+            fingerprint = hashlib.sha256(json.dumps(
+                [[row['role'], row['name'], row.get('state')] for row in rows]).encode()).hexdigest()[:16]
         else:
             snapshot = await self.evaluate(INVENTORY, {'within': root, 'limit': self.observe_limit, 'digest_only': False,
                                                        'include_chrome': False, 'include_offscreen': include_offscreen,
@@ -577,29 +654,88 @@ class BrowserCapabilities:
             if snapshot is None:
                 raise Recoverable(self.code('BROWSER_OBSERVATION_SCOPE_UNAVAILABLE'))
             snapshot.pop('fragment', None)
-            elements = []
-            for row in snapshot.pop('rows'):
+            rows, extra, fingerprint = snapshot.pop('rows'), snapshot, snapshot.get('digest')
+        # An equivalent observation of an unchanged page adds no evidence. Its earlier refs stay
+        # current; say so instead of re-sending the same inventory.
+        key = json.dumps([self.channel.stage, mode, root, query, include_offscreen])
+        previous = self.observations.get(key)
+        if previous and previous['fingerprint'] == fingerprint and previous['document'] == identity:
+            if await self.channel.capability_document() != document:
+                raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            result = {'ok': True, 'mode': mode, 'unchanged': True, 'same_as_observation': previous['number'],
+                      'elements_omitted': previous['elements'], 'owned_targets': previous['owned_targets'],
+                      **({'target_conditions': previous['pending']} if previous['pending'] else {}),
+                      'stage': self.channel.stage, 'verified_fields': self.channel.capability_verified_fields(),
+                      **({'field_status': status} if (status := self.field_status()) else {}),
+                      'note': ('Identical to an earlier observation of this unchanged page; its refs are still current. '
+                               'Repeating it adds no evidence. Use a different evidence source (inspect a ref, another '
+                               'mode, query or within, a screenshot) or act on a current ref.')}
+            self.event('browser_observe', mode=mode, query=bool(query), within=bool(within), unchanged=True,
+                       same_as_observation=previous['number'], digest=extra.get('digest'), ok=True)
+            return result
+        elements = []
+        for row in rows:
+            if mode == 'accessibility':
+                item = {'ref': self.issue(backend=row['backend'], document=identity, prefix='a'), 'role': row['role'],
+                        'name': self.public_text(row['name'])}
+                if row.get('state'):
+                    item['state'] = self.public_facts(row['state'])
+                matched = self.matches(row['name'])
+            else:
                 item = {'ref': self.issue(row, document=identity), **{key: row[key] for key in
                         ('tag', 'role', 'name', 'label', 'kind', 'scope', 'in_viewport', 'box') if row.get(key) not in (None, '')}}
-                for key in ('state', 'entered', 'aria_hidden', 'icon'):
-                    if row.get(key):
-                        value = self.public_facts(row[key], key)
+                issued[row['selector']] = item['ref']
+                for name in ('state', 'entered', 'aria_hidden', 'icon'):
+                    if row.get(name):
+                        value = self.public_facts(row[name], name)
                         if value is not None:
-                            item[key] = value
-                item = {key: (self.public_facts(value, key) if key in {'name','label','tag','role','kind','scope'} else value)
-                        for key, value in item.items()}
+                            item[name] = value
+                item = {name: (self.public_facts(value, name) if name in {'name','label','tag','role','kind','scope'} else value)
+                        for name, value in item.items()}
                 matched = self.matches(row.get('name'), row.get('entered'))
-                if matched:
-                    item['matches_payload'] = matched
-                elements.append(item)
-            result = {**snapshot, 'mode': 'dom', 'elements': elements}
+            if matched:
+                item['matches_payload'] = matched
+            elements.append(item)
+        ownership = await self.ownership(document)
+        owned = await self.owned_refs(ownership, identity, issued)
+        owners = {}
+        for row in owned:
+            if 'ref' in row:
+                owners.setdefault(row['ref'], []).append({'field': row['field'], 'part': row['part']})
+        for item in elements:
+            if item['ref'] in owners:
+                item['owned_by'] = owners[item['ref']]
+        result = {**extra, 'mode': mode, 'elements': elements}
+        if ownership is not None:
+            result['owned_targets'] = owned
+            if ownership['pending']:
+                result['target_conditions'] = ownership['pending']
+            if ownership['gaps']:
+                result['target_gaps'] = ownership['gaps']
         if await self.channel.capability_document() != document:
             raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
         result.update(stage=self.channel.stage, verified_fields=self.channel.capability_verified_fields())
+        status = self.field_status()
+        if status:
+            result['field_status'] = status
+        self.observation_count += 1
+        self.observations[key] = {'fingerprint': fingerprint, 'document': identity, 'number': self.observation_count,
+                                  'elements': len(elements), 'owned_targets': owned,
+                                  'pending': (ownership or {}).get('pending') or {}}
         self.event('browser_observe', mode=mode, query=bool(query), within=bool(within),
-                   elements=len(result.get('elements', ())), digest=result.get('digest'),
-                   overlays_open=result.get('overlays_open'), ok=True)
+                   elements=len(elements), digest=result.get('digest'), observation=self.observation_count,
+                   overlays_open=result.get('overlays_open'), truncated=result.get('truncated'),
+                   sample=[self.sample(item) for item in elements[:SAMPLE_LIMIT]], owned_targets=owned,
+                   target_conditions=(ownership or {}).get('pending') or None,
+                   target_gaps=(ownership or {}).get('gaps') or None, field_status=status, ok=True)
         return {'ok': True, **result}
+
+    @staticmethod
+    def sample(item):
+        """Sanitized observation row for evidence (public names and structured state only)."""
+        return {key: item[key] for key in ('ref', 'tag', 'role', 'name', 'label', 'kind', 'scope', 'in_viewport',
+                                          'state', 'entered', 'matches_payload', 'owned_by', 'aria_hidden', 'icon')
+                if item.get(key) not in (None, '', [], {})}
 
     async def observe_accessibility(self, identity, root, query):
         session = identity[1]
@@ -608,7 +744,7 @@ class BrowserCapabilities:
             tree = await self.browser.guard.send('Accessibility.queryAXTree', {'backendNodeId': node[-1]}, session)
         else:
             tree = await self.browser.guard.send('Accessibility.getFullAXTree', {}, session)
-        elements, total = [], 0
+        rows, total = [], 0
         for node in tree.get('nodes', ()):
             role = node.get('role', {}).get('value')
             backend = node.get('backendDOMNodeId')
@@ -620,25 +756,24 @@ class BrowserCapabilities:
             total += 1
             if query and query.casefold() not in name.casefold():
                 continue
-            if len(elements) >= self.observe_limit:
+            if len(rows) >= self.observe_limit:
                 continue
             states = {prop['name']: prop['value'].get('value') for prop in node.get('properties', ())
                       if prop.get('name') in AX_STATES and prop.get('value', {}).get('value') not in (None, False, '')}
-            item = {'ref': self.issue(backend=backend, document=identity, prefix='a'), 'role': role,
-                    'name': self.public_text(name)}
-            if states:
-                item['state'] = self.public_facts(states)
-            matched = self.matches(name)
-            if matched:
-                item['matches_payload'] = matched
-            elements.append(item)
-        return {'mode': 'accessibility', 'elements': elements, 'matched': total,
-                'truncated': total > len(elements)}
+            rows.append({'backend': backend, 'role': role, 'name': name, **({'state': states} if states else {})})
+        return rows, {'matched': total, 'truncated': total > len(rows)}
 
     @guarded
     async def inspect(self, ref):
         document = await self.channel.capability_document()
         entry, identity = await self.resolve(ref)
+        page, _ = await self.digest()
+        key = (self.channel.stage, entry['selector'])
+        if page and self.inspections.get(key) == (page, identity[:6]):
+            self.event('browser_inspect', ref=ref, unchanged=True, ok=True)
+            return {'ok': True, 'ref': ref, 'unchanged': True,
+                    'verified_fields': self.channel.capability_verified_fields(),
+                    'note': 'This element and page are unchanged since its last inspection; the earlier facts still hold.'}
         facts = await self.evaluate(INSPECT, {'selector': entry['selector'], 'depth': 3})
         if facts is None:
             raise Recoverable(self.code('BROWSER_REFERENCE_STALE'))
@@ -657,9 +792,23 @@ class BrowserCapabilities:
             raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
         matched = self.matches(facts['element'].get('name'), facts['element'].get('entered'),
                                *(option['text'] for option in facts['options'] if option['selected']), *facts['chips'])
-        self.event('browser_inspect', ref=ref, rebound=entry.get('rebound', False), ok=True)
-        return {'ok': True, 'ref': ref, 'rebound': entry.get('rebound', False), **self.public_facts(facts),
+        ownership = await self.ownership(document)
+        owned_by = (ownership or {}).get('targets', {}).get(entry['selector'])
+        public = self.public_facts(facts)
+        if page:
+            self.inspections[key] = (page, identity[:6])
+        self.event('browser_inspect', ref=ref, rebound=entry.get('rebound', False), ok=True, owned_by=owned_by,
+                   facts={'element': {name: public['element'].get(name) for name in ('tag', 'role', 'name', 'state', 'entered')
+                                      if public['element'].get(name) not in (None, '')},
+                          'scope': public.get('scope'), 'in_viewport': public.get('in_viewport'),
+                          'enabled': public.get('enabled'), 'hit_test_ok': public.get('hit_test_ok'),
+                          'obstructed_by': public.get('obstructed_by'), 'options': public.get('options', [])[:12],
+                          'option_count': len(facts['options']), 'chips': public.get('chips'),
+                          'errors': public.get('errors'), 'accessibility': public.get('accessibility'),
+                          'matches_payload': matched or None})
+        return {'ok': True, 'ref': ref, 'rebound': entry.get('rebound', False), **public,
                 **({'matches_payload': matched} if matched else {}),
+                **({'owned_by': owned_by} if owned_by else {}),
                 'verified_fields': self.channel.capability_verified_fields()}
 
     @guarded
@@ -775,12 +924,14 @@ class BrowserCapabilities:
                   'native-select' if mode == 'select' else 'accessibility' if ref and ref.startswith('a') else 'dom')
         check = None
         before = overlays_before = None
+        text_relation = None
 
         async def prepare():
-            nonlocal check, before, overlays_before
+            nonlocal check, before, overlays_before, text_relation
             if await self.channel.capability_document() != document:
                 raise V2Stop(self.code('BROWSER_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
-            targets = await self.channel.capability_action_targets(field, document) if writes else None
+            found = await self.field_targets(field, document) if writes else None
+            targets = found['targets'] if found is not None else None
             current_entry, current_identity = (await self.resolve(ref)) if ref else (None, None)
             if current_identity != identity:
                 raise Recoverable(self.code('BROWSER_REFERENCE_STALE'), field=field)
@@ -797,10 +948,21 @@ class BrowserCapabilities:
             check = await self.evaluate(PRECHECK, self.policy(mode, current_entry['selector'] if ref else None,
                          point, targets=targets, key=key, option=_normalize(option) if option is not None else None))
             if not check['ok']:
-                raise Recoverable(self.code(check['code']), field=field, ref=ref)
+                details = {}
+                if check['code'] == 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD' and found is not None:
+                    # Say which elements this field's boundary accepts now, and what its other parts await.
+                    details['owned_targets'] = await self.owned_refs(
+                        {'targets': {selector: [{'field': field, 'part': spec.get('part')}]
+                                     for selector, spec in targets.items()}}, protected_document(self.browser))
+                    if found.get('pending'):
+                        details['target_conditions'] = {field: list(found['pending'])}
+                raise Recoverable(self.code(check['code']), field=field, ref=ref,
+                                  effective=self.public_facts(check.get('effective')), **details)
             if text is not None:
                 search = check['part'] == 'search'
                 entered = (check['search_value'] or '') + text if mode == 'type' else text
+                text_relation = ('empty' if entered == '' else 'exact_approved' if self.allowed_text(field, entered)
+                                 else 'approved_part')
                 if not self.allowed_text(field, entered, partial=search):
                     raise Recoverable(self.code('TEXT_NOT_APPROVED_PAYLOAD_VALUE'), field=field)
                 if check.get('bound_values') and _normalize(entered) not in check['bound_values']:
@@ -841,10 +1003,15 @@ class BrowserCapabilities:
                                           if target['element'].get(key) is not None}
                 if target['chips']:
                     result['target_after']['chips'] = target['chips']
+        if text_relation:
+            result['entered_text'] = text_relation
         failed_approach = False
         if field is not None:
             fields = await self.channel.capability_readback()
             result.update(field=field, field_verified=fields.get(field) is True, verified_fields=fields)
+            status = self.field_status()
+            if status:
+                result['field_status'] = status
             if fields.get(field) is True:
                 self.ledger.pop((self.channel.stage, field), None)
             elif writes and check['part'] == 'commit' and key not in {'Tab', 'Shift+Tab', 'Escape'}:
@@ -861,7 +1028,9 @@ class BrowserCapabilities:
         self.event(tool, ok=True, dispatch_status='DISPATCHED' if writes else 'PERFORMED', field=field,
                    approach=method if writes else None, approach_label=approach, ref=ref, page_changed=changed,
                    action_part=check.get('part'), failed_approach=failed_approach, digest=after,
-                   effective_target=effective, field_verified=result.get('field_verified'))
+                   effective_target=effective, field_verified=result.get('field_verified'),
+                   entered_text=text_relation, target_after=result.get('target_after'),
+                   overlay_change=result['overlay_change'], field_status=result.get('field_status'))
         if writes:
             self.channel.capability_finish_write()
         return result
@@ -870,7 +1039,8 @@ class BrowserCapabilities:
         if hasattr(self.channel, 'last_blocker'):
             self.channel.last_blocker = code
         self.event(tool, ok=False, dispatch_status='NOT_DISPATCHED', code=code,
-                   **{key: value for key, value in details.items() if key in {'field', 'effective', 'ref'}})
+                   **{key: value for key, value in details.items()
+                      if key in {'field', 'effective', 'ref', 'owned_targets', 'target_conditions'}})
         return {'ok': False, 'dispatched': False, 'code': code, 'retry_safe': True,
                 **{key: value for key, value in details.items() if value is not None}}
 
@@ -985,7 +1155,9 @@ class BrowserCapabilities:
                 query=(str | None, Field(None, max_length=60)), include_offscreen=(bool, True)),
              'Discover visible controls, dropdowns, popups/overlays, chips, menus, calendars, headings and messages '
              'with refs, roles, names, labels, state and entered text. mode=accessibility reads the AX tree. '
-             'query filters by text; within scopes to a ref.'),
+             'query filters by text; within scopes to a ref. owned_targets lists the refs that field writes may '
+             'currently target (field and part); target_conditions names what a field\'s other parts still await. '
+             'An identical observation of an unchanged page returns unchanged=true and keeps earlier refs current.'),
             ('browser_inspect', self.inspect, model('BrowserInspect', ref=Ref),
              'Inspect one ref: DOM subtree, accessibility node, state, entered text, owned options, nearby chips, '
              'validation errors, viewport/hit-test and obstruction.'),
@@ -1000,7 +1172,8 @@ class BrowserCapabilities:
                 timeout_ms=(int, Field(3000, ge=200, le=10000))),
              'Wait for text or a ref to appear/disappear, or for the page to stop changing.'),
             ('browser_click', self.click, model('BrowserClick', ref=Ref, **target),
-             'Click the actionable element at a ref (decorative icons resolve to their control). '
+             'Click the actionable element at a ref (decorative icons resolve to their control). With field=, the '
+             'element under the pointer must be one of that field\'s owned_targets; a refusal lists them. '
              'Stage transitions use advance_sms_stage.'),
             ('browser_type', self.type_text, model('BrowserType', ref=Ref, text=(str, Field(..., max_length=200)),
                 mode=(Literal['fill', 'type'], 'fill'), **target),

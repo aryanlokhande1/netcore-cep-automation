@@ -2982,7 +2982,14 @@ class SMSExecutor:
         }
 
     async def capability_action_targets(self, field, document):
-        """Permit only channel-bound controls, owned search and exact approved options."""
+        return (await self.capability_field_targets(field, document))['targets']
+
+    async def capability_field_targets(self, field, document):
+        """Permit only channel-bound controls, owned search and exact approved options.
+
+        ``pending`` names the observable conditions that keep a field's remaining parts
+        (for example its exact option) out of the accepted target set right now.
+        """
         from browser.capabilities import Recoverable
 
         facts, current = await self.snapshot()
@@ -2996,16 +3003,28 @@ class SMSExecutor:
         state = states.get(field, {})
         widget = state.get('widget')
         targets = {}
+        pending = []
 
         def add(binding, part='widget', values=None):
             selector = binding.get('selector') if isinstance(binding, dict) else binding
             if selector:
                 targets[selector] = {'part': part, 'values': values}
 
+        if (not state.get('selector') and not (state.get('label_target') or {}).get('selector')
+                and field != 'template' and self.stage != 'schedule'):
+            pending.append('FIELD_CONTROL_NOT_RECOGNIZED')
         add(state, 'search' if widget == 'chip_combobox' else
             'widget' if widget in {'audience_combobox', 'content_combobox'} else 'commit')
         add(state.get('label_target'), 'commit')
         add(state.get('search'), 'search')
+        option = (state.get('option') or {}).get('selector')
+        if widget in {'chip_combobox', 'audience_combobox', 'content_combobox'}:
+            if not state.get('popup'):
+                pending.append('OPTION_AWAITS_OWNED_OPEN_POPUP')
+            elif widget == 'chip_combobox' and state.get('query_matches_payload') is not True:
+                pending.append('OPTION_AWAITS_SEARCH_EQUAL_TO_APPROVED_VALUE')
+            elif not option:
+                pending.append('EXACT_APPROVED_OPTION_NOT_VISIBLE')
         if widget != 'chip_combobox' or state.get('query_matches_payload') is True:
             add(state.get('option'), 'commit')
         if field == 'template':
@@ -3045,10 +3064,22 @@ class SMSExecutor:
                     add(state.get('apply'), 'commit')
         if await self.protect() != document:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
-        return targets
+        return {'targets': targets, 'pending': pending}
 
     def capability_verified_fields(self):
         return {name: ok is True for name, ok in self.last_readbacks.get(self.stage, {}).get('fields', {}).items()}
+
+    def capability_field_status(self):
+        """Independent Observer outcome per field: verified, recognized-but-unverified, or unrecognized.
+
+        An uncertain dispatched mutation is never a status here; it stops the attempt.
+        """
+        proof = self.last_readbacks.get(self.stage)
+        if not proof or proof.get('stage_visible') is not True:
+            return None
+        bound = set(proof.get('bound_controls') or ())
+        return {name: ('VERIFIED' if ok is True else 'VALUE_NOT_VERIFIED' if name in bound else 'CONTROL_UNRECOGNIZED')
+                for name, ok in proof.get('fields', {}).items()}
 
     async def capability_authorize_write(self):
         # Generic writes need the payload grant and protected document. Schedule keeps its

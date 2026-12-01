@@ -624,7 +624,8 @@ def campaign_budgets(settings):
     teacher = InferenceBudget(max_requests=settings.teacher_requests,
                               role_limits={'doer': 0, 'teacher': settings.teacher_requests, 'observer': 0},
                               max_input_tokens=settings.teacher_requests * settings.teacher_input,
-                              max_output_tokens=settings.teacher_requests * settings.teacher_output)
+                              max_output_tokens=settings.teacher_requests * max(settings.teacher_output,
+                                                                                settings.sms_teacher_output))
     return doer, teacher
 
 
@@ -916,7 +917,12 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
         trace.strategy_version = strategy.digest
         if strategy.metadata['version'] == 'baseline':
             trace.agent_event('sms_baseline_strategy_loaded', role='doer', strategy_sha256=strategy.digest)
-        record_strategy_loaded(strategy, trace)
+        if executor.generic_only:
+            from modules.sms import learning
+
+            learning.record_loaded(strategy, trace)
+        else:
+            record_strategy_loaded(strategy, trace)
         settings = replace(settings, teacher_input=settings.sms_teacher_input)
         doer_budget, teacher_budget = campaign_budgets(settings)
         trace.agent_event('sms_campaign_budgets', role='controller',
@@ -955,19 +961,26 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
                 evidence['status'] = evidence['content_diagnostic']['status']
             except (V2Stop, BaselineStop, TabProtectionError) as stop:
                 capture_failure(evidence, stop, executor)
-        strategy_steps = [] if executor.content_diagnostic else strategy.metadata['steps']
-        dispositions = [record_strategy_outcome(strategy, trace, step=step) for step in strategy_steps[-1:]]
-        exercises = [{'step': index, 'stage': step['stage'], 'field': step['field'], **proof}
-                     for index, step in enumerate(strategy_steps)
-                     if (proof := record_strategy_outcome(strategy, trace, step=step, exercise_only=True))]
-        applied = [row for entry in trace.events if (row := entry.get('agent_execution', {})).get('kind')
-                   in {'sms_working_strategy_applied', 'sms_working_strategy_outcome'}
-                   and row.get('strategy_sha256') == strategy.digest]
-        evidence['guidance_application'] = {'disposition': dispositions[0] if dispositions else None,
-                                            'events': applied, 'exercises': exercises}
-        print('[LEARNING] ' + (f'{len(exercises)} procedure(s) exercised and verified' if exercises
-                               else 'No procedure exercise established'),
-              flush=True)
+        if executor.generic_only:
+            # Loaded is not applied, and applied is not verified: record both separately.
+            evidence['guidance_application'] = learning.record_application(strategy, trace)
+            exercises = evidence['guidance_application']['exercises']
+            print(f'[LEARNING] {len(exercises)} procedure(s) exercised, '
+                  f'{sum(row["outcome"] == "VERIFIED" for row in exercises)} independently verified', flush=True)
+        else:
+            strategy_steps = [] if executor.content_diagnostic else strategy.metadata['steps']
+            dispositions = [record_strategy_outcome(strategy, trace, step=step) for step in strategy_steps[-1:]]
+            exercises = [{'step': index, 'stage': step['stage'], 'field': step['field'], **proof}
+                         for index, step in enumerate(strategy_steps)
+                         if (proof := record_strategy_outcome(strategy, trace, step=step, exercise_only=True))]
+            applied = [row for entry in trace.events if (row := entry.get('agent_execution', {})).get('kind')
+                       in {'sms_working_strategy_applied', 'sms_working_strategy_outcome'}
+                       and row.get('strategy_sha256') == strategy.digest]
+            evidence['guidance_application'] = {'disposition': dispositions[0] if dispositions else None,
+                                                'events': applied, 'exercises': exercises}
+            print('[LEARNING] ' + (f'{len(exercises)} procedure(s) exercised and verified' if exercises
+                                   else 'No procedure exercise established'),
+                  flush=True)
         if not executor.content_diagnostic and not evidence.get('failure'):
             evidence['status'] = 'SMS_PREVIEW_VERIFIED'
             evidence['campaign_id'] = executor.last_readbacks['preview']['preview'].get('campaign_id')
@@ -1093,10 +1106,19 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
 
     if executor.content_diagnostic or failure.get('owner') in {'authentication', 'authorization', 'browser'}:
         return
-    packet = ordered_evidence(trace, observations, continuous=True)
-    captured = {'packet': packet, 'catalog': executor.model_catalogs.get(stage, {}),
-                'crops': dict(crops), 'stage': stage, 'attempt_sha256': digest,
-                'failure_fingerprint': fingerprint}
+    if getattr(executor, 'generic_only', False):
+        # The procedural Teacher reads the sealed events directly; nothing it needs is pre-truncated.
+        captured = {'events': [row['agent_execution'] for row in trace.events if 'agent_execution' in row],
+                    'observations': observations, 'catalogs': dict(executor.model_catalogs),
+                    'payload': {key: value for key, value in executor.payload.model_dump().items()
+                                if key not in {'create_url', 'tenant'}},
+                    'exercises': evidence['guidance_application'].get('exercises', []),
+                    'crops': dict(crops), 'stage': stage, 'attempt_sha256': digest}
+    else:
+        packet = ordered_evidence(trace, observations, continuous=True)
+        captured = {'packet': packet, 'catalog': executor.model_catalogs.get(stage, {}),
+                    'crops': dict(crops), 'stage': stage, 'attempt_sha256': digest,
+                    'failure_fingerprint': fingerprint}
 
     task_digest = run.digest
 

@@ -1,5 +1,36 @@
 # Implementation status
 
+## Observer and Teacher procedural learning loop, 1 December 2026
+
+Status: implemented and locally verified. There has been no live retest and no paid inference. The evidence is live run `921fef8af27a4641831c54f76976c943`.
+
+Root causes established from the retained evidence:
+1. **The refusal of a tag click came from a hidden boundary target.** The Doer clicked an accessibility option ref (`a447`). The action boundary accepts only the channel-bound targets for that field. For the chip combobox, the owned commit target is the add control of the exact option, and only once the query equals the approved tag. Observation never said which refs were owned, and the refusal listed none. So this was a legitimate scope restriction, aggravated by a capability contract gap; it was not a recognition failure. The Observer correctly reported `tag` bound and unselected.
+2. **Teacher evidence was empty by construction.** `safe_tool_arguments` recorded only 32-hex references, so every generic ref, mode and query became `unrecorded_arguments`. `safe_tool_result` drops every result. The Teacher therefore saw no refs, no options and no targets.
+3. **Teacher could only emit legacy step types.** The generic seed strategy was a static file pinned by hash. Nothing could revise it.
+
+Changes:
+- **Capability layer (`browser/capabilities.py`).**
+  - `browser_observe` and `browser_inspect` report `owned_targets` (fresh ref, field, part) and `target_conditions`, using the channel adapter `capability_field_targets`.
+  - A `TARGET_NOT_OWNED_BY_PAYLOAD_FIELD` refusal lists the field's owned targets.
+  - An equivalent observation of an unchanged page returns `unchanged=true` instead of re-sending the inventory.
+  - Results carry `field_status`: VERIFIED, VALUE_NOT_VERIFIED or CONTROL_UNRECOGNIZED.
+  - Events carry sanitized samples, inspection facts, refusal targets and the relation of entered text (`exact_approved` or `approved_part`), never the value.
+- **Trace.** Generic refs, enums and text lengths are recorded.
+- **Learning (`modules/sms/learning.py`).**
+  - A versioned lineage starting from seed `generic-seed-v2` (`skills/sms/strategy.generic.json`, rendered to `strategy.generic.md`).
+  - `strategy.md` is a complete working skill in 11 sections. Python renders the fixed sections and assigns procedure statuses (verified, failed or untested) from execution evidence.
+  - A Teacher revision is validated against the registered tools per stage. The validation rejects expired refs, selectors, URLs, final actions, weakened safety and payload changes. It requires current evidence for new items and preserves verified procedures. A valid revision is activated automatically.
+  - The journal records LOADED, EXERCISED (approach=<procedure id> plus an independent Observer readback), ROLLED_BACK and live Preview receipts.
+  - Promotion to `SKILL.md` stays explicit and requires three live receipts.
+- **Teacher (`review_generic_campaign`).**
+  - Evidence selection never drops causal actions, refusals, readbacks or stops, and counts every omission.
+  - The Teacher returns findings, separates capability defects, and returns a complete revised document.
+  - A success claim without Observer readback is rejected.
+  - The output is bounded by `SMS_TEACHER_MAX_OUTPUT_TOKENS` (default 6000, maximum 8000).
+
+Unchanged: Login, payload, authorization, uncertain-write handling, Preview-only termination, the legacy strategy lineage, RCS and WhatsApp.
+
 **Phase 1 complete and accepted. Phase 2 complete and locally verified.** Base commit `0d18567dce7d5f7cc6e4240228ab4302b2477463` plus the Phase 1 working tree is the recovery baseline.
 
 ## Explicitly accepted same-name SMS test creation, 1 December 2026

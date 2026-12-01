@@ -95,20 +95,35 @@ class Trace:
                     'use_sms_template', 'apply_sms_schedule'}
         shared_safe = {'browser_observe', 'browser_dom', 'browser_inspect', 'browser_click', 'browser_type',
                        'browser_scroll', 'browser_wait', 'browser_options', 'browser_search', 'browser_select',
-                       'browser_verify', 'browser_screenshot', 'browser_pointer', 'browser_key'}
+                       'browser_verify', 'browser_screenshot', 'browser_pointer', 'browser_key', 'browser_hover'}
         if getattr(self, 'agent_phase', None) == 'task_doer' and name in sms_safe | shared_safe and isinstance(arguments, dict):
+            from browser.capabilities import ALLOWED_KEYS
+
             fixed = {'field', 'approach', 'method', 'destination', 'gesture'}
+            # Generic capability enums and run-local refs (e12/a447) are recorded; typed text,
+            # option text and queries are summarized by length, never by value.
+            enums = {'mode': {'dom', 'accessibility', 'fill', 'type'},
+                     'condition': {'text_visible', 'text_gone', 'ref_visible', 'ref_gone', 'stable'}}
             safe = {}
             for key, value in arguments.items():
-                if key in fixed and isinstance(value, str) and re.fullmatch(r'[a-z_]{1,40}', value):
+                if key in fixed and isinstance(value, str) and re.fullmatch(
+                        r'[A-Za-z0-9 _:.-]{1,40}' if key == 'approach' else r'[a-z_]{1,40}', value):
                     safe[key] = value
-                elif key == 'key' and value in ('PageUp', 'PageDown', 'Escape'):
+                elif key == 'key' and value in ALLOWED_KEYS:
                     safe[key] = value
-                elif key in {'reference', 'screenshot_id'} and isinstance(value, str) and re.fullmatch(r'[a-f0-9]{32}', value):
+                elif key in enums and value in enums[key]:
                     safe[key] = value
-                elif key in {'x', 'y', 'delta_y', 'milliseconds'} and type(value) in {int, float}:
+                elif key in {'ref', 'within'} and isinstance(value, str) and re.fullmatch(r'[ea]\d{1,6}', value):
                     safe[key] = value
-                else:
+                elif key in {'reference', 'screenshot_id'} and isinstance(value, str) and re.fullmatch(r'[a-f0-9]{12}|[a-f0-9]{32}', value):
+                    safe[key] = value
+                elif key in {'x', 'y', 'delta_y', 'milliseconds', 'timeout_ms'} and type(value) in {int, float}:
+                    safe[key] = value
+                elif key == 'include_offscreen' and type(value) is bool:
+                    safe[key] = value
+                elif key in {'text', 'option', 'query'} and isinstance(value, str):
+                    safe[key + '_length'] = len(value)
+                elif value is not None:
                     safe['unrecorded_arguments'] = True
             return safe
         if name!='browser_action' or not isinstance(arguments,dict):

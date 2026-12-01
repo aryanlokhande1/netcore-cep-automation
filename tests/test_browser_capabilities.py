@@ -365,3 +365,37 @@ async def test_generic_owned_tag_preparation_and_selection_in_chromium(local_bro
             await tools.click(target, field='tag')
     assert await browser.page.evaluate('window.tagPickClicks') == 1
     assert claims == [0] and not tools.ledger and sms.terminal is not verify
+
+
+@pytest.mark.asyncio
+async def test_owned_targets_explain_live_tag_refusal_in_chromium(local_browser):
+    """Live 921fef8a: an AX option ref was refused as not owned, and nothing said which ref was owned."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser, custom_tag=True)
+    tools = sms.capabilities
+    seen = await tools.observe()
+    combobox = ref_for(seen, tag='input', role='combobox')
+    assert {'ref': combobox, 'field': 'tag', 'part': 'search'}.items() <= next(
+        row for row in seen['owned_targets'] if row['field'] == 'tag').items()
+    assert seen['target_conditions']['tag'] == ['OPTION_AWAITS_OWNED_OPEN_POPUP']
+    repeated = await tools.observe()
+    assert repeated['unchanged'] is True and 'elements' not in repeated  # no re-sent inventory
+    await tools.click(combobox, field='tag', approach='open')
+    partial = await tools.type_text(combobox, PAYLOAD.tag[:-1], field='tag')
+    assert partial['entered_text'] == 'approved_part'
+    pending = await tools.observe()
+    assert pending['target_conditions']['tag'] == ['OPTION_AWAITS_SEARCH_EQUAL_TO_APPROVED_VALUE']
+    await tools.type_text(combobox, PAYLOAD.tag, field='tag')
+    ax = await tools.observe(mode='accessibility', query=PAYLOAD.tag)
+    option = next(row['ref'] for row in ax['elements'] if row['role'] == 'option')
+    refused = await tools.click(option, field='tag')
+    assert refused['code'] == 'SMS_TARGET_NOT_OWNED_BY_PAYLOAD_FIELD' and refused['dispatched'] is False
+    commit = next(row for row in refused['owned_targets'] if row['part'] == 'commit')
+    assert await browser.page.evaluate('window.tagPickClicks') == 0
+    selected = await tools.click(commit['ref'], field='tag', approach='setup-tag-owned-option')
+    assert selected['field_verified'] is True and selected['field_status']['tag'] == 'VERIFIED'
+    events = [row['agent_execution'] for row in browser.trace.events
+              if row.get('agent_execution', {}).get('kind') == 'browser_capability']
+    refusal = next(event for event in events if event.get('code') == 'SMS_TARGET_NOT_OWNED_BY_PAYLOAD_FIELD')
+    assert refusal['owned_targets'] and any(event.get('sample') for event in events)
+    assert claims == [0]

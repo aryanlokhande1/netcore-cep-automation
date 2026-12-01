@@ -1,0 +1,111 @@
+{
+  "procedure_status": {
+    "setup-campaign-name-fill": {"status": "verified", "evidence": ["921fef8af27a4641831c54f76976c943:778"]}
+  },
+  "document": {
+    "stage_notes": {
+      "setup": [
+        {"text": "Work on the earliest unverified field. The campaign name is a plain textbox; the tag is a chip combobox whose popup lists existing tags.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:616"]},
+        {"text": "When both Setup fields verify, close any open popup and call advance_sms_stage.", "evidence_refs": []}
+      ],
+      "audience": [
+        {"text": "Select the approved audience mode first; the included list or segment picker depends on it. Close the picker before advancing.", "evidence_refs": []}
+      ],
+      "content": [
+        {"text": "Channel comes first; Sender ID and Custom domain depend on it, and the template depends on all three.", "evidence_refs": []},
+        {"text": "The template must match both the approved name and ID; choose it only with that card's Use action. Never create or edit templates.", "evidence_refs": []}
+      ],
+      "schedule": [
+        {"text": "Choose Send later before any date or time, and confirm the tenant timezone is Asia/Kolkata. Date and time controls accept only the approved schedule.", "evidence_refs": []}
+      ],
+      "preview": [
+        {"text": "Preview is read-only. Observe it with observe_sms_stage and stop.", "evidence_refs": []}
+      ]
+    },
+    "field_guidance": [
+      {"field": "campaign_name", "notes": [
+        {"text": "browser_type mode=fill with the complete approved name replaces any existing text; the result carries the Observer readback.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:778"]}
+      ]},
+      {"field": "tag", "notes": [
+        {"text": "Clicking the combobox opens the owned popup (picker preparation, not a selection). Its exact option becomes an owned target only after the combobox text equals the complete approved tag.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:908", "921fef8af27a4641831c54f76976c943:2901"]},
+        {"text": "Each popup row may carry a separate add control; the owned commit target for the exact existing tag is that control, not the row label. Selection shows as a chip next to the input.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2901"]}
+      ]}
+    ],
+    "expected_observations": [
+      {"text": "browser_observe lists owned_targets per unverified field with part control, search, widget or commit; target_conditions say what the remaining parts still await.", "evidence_refs": []},
+      {"text": "After opening the tag picker the page shows overlays_open above zero and many option rows; only the exact approved tag is a commit target.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:938"]}
+    ],
+    "procedures": [
+      {"id": "setup-campaign-name-fill", "kind": "primary", "stage": "setup", "field": "campaign_name",
+       "when": "campaign_name is not yet verified and an owned textbox target for it is listed.",
+       "steps": [
+         {"tool": "browser_observe", "instruction": "mode=dom; take the ref listed in owned_targets for campaign_name."},
+         {"tool": "browser_type", "instruction": "mode=fill with the complete approved campaign name, field=campaign_name."}
+       ],
+       "verify": "The write result reports field_verified true for campaign_name.",
+       "evidence_refs": ["921fef8af27a4641831c54f76976c943:778"]},
+      {"id": "setup-tag-owned-option", "kind": "primary", "stage": "setup", "field": "tag",
+       "when": "tag is not yet verified, campaign_name is verified, and the tag combobox is an owned target.",
+       "steps": [
+         {"tool": "browser_observe", "instruction": "mode=dom; find the owned target for tag with part search (the combobox)."},
+         {"tool": "browser_click", "instruction": "Click that combobox ref with field=tag to open its owned popup."},
+         {"tool": "browser_type", "instruction": "mode=fill the complete approved tag into the same combobox ref with field=tag."},
+         {"tool": "browser_observe", "instruction": "mode=dom; take the owned target for tag with part commit, the add control of the exact existing tag."},
+         {"tool": "browser_click", "instruction": "Click that commit ref with field=tag."}
+       ],
+       "verify": "The click result reports field_verified true for tag (an exact chip is shown).",
+       "evidence_refs": ["921fef8af27a4641831c54f76976c943:908", "921fef8af27a4641831c54f76976c943:2110", "921fef8af27a4641831c54f76976c943:2901"]},
+      {"id": "setup-tag-target-diagnosis", "kind": "observation", "stage": "setup", "field": "tag",
+       "when": "A tag write was refused as not owned, or no commit target is listed for tag.",
+       "steps": [
+         {"tool": "browser_inspect", "instruction": "Inspect the tag combobox ref: compare its entered text with the approved tag and read the owned options."},
+         {"tool": "browser_screenshot", "instruction": "Capture the open popup when the owned options do not show the exact tag."}
+       ],
+       "verify": "Read target_conditions: OPTION_AWAITS_SEARCH_EQUAL_TO_APPROVED_VALUE means the search text is incomplete; EXACT_APPROVED_OPTION_NOT_VISIBLE means the option is absent.",
+       "evidence_refs": ["921fef8af27a4641831c54f76976c943:2110"]},
+      {"id": "audience-mode-and-include", "kind": "primary", "stage": "audience", "field": "include_audience",
+       "when": "audience_type is verified and include_audience is not.",
+       "steps": [
+         {"tool": "browser_observe", "instruction": "mode=dom; find the owned widget target for include_audience."},
+         {"tool": "browser_click", "instruction": "Open the picker through that ref with field=include_audience."},
+         {"tool": "browser_type", "instruction": "Type the complete approved audience into the owned search target with field=include_audience."},
+         {"tool": "browser_observe", "instruction": "Take the commit target listed for include_audience."},
+         {"tool": "browser_click", "instruction": "Click the commit ref with field=include_audience, then close the popup with browser_key Escape."}
+       ],
+       "verify": "field_verified true for include_audience with the popup closed.",
+       "evidence_refs": []},
+      {"id": "content-owned-picker", "kind": "primary", "stage": "content", "field": "channel",
+       "when": "channel is not verified. Apply the same pattern to sender_id and custom_domain once channel verifies.",
+       "steps": [
+         {"tool": "browser_observe", "instruction": "mode=dom; find the owned widget target for the field."},
+         {"tool": "browser_click", "instruction": "Open its picker with field set to that payload field."},
+         {"tool": "browser_type", "instruction": "Type the complete approved value into the owned search target when one is listed."},
+         {"tool": "browser_click", "instruction": "Click the listed commit target of the exact approved option."}
+       ],
+       "verify": "field_verified true for the field before moving to the next dependent field.",
+       "evidence_refs": []},
+      {"id": "schedule-send-later-and-time", "kind": "primary", "stage": "schedule", "field": "schedule_datetime",
+       "when": "send_type is verified as Send later and the timezone matches.",
+       "steps": [
+         {"tool": "browser_observe", "instruction": "Find the owned date and time targets for schedule_datetime."},
+         {"tool": "browser_type", "instruction": "Enter only the approved date and time renderings into those targets with field=schedule_datetime."},
+         {"tool": "browser_click", "instruction": "Apply through the listed commit target when one appears."}
+       ],
+       "verify": "field_verified true for schedule_datetime.",
+       "evidence_refs": []}
+    ],
+    "recovery": [
+      {"text": "A refusal is pre-dispatch and retry-safe. Read its owned_targets and target_conditions, then act on a listed ref or satisfy the named condition.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2110"]},
+      {"text": "When an observation returns unchanged=true, switch evidence source (inspect a specific ref, accessibility mode, a screenshot) or act; do not observe the same way again.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2560"]}
+    ],
+    "dos": [
+      {"text": "Pass field= on every write aimed at a payload field and approach=<procedure id> when following a procedure.", "evidence_refs": []},
+      {"text": "Prefer refs listed in owned_targets for field writes.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2110"]}
+    ],
+    "donts": [
+      {"text": "Click an accessibility option ref for a tag; its centre is the label text, not the owned add control.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2110"]},
+      {"text": "Alternate observe_sms_stage, browser_observe and browser_inspect on an unchanged page; the attempt stops after ten calls without progress.", "evidence_refs": ["921fef8af27a4641831c54f76976c943:2560"]},
+      {"text": "Treat an open picker or typed search text as a selected value.", "evidence_refs": []}
+    ]
+  }
+}

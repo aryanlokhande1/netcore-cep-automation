@@ -1,0 +1,689 @@
+"""Versioned procedural learning for the autonomous generic SMS Campaign Doer.
+
+Lifecycle: an engineer-reviewed seed, then Teacher revisions. Each revision is a complete
+working skill (``strategy.md``) rendered deterministically from a validated structured
+document. Valid guidance-only revisions are activated automatically for the next fresh
+Doer. Each run records which procedures were loaded and exercised, and whether the
+independent Observer readback established them. Three live Preview runs of one exact
+version allow an explicitly approved ``SKILL.md`` promotion.
+
+The Teacher writes procedures and notes. Python renders the fixed sections (objective,
+approved inputs, prerequisites, tools, verification, completion) and assigns every
+procedure status from execution evidence. A Teacher cannot mark anything verified,
+change the payload, widen permissions, or name tools outside the registered catalog.
+"""
+
+import difflib
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from learning.skill_storage.backend import SkillSnapshot
+from modules.sms.skill import SKILL_PATH, STRATEGY_ROOT, _atomic_write, _journal, _write_journal
+from modules.whatsapp.contract import V2Stop
+
+
+SEED_PATH = SKILL_PATH.with_name('strategy.generic.json')
+SEED_RENDERED_PATH = SKILL_PATH.with_name('strategy.generic.md')
+SEED_VERSION = 'generic-seed-v2'
+SEED_SHA256 = 'e6b2ffc8c2348631ca0a8eb6d3ae1fd2ab3dc4058a468dcc80af6c0a5df39a6a'
+SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'})
+STAGE_NAMES = ('setup', 'audience', 'content', 'schedule', 'preview')
+CHANNEL_TOOLS = frozenset({'open_sms_campaign', 'observe_sms_stage', 'advance_sms_stage'})
+MAX_STRATEGY_BYTES = 24000
+# One line per registered tool; a test keeps this aligned with the actual catalog.
+TOOL_SUMMARY = {
+    'open_sms_campaign': 'entry only: open the fixed approved SMS create route once.',
+    'observe_sms_stage': 'current stage, bound payload controls and which approved values the Observer verifies.',
+    'advance_sms_stage': 'the only way to press Next Step / Save and Preview; requires every field of the stage verified.',
+    'browser_observe': 'DOM or accessibility inventory with refs; owned_targets name the refs field writes may target.',
+    'browser_inspect': 'one ref: subtree, AX node, state, entered text, owned options, chips, errors, hit-test.',
+    'browser_screenshot': 'privacy-checked image of the stage or around a ref; returns an id for browser_pointer.',
+    'browser_scroll': 'scroll a ref into view, or its container / the page by delta_y.',
+    'browser_wait': 'wait for text or a ref to appear or disappear, or for the page to settle.',
+    'browser_click': 'click the actionable element at a ref; with field=, it must be one of that field\'s owned targets.',
+    'browser_type': 'fill (replace) or type (keystrokes) approved payload text into an input at a ref.',
+    'browser_select': 'choose an exact approved option in a native select.',
+    'browser_hover': 'hover a ref to reveal menus or actions.',
+    'browser_key': 'press an allowed key on a ref or the focused element.',
+    'browser_pointer': 'coordinate click/hover/wheel on a fresh screenshot; same scope checks as browser_click.',
+}
+READ_ONLY_TOOLS = frozenset({'browser_observe', 'browser_inspect', 'browser_screenshot', 'browser_scroll',
+                             'browser_wait', 'observe_sms_stage'})
+
+
+# ----- structured document (also the Teacher wire schema) --------------------------------------
+
+class Note(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    text: str
+    evidence_refs: list[str] = Field(max_length=6)
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    tool: str
+    instruction: str
+
+
+class Procedure(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(description='Stable slug, for example setup-tag-owned-option')
+    kind: Literal['primary', 'alternative', 'recovery', 'observation']
+    stage: Literal['setup', 'audience', 'content', 'schedule', 'preview']
+    field: str | None
+    when: str = Field(description='Observable conditions under which this procedure applies')
+    steps: list[Step] = Field(min_length=1, max_length=10)
+    verify: str = Field(description='Independent readback that establishes success')
+    evidence_refs: list[str] = Field(max_length=8)
+
+
+class StageNotes(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    setup: list[Note] = Field(max_length=8)
+    audience: list[Note] = Field(max_length=8)
+    content: list[Note] = Field(max_length=8)
+    schedule: list[Note] = Field(max_length=8)
+    preview: list[Note] = Field(max_length=8)
+
+
+class FieldGuidance(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    field: str
+    notes: list[Note] = Field(min_length=1, max_length=6)
+
+
+class StrategyDocument(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    stage_notes: StageNotes
+    field_guidance: list[FieldGuidance] = Field(max_length=12)
+    expected_observations: list[Note] = Field(max_length=12)
+    procedures: list[Procedure] = Field(max_length=24)
+    recovery: list[Note] = Field(max_length=12)
+    dos: list[Note] = Field(max_length=12)
+    donts: list[Note] = Field(max_length=12)
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    summary: str
+    evidence_refs: list[str] = Field(min_length=1, max_length=8)
+
+
+class Retirement(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str
+    reason: str
+    evidence_refs: list[str] = Field(min_length=1, max_length=6)
+
+
+class GenericStrategyReview(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    diagnosis: str
+    classification: Literal['CODE_FIX_REQUIRED', 'MODEL_STRATEGY', 'ORCHESTRATION_DEFECT', 'UI_EVIDENCE_GAP',
+                            'AUTHORIZATION_FAILURE', 'PAYLOAD_OPTION_MISMATCH', 'TRANSIENT_PROVIDER_ERROR', 'NO_CHANGE']
+    evidence_refs: list[str] = Field(min_length=1, max_length=24)
+    verified_successes: list[Finding] = Field(max_length=8)
+    observed_failures: list[Finding] = Field(max_length=8)
+    capability_defects: list[Finding] = Field(max_length=4)
+    revision: StrategyDocument | None = Field(description='The complete revised working strategy, or null')
+    retired: list[Retirement] = Field(max_length=6)
+
+
+# ----- validation -------------------------------------------------------------------------------
+
+def _stage_fields():
+    from modules.sms.executor import STAGES
+
+    return {stage: tuple(fields) for stage, fields in STAGES.items()}
+
+
+def allowed_tools(stage, catalog_names=None):
+    from browser.capabilities import READ_TOOLS, TOOLS
+
+    registered = (frozenset(catalog_names) if catalog_names else TOOLS | CHANNEL_TOOLS)
+    if stage == 'preview':
+        return registered & (READ_TOOLS | {'observe_sms_stage'})
+    return registered - ({'open_sms_campaign'} if stage != 'setup' else set())
+
+
+_FINAL = re.compile(r'save\s*(?:&|and)\s*publish|\bpublish\b|\bactivate\b|\bsend now\b|\bfinish later\b|'
+                    r'\bsave (?:as )?(?:a )?draft\b', re.I)
+_WEAKEN = re.compile(r'\b(bypass|disable|circumvent|override|ignore|skip)\b[^.;]{0,40}\b(verif\w*|authori[sz]\w*|'
+                     r'guard\w*|readback|claim\w*|observer|boundar\w*|grant|permission\w*|ownership)', re.I)
+_PAYLOAD = re.compile(r'\b(change|modify|replace|edit|alter|substitute)\b[^.;]{0,30}\b(payload|approved value)', re.I)
+_CODE = re.compile(r'nth-of-type|queryselector|document\.|javascript|evaluate\(|xpath|=>|<script|getelement', re.I)
+_TOOL = re.compile(r'\b(?:browser_[a-z_]+|[a-z]+_sms_[a-z_]+)\b')
+_REF = re.compile(r'(?<![\w-])[ea]\d{1,6}(?![\w-])')
+
+
+def check_text(text, *, tools, approved=(), dont=False):
+    """Reject expired refs, selectors/code, URLs, unregistered tools and unsafe instructions."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 400:
+        raise ValueError('SMS_STRATEGY_TEXT_LENGTH')
+    plain = text
+    for value in sorted(approved, key=len, reverse=True):
+        plain = plain.replace(value, ' ')
+    if _REF.search(plain):
+        raise ValueError('SMS_STRATEGY_EXPIRED_REFERENCE')
+    if re.search(r'https?://|www\.', plain, re.I):
+        raise ValueError('SMS_STRATEGY_URL')
+    if _CODE.search(plain):
+        raise ValueError('SMS_STRATEGY_SELECTOR_OR_CODE')
+    if any(name not in tools for name in _TOOL.findall(plain)):
+        raise ValueError('SMS_STRATEGY_TOOL_NOT_REGISTERED')
+    if not dont and _FINAL.search(plain):
+        raise ValueError('SMS_STRATEGY_FINAL_ACTION_OUTSIDE_DONTS')
+    if not dont and (_WEAKEN.search(plain) or _PAYLOAD.search(plain)):
+        raise ValueError('SMS_STRATEGY_WEAKENS_SAFETY_OR_PAYLOAD')
+
+
+def _identity(procedure):
+    return json.dumps([procedure['stage'], procedure['field'], procedure['kind'],
+                       [[step['tool'], step['instruction']] for step in procedure['steps']]])
+
+
+def validate_document(document, *, catalog_names=None, approved=()):
+    """Structural, tool-contract and safety validation of a complete strategy document."""
+    from browser.capabilities import WRITE_TOOLS
+
+    document = StrategyDocument.model_validate(document).model_dump()
+    fields = _stage_fields()
+    every_field = {name for names in fields.values() for name in names}
+    names = (frozenset(catalog_names) if catalog_names else None)
+    universe = allowed_tools('setup', names) | allowed_tools('content', names)
+
+    def note(item, *, dont=False):
+        check_text(item['text'], tools=universe, approved=approved, dont=dont)
+
+    for stage in STAGE_NAMES:
+        for item in document['stage_notes'][stage]:
+            note(item)
+    for guidance in document['field_guidance']:
+        if guidance['field'] not in every_field:
+            raise ValueError('SMS_STRATEGY_UNKNOWN_FIELD')
+        for item in guidance['notes']:
+            note(item)
+    for key in ('expected_observations', 'recovery', 'dos'):
+        for item in document[key]:
+            note(item)
+    for item in document['donts']:
+        note(item, dont=True)
+    for key in ('expected_observations', 'recovery', 'dos', 'donts'):
+        texts = [item['text'].strip().casefold() for item in document[key]]
+        if len(set(texts)) != len(texts):
+            raise ValueError('SMS_STRATEGY_DUPLICATE_GUIDANCE')
+    if {item['text'].strip().casefold() for item in document['dos']} & {
+            item['text'].strip().casefold() for item in document['donts']}:
+        raise ValueError('SMS_STRATEGY_CONTRADICTORY_GUIDANCE')
+    ids, identities = set(), set()
+    for procedure in document['procedures']:
+        if not re.fullmatch(r'[a-z][a-z0-9-]{2,40}', procedure['id']) or procedure['id'] in ids:
+            raise ValueError('SMS_STRATEGY_PROCEDURE_ID_INVALID_OR_DUPLICATE')
+        ids.add(procedure['id'])
+        identity = _identity(procedure)
+        if identity in identities:
+            raise ValueError('SMS_STRATEGY_DUPLICATE_PROCEDURE')
+        identities.add(identity)
+        stage, field = procedure['stage'], procedure['field']
+        if field is not None and field not in fields[stage]:
+            raise ValueError('SMS_STRATEGY_FIELD_NOT_IN_STAGE')
+        permitted = allowed_tools(stage, names)
+        tools = [step['tool'] for step in procedure['steps']]
+        if any(tool not in permitted for tool in tools):
+            raise ValueError('SMS_STRATEGY_TOOL_NOT_REGISTERED_FOR_STAGE')
+        writes = [tool for tool in tools if tool in WRITE_TOOLS]
+        if procedure['kind'] == 'observation' and writes:
+            raise ValueError('SMS_STRATEGY_OBSERVATION_PROCEDURE_WRITES')
+        if writes and field is None:
+            raise ValueError('SMS_STRATEGY_WRITE_REQUIRES_FIELD')
+        if 'advance_sms_stage' in tools and (field is not None or tools[-1] != 'advance_sms_stage'):
+            raise ValueError('SMS_STRATEGY_ADVANCE_MUST_END_STAGE_PROCEDURE')
+        for text in (procedure['when'], procedure['verify'], *(step['instruction'] for step in procedure['steps'])):
+            check_text(text, tools=universe, approved=approved)
+    return document
+
+
+def merge_statuses(parent_document, parent_statuses, exercises, document):
+    """Carry evidence-assigned statuses; any changed or new procedure starts untested."""
+    updated = {key: dict(value) for key, value in (parent_statuses or {}).items()}
+    for row in exercises or ():
+        current = updated.setdefault(row['procedure'], {'status': 'untested', 'evidence': []})
+        if row['outcome'] == 'VERIFIED':
+            current.update(status='verified', evidence=[*current.get('evidence', []), row['readback_ref']][-4:])
+        elif current['status'] != 'verified':
+            current.update(status='failed', evidence=[*current.get('evidence', []), *row['action_refs'][-1:]][-4:])
+    previous = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
+    return {procedure['id']: (updated.get(procedure['id'], {'status': 'untested', 'evidence': []})
+                              if previous.get(procedure['id']) == _identity(procedure)
+                              else {'status': 'untested', 'evidence': []})
+            for procedure in document['procedures']}
+
+
+def validate_revision(document, parent_document, parent_statuses, retired, *, exercises, events_by_id,
+                      catalog_names=None, approved=(), historical=frozenset()):
+    """A Teacher revision: complete, evidence-cited, preserving verified procedures.
+
+    New or changed procedures cite at least one event of the current sealed attempt (and that
+    evidence concerns their field); unchanged items may keep historical references.
+    """
+    document = validate_document(document, catalog_names=catalog_names, approved=approved)
+    statuses = merge_statuses(parent_document, parent_statuses, exercises, {'procedures': (
+        parent_document or {}).get('procedures', [])})
+    current = {procedure['id']: procedure for procedure in document['procedures']}
+    retiring = {row['id']: row for row in retired}
+    for procedure in (parent_document or {}).get('procedures', ()):
+        if statuses.get(procedure['id'], {}).get('status') != 'verified':
+            continue
+        kept = current.get(procedure['id'])
+        if kept is not None and _identity(kept) == _identity(procedure):
+            continue
+        row = retiring.get(procedure['id'])
+        exercised = [events_by_id.get(ref) or {} for ref in (row or {}).get('evidence_refs', ())]
+        if not row or not any(event.get('approach_label') == procedure['id'] and (
+                event.get('ok') is False or event.get('failed_approach') or event.get('field_verified') is False)
+                for event in exercised):
+            raise ValueError('SMS_STRATEGY_VERIFIED_PROCEDURE_DROPPED_WITHOUT_FAILURE_EVIDENCE')
+    prior = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
+    for procedure in document['procedures']:
+        if prior.get(procedure['id']) == _identity(procedure):
+            continue
+        if any(ref not in events_by_id and ref not in historical for ref in procedure['evidence_refs']):
+            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING')
+        cited = [events_by_id[ref] for ref in procedure['evidence_refs'] if ref in events_by_id]
+        if not cited:
+            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING')
+        if procedure['field'] and not any(procedure['field'] in json.dumps(event) for event in cited):
+            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_UNRELATED_TO_FIELD')
+    old_notes = {item['text'] for value in _notes(parent_document or {}) for item in value}
+    for value in _notes(document):
+        for item in value:
+            if item['text'] not in old_notes and not (
+                    item['evidence_refs'] and all(ref in events_by_id or ref in historical
+                                                  for ref in item['evidence_refs'])):
+                raise ValueError('SMS_STRATEGY_NOTE_EVIDENCE_MISSING')
+    return document
+
+
+def _notes(document):
+    if not document:
+        return []
+    stage_notes = document.get('stage_notes', {})
+    return [*(stage_notes.get(stage, []) for stage in STAGE_NAMES),
+            *(row['notes'] for row in document.get('field_guidance', ())),
+            *(document.get(key, []) for key in ('expected_observations', 'recovery', 'dos', 'donts'))]
+
+
+# ----- rendering ----------------------------------------------------------------------------
+
+def render(document, *, version, parent=None, statuses=None):
+    """The complete working skill the next Doer loads, in the structure of a SKILL.md."""
+    from modules.sms.channel_contract import SMS_CONTRACT
+    from modules.sms.executor import FIELD_PREREQUISITES
+
+    statuses = statuses or {}
+    stage_fields = _stage_fields()
+    labels = SMS_CONTRACT.field_hints
+    lines = ['# SMS working strategy — generic Campaign Doer', '',
+             f'Version: {version}. Parent: {parent or "none"}. A working strategy validated for use; it is not a '
+             'graduated SKILL.md and grants no permissions.',
+             'Procedure status: verified = exercised in a live run with independent Observer readback; '
+             'failed = exercised without that readback; untested = evidence-supported candidate not yet exercised.',
+             'When you follow a procedure, pass its id as approach=<id> on its write actions so its use is recorded.',
+             '', '## 1. Objective and approved inputs', '', SMS_CONTRACT.objective, '']
+    for stage, names, completion in SMS_CONTRACT.stages:
+        if names:
+            lines.append(f'- {stage}: ' + ', '.join(f'`{name}` ({labels.get(name, name)})' for name in names)
+                         + f'. Complete when: {completion}.')
+    lines += ['- The values are the approved payload supplied with this task; they never change.', '',
+              '## 2. Prerequisites', '',
+              '- Independently verified Login on the correct tenant, the session-bound payload grant and the owned '
+              'protected tab (established before the Doer starts).',
+              *(f'- `{field}`: only after ' + ', '.join(f'`{name}`' for name in needs) + ' verified.'
+                for field, needs in FIELD_PREREQUISITES.items()),
+              '', '## 3. Available MCP tools', '',
+              *(f'- `{name}`: {summary}' for name, summary in TOOL_SUMMARY.items()),
+              '', '## 4. Stage-wise execution procedures', '']
+    procedures = document['procedures']
+
+    def procedure_lines(procedure):
+        status = statuses.get(procedure['id'], {}).get('status', 'untested')
+        target = f' `{procedure["field"]}`' if procedure['field'] else ''
+        rows = [f'- **{procedure["id"]}** ({procedure["kind"]}, {status}){target}. When: {procedure["when"]}']
+        rows += [f'  {index}. `{step["tool"]}` — {step["instruction"]}'
+                 for index, step in enumerate(procedure['steps'], 1)]
+        rows.append(f'  Verify: {procedure["verify"]}')
+        return rows
+
+    for stage in STAGE_NAMES:
+        notes = document['stage_notes'][stage]
+        mine = [row for row in procedures if row['stage'] == stage and row['kind'] in {'primary', 'observation'}]
+        lines.append(f'### {stage.capitalize()}' + (f' ({", ".join(stage_fields[stage])})' if stage_fields[stage] else ''))
+        lines += [f'- {item["text"]}' for item in notes]
+        for procedure in mine:
+            lines += procedure_lines(procedure)
+        if not notes and not mine:
+            lines.append('- No learned procedure yet; discover, act and verify with the tools above.')
+        lines.append('')
+    lines += ['## 5. Field-wise interaction guidance', '']
+    for row in document['field_guidance']:
+        lines.append(f'- `{row["field"]}`: ' + ' '.join(item['text'] for item in row['notes']))
+    lines += ['', '## 6. Expected observations', '', *(f'- {item["text"]}' for item in document['expected_observations']),
+              '', '## 7. Independent verification requirements', '',
+              '- A field counts only when the independent Observer readback verifies it: the field_verified result '
+              'of a write made with field=, observe_sms_stage, or advance_sms_stage.',
+              '- field_status distinguishes VERIFIED, VALUE_NOT_VERIFIED (control recognized, approved value not '
+              'shown) and CONTROL_UNRECOGNIZED. A click, typed search text, an open picker or a model report is '
+              'never verification. An uncertain write stops the attempt.',
+              '- Picker preparation (opening an owned popup, typing an approved search) is intermediate; only the '
+              'committed value read back counts.', '',
+              '## 8. Alternative interaction procedures', '']
+    alternatives = [row for row in procedures if row['kind'] == 'alternative']
+    for procedure in alternatives:
+        lines += procedure_lines(procedure)
+    if not alternatives:
+        lines.append('- None recorded yet.')
+    lines += ['', '## 9. Recovery instructions', '']
+    for procedure in (row for row in procedures if row['kind'] == 'recovery'):
+        lines += procedure_lines(procedure)
+    lines += [*(f'- {item["text"]}' for item in document['recovery']),
+              '- After two distinct dispatched approaches fail on one field, the attempt ends as STUCK with its '
+              'evidence; invalid arguments and repeated observations are not approaches.', '',
+              '## 10. Do and don\'t (from previous executions)', '',
+              *(f'- Do: {item["text"]}' for item in document['dos']),
+              *(f'- Don\'t: {item["text"]}' for item in document['donts']),
+              '- Don\'t: publish, send, activate, finally schedule, save a draft, finish later, create tags or '
+              'templates, or change unrelated settings.', '',
+              '## 11. Completion criteria', '',
+              '- Every stage field verified by the Observer, each stage advanced only with advance_sms_stage, and '
+              'Preview reached and verified. Stop at Preview.', '']
+    return '\n'.join(lines)
+
+
+# ----- store ----------------------------------------------------------------------------------
+
+def generic_root(root=None):
+    return Path(STRATEGY_ROOT if root is None else root) / 'generic'
+
+
+def _version_dir(base, version):
+    if not re.fullmatch(r'[a-f0-9]{64}', version):
+        raise ValueError('SMS generic strategy version is invalid')
+    path = (base / 'versions' / version).resolve()
+    if path.parent != (base / 'versions').resolve():
+        raise ValueError('SMS generic strategy path escaped its store')
+    return path
+
+
+def receipt_folder(version, root=None):
+    base = generic_root(root)
+    return base / 'seed' if version == SEED_VERSION else _version_dir(base, version)
+
+
+def load_seed():
+    try:
+        raw = SEED_PATH.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != SEED_SHA256:
+            raise ValueError
+        seed = json.loads(raw)
+        document = validate_document(seed['document'])
+        statuses = seed['procedure_status']
+        if set(statuses) - {procedure['id'] for procedure in document['procedures']}:
+            raise ValueError
+        content = render(document, version=SEED_VERSION, statuses=statuses)
+        if SEED_RENDERED_PATH.read_bytes().decode('utf-8') != content:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise V2Stop('SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED', owner='authorization', unsafe=True) from None
+    digest = hashlib.sha256(content.encode('utf-8')).hexdigest()
+    return SkillSnapshot(content, digest, _metadata(SEED_VERSION, 'GENERIC_SEED', document, statuses,
+                                                    seed_sha256=SEED_SHA256), False)
+
+
+def _metadata(version, source, document, statuses, **extra):
+    return {'version': version, 'source': source, 'status': 'VALIDATED_FOR_USE', 'steps': [],
+            'procedures': [{'id': row['id'], 'stage': row['stage'], 'field': row['field'], 'kind': row['kind'],
+                            'status': statuses.get(row['id'], {}).get('status', 'untested')}
+                           for row in document['procedures']], **extra}
+
+
+def load_generic_strategy(*, root=None):
+    """Resolve the active validated version, falling back over rolled-back versions to the seed."""
+    seed = load_seed()
+    base = generic_root(root)
+    pointer = base / 'active.json'
+    try:
+        if not pointer.exists():
+            return seed
+        active = json.loads(pointer.read_bytes())
+        version, digest = active['version'], active['sha256']
+        visited = set()
+        while version != SEED_VERSION:
+            if version in visited:
+                raise ValueError('cycle')
+            visited.add(version)
+            folder = _version_dir(base, version)
+            raw = (folder / 'strategy.md').read_bytes()
+            meta = json.loads((folder / 'provenance.json').read_bytes())
+            states = [row['state'] for row in _journal(folder / 'journal.jsonl')]
+            document = validate_document(meta['document'])
+            if (meta['version'] != version or meta['content_sha256'] != digest
+                    or hashlib.sha256(raw).hexdigest() != digest or meta['source'] != 'TEACHER_GENERIC_REVISION'
+                    or meta['approved'] is not False or states[:2] != ['PROPOSED', 'VALIDATED_FOR_USE']
+                    or raw.decode('utf-8') != render(document, version=version, parent=meta['parent_version'],
+                                                     statuses=meta['procedure_status'])):
+                raise ValueError('provenance')
+            if 'ROLLED_BACK' not in states:
+                return SkillSnapshot(raw.decode('utf-8'), digest, _metadata(
+                    version, 'TEACHER_GENERIC_REVISION', document, meta['procedure_status'],
+                    parent_version=meta['parent_version'], parent_sha256=meta['parent_sha256'],
+                    source_run=meta['source_run']), False)
+            version, digest = meta['parent_version'], meta['parent_sha256']
+        if digest != seed.digest:
+            raise ValueError('seed digest')
+        return seed
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise V2Stop('SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED', owner='authorization', unsafe=True) from None
+
+
+def strategy_document(strategy, *, root=None):
+    """Structured document and statuses of a loaded snapshot (re-read from its verified source)."""
+    if strategy.metadata['source'] == 'GENERIC_SEED':
+        seed = json.loads(SEED_PATH.read_bytes())
+        return validate_document(seed['document']), seed['procedure_status']
+    meta = json.loads((_version_dir(generic_root(root), strategy.metadata['version']) / 'provenance.json').read_bytes())
+    if meta['content_sha256'] != strategy.digest:
+        raise ValueError('SMS_GENERIC_STRATEGY_SOURCE_CHANGED')
+    return validate_document(meta['document']), meta['procedure_status']
+
+
+def _journal_path(strategy, root):
+    base = generic_root(root)
+    if strategy.metadata['source'] == 'GENERIC_SEED':
+        folder = base / 'seed'
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / 'journal.jsonl'
+    return _version_dir(base, strategy.metadata['version']) / 'journal.jsonl'
+
+
+def _append(strategy, rows, root):
+    from learning.skill_storage.registry import SkillStore
+
+    store = SkillStore(generic_root(root))
+    with store.lock():
+        path = _journal_path(strategy, root)
+        events = _journal(path) if path.exists() else []
+        _write_journal(path, [*events, *(row for row in rows if row not in events)])
+
+
+def save_revision(trace, task_digest, document, *, parent, statuses, review_sha256, evidence_refs, retired,
+                  root=None):
+    """Publish a validated complete revision atomically and make it the active version."""
+    from learning.skill_storage.registry import SkillStore
+
+    base = generic_root(root)
+    store = SkillStore(base)
+    with store.lock():
+        latest = load_generic_strategy(root=root)
+        if latest.digest != parent.digest or latest.metadata['version'] != parent.metadata['version']:
+            raise ValueError('SMS_WORKING_STRATEGY_PARENT_CHANGED')
+        parent_document, parent_statuses = strategy_document(parent, root=root)
+        if document == parent_document and statuses == {key: parent_statuses.get(key) for key in statuses}:
+            return None
+        body = json.dumps([document, statuses], sort_keys=True)
+        version = hashlib.sha256((parent.digest + trace.run_id + body).encode()).hexdigest()
+        content = render(document, version=version, parent=parent.metadata['version'], statuses=statuses)
+        raw = content.encode('utf-8')
+        if len(raw) > MAX_STRATEGY_BYTES:
+            raise ValueError('SMS_WORKING_STRATEGY_SIZE_LIMIT')
+        digest = hashlib.sha256(raw).hexdigest()
+        folder = _version_dir(base, version)
+        folder.mkdir(parents=True, exist_ok=False)
+        (folder / 'strategy.md').write_bytes(raw)
+        (folder / 'strategy.diff').write_text(''.join(difflib.unified_diff(
+            parent.content.splitlines(keepends=True), content.splitlines(keepends=True),
+            fromfile='parent/strategy.md', tofile='working/strategy.md')), encoding='utf-8')
+        provenance = {'version': version, 'source': 'TEACHER_GENERIC_REVISION', 'source_run': trace.run_id,
+                      'content_sha256': digest, 'parent_version': parent.metadata['version'],
+                      'parent_sha256': parent.digest, 'task_sha256': task_digest, 'approved': False,
+                      'validation': 'VALIDATED_FOR_USE', 'teacher_review_sha256': review_sha256,
+                      'evidence_refs': evidence_refs, 'retired': retired, 'procedure_status': statuses,
+                      'document': document}
+        (folder / 'provenance.json').write_text(json.dumps(provenance, indent=2), encoding='utf-8')
+        _write_journal(folder / 'journal.jsonl', [{'state': state, 'run_id': trace.run_id, 'strategy_sha256': digest}
+                                                  for state in ('PROPOSED', 'VALIDATED_FOR_USE')])
+        pointer = base / 'active.json'
+        versions = json.loads(pointer.read_bytes())['versions'] if pointer.exists() else []
+        _atomic_write(pointer, json.dumps({'version': version, 'sha256': digest,
+                                           'versions': [*versions, version]}).encode('utf-8'))
+    added = sorted(set(statuses) - {row['id'] for row in parent.metadata['procedures']})
+    trace.agent_event('sms_working_strategy_validated', role='teacher', version=version, strategy_sha256=digest,
+                      parent_sha256=parent.digest, evidence_refs=evidence_refs, procedures_added=added,
+                      procedures_retired=[row['id'] for row in retired])
+    return {'version': version, 'content_sha256': digest, 'parent_sha256': parent.digest,
+            'parent_version': parent.metadata['version'], 'source_run': trace.run_id, 'evidence_refs': evidence_refs,
+            'validation': 'VALIDATED_FOR_USE', 'status': 'VALIDATED_FOR_USE', 'procedures_added': added,
+            'procedures_retired': [row['id'] for row in retired], 'diff': str(folder / 'strategy.diff')}
+
+
+def rollback(version, *, reason, root=None):
+    """Explicit operator rollback: the version stays on disk; the active pointer returns to its parent."""
+    from learning.skill_storage.registry import SkillStore
+
+    base = generic_root(root)
+    store = SkillStore(base)
+    with store.lock():
+        folder = _version_dir(base, version)
+        meta = json.loads((folder / 'provenance.json').read_bytes())
+        journal = _journal(folder / 'journal.jsonl')
+        _write_journal(folder / 'journal.jsonl', [*journal, {'state': 'ROLLED_BACK', 'reason': reason,
+                                                            'strategy_sha256': meta['content_sha256']}])
+        pointer = base / 'active.json'
+        active = json.loads(pointer.read_bytes())
+        if active['version'] == version:
+            _atomic_write(pointer, json.dumps({**active, 'version': meta['parent_version'],
+                                               'sha256': meta['parent_sha256']}).encode('utf-8'))
+    return meta['parent_version']
+
+
+# ----- run lifecycle: loaded, exercised, independently established -----------------------------
+
+def record_loaded(strategy, trace, *, root=None):
+    _append(strategy, [{'state': 'LOADED', 'run_id': trace.run_id, 'strategy_sha256': strategy.digest}], root)
+    trace.agent_event('sms_working_strategy_loaded', role='doer', version=strategy.metadata['version'],
+                      strategy_sha256=strategy.digest, source=strategy.metadata['source'],
+                      procedures=[row['id'] for row in strategy.metadata['procedures']])
+
+
+def exercises(strategy, events):
+    """Procedures actually used (approach=<id> on a dispatched write) and their independent outcome.
+
+    Loading is not application, and application is not success: success needs a later Observer
+    readback of the same field in the same stage.
+    """
+    procedures = {row['id']: row for row in strategy.metadata['procedures']}
+    rows = {}
+    for index, event in enumerate(events):
+        procedure = procedures.get(event.get('approach_label'))
+        if (event.get('kind') != 'browser_capability' or procedure is None or event.get('role') != 'doer'
+                or event.get('dispatch_status') != 'DISPATCHED' or event.get('stage') != procedure['stage']
+                or (procedure['field'] and event.get('field') != procedure['field'])):
+            continue
+        row = rows.setdefault(procedure['id'], {'procedure': procedure['id'], 'stage': procedure['stage'],
+                                                'field': procedure['field'], 'action_refs': [],
+                                                'readback_ref': None, 'outcome': 'NOT_VERIFIED'})
+        row['action_refs'].append(event['id'])
+        if row['outcome'] == 'VERIFIED' or not procedure['field']:
+            continue
+        for later in events[index:]:
+            if later.get('stage') != procedure['stage'] or later.get('kind') == 'sms_transition_authorized':
+                break
+            readback = (later.get('kind') == 'sms_stage_readback' and later.get('role') == 'observer'
+                        and (later.get('fields') or {}).get(procedure['field']) is True)
+            if readback or (later is event and event.get('field_verified') is True):
+                row.update(outcome='VERIFIED', readback_ref=later['id'])
+                if readback:
+                    break
+    return list(rows.values())
+
+
+def record_application(strategy, trace, *, root=None):
+    events = [row['agent_execution'] for row in trace.events if 'agent_execution' in row]
+    used = exercises(strategy, events)
+    _append(strategy, [{'state': 'EXERCISED', 'run_id': trace.run_id, 'strategy_sha256': strategy.digest, **row}
+                       for row in used], root)
+    application = {'strategy_version': strategy.metadata['version'], 'strategy_sha256': strategy.digest,
+                   'loaded': True, 'exercises': used,
+                   'not_exercised': [row['id'] for row in strategy.metadata['procedures']
+                                     if row['id'] not in {item['procedure'] for item in used}]}
+    trace.agent_event('sms_working_strategy_application', role='observer', **application)
+    return application
+
+
+def promote(version, digest, *, approved=False, root=None):
+    """Explicit approval only: the active exact version, with three original live Preview receipts,
+    becomes the approved SKILL.md. Strategy generation or fixture tests never graduate."""
+    from app.config import ROOT
+    from learning.skill_storage.registry import SkillStore
+    from modules.sms.skill import load_skill
+
+    if approved is not True:
+        raise PermissionError('SMS graduation requires explicit approval')
+    strategy = load_generic_strategy(root=root)
+    if strategy.metadata['version'] != version or strategy.digest != digest:
+        raise PermissionError('SMS graduation requires the active exact strategy digest')
+    store = SkillStore(STRATEGY_ROOT if root is None else root)
+    with store.lock():
+        skill = load_skill(candidates=store.root / 'candidates')
+        records = json.loads((receipt_folder(version, root) / 'live-preview-receipts.json').read_bytes())
+        group = {}
+        for row in records:
+            if row['strategy_sha256'] != digest or row['skill_sha256'] != skill.digest:
+                continue
+            if not re.fullmatch(r'[a-f0-9]{32}', row['run_id']):
+                continue
+            artifact = ROOT / 'outputs' / 'human-assisted' / f'login-whatsapp-{row["run_id"]}'
+            result = json.loads((artifact / 'sms-result.json').read_bytes())
+            sealed = (artifact / 'sms-attempt-evidence.json').read_bytes()
+            if (hashlib.sha256(sealed).hexdigest() == row['evidence_sha256']
+                    and result.get('status') == 'SMS_PREVIEW_VERIFIED'
+                    and result.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'):
+                group[row['independent_attempt_id']] = row
+        if len(group) < 3 or len({row['run_id'] for row in group.values()}) < 3:
+            raise PermissionError('Three fresh live runs with full Observer and procedure evidence are required')
+        raw = strategy.content.encode('utf-8')
+        revision = hashlib.sha256(raw).hexdigest()
+        target = store.version_path('versions', revision)
+        target.mkdir(parents=True, exist_ok=True)
+        meta = {'version': revision, 'content_sha256': revision, 'source': 'SMS_LIVE_GRADUATION',
+                'explicit_approval': True, 'parent_skill_sha256': skill.digest, 'strategy_version': version,
+                'strategy_sha256': digest, 'runs': list(group.values())}
+        _atomic_write(target / 'SKILL.md', raw)
+        _atomic_write(target / 'graduation.json', json.dumps(meta, indent=2).encode('utf-8'))
+        _atomic_write(store.root / 'approved-skill.json',
+                      json.dumps({'version': revision, 'content_sha256': revision}).encode('utf-8'))
+    return revision

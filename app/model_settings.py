@@ -9,7 +9,8 @@ from app.config import ROOT,ConfigurationError
 NAMES={'OPENAI_API_KEY','OPENAI_MODEL','DOER_MAX_OUTPUT_TOKENS','LOGIN_MAX_OUTPUT_TOKENS','TEACHER_MAX_OUTPUT_TOKENS',
     'TEACHER_REASONING_EFFORT','TEACHER_MAX_INPUT_TOKENS','TEACHER_REQUEST_BUDGET',
     'LEARNING_MAX_REQUESTS','LEARNING_MAX_INPUT_TOKENS','LEARNING_MAX_OUTPUT_TOKENS',
-    'SMS_DOER_MAX_REQUESTS','SMS_DOER_MAX_INPUT_TOKENS','SMS_DOER_MAX_OUTPUT_TOKENS','SMS_TEACHER_MAX_INPUT_TOKENS'}
+    'SMS_DOER_MAX_REQUESTS','SMS_DOER_MAX_INPUT_TOKENS','SMS_DOER_MAX_OUTPUT_TOKENS','SMS_TEACHER_MAX_INPUT_TOKENS',
+    'SMS_TEACHER_MAX_OUTPUT_TOKENS'}
 
 def selected_model_environment(path):
     # Filter keys before dotenv value parsing. Credential keys are never loaded,
@@ -40,6 +41,8 @@ class ModelSettings:
     sms_doer_input:int=1600000
     sms_doer_output:int=1536
     sms_teacher_input:int=24000
+    # A revised generic working strategy is a complete document, not a short proposal.
+    sms_teacher_output:int=6000
     def __post_init__(self):
         if self.model!='gpt-6-luna':raise ConfigurationError('Only gpt-6-luna is permitted; no fallback')
         if not 1024<=self.login_output<=4096:raise ConfigurationError('Login output allowance must be bounded from 1024 to 4096')
@@ -47,6 +50,7 @@ class ModelSettings:
         if not 1<=self.doer_output<=4096 or not 1<=self.teacher_output<=2000:raise ConfigurationError('Invalid separate output limits')
         if not 1000<=self.teacher_input<=24000 or not 1<=self.teacher_requests<=5:raise ConfigurationError('Invalid Teacher input/request limits')
         if not 1000<=self.sms_teacher_input<=24000:raise ConfigurationError('Invalid SMS Teacher input limit')
+        if not 1000<=self.sms_teacher_output<=8000:raise ConfigurationError('Invalid SMS Teacher output limit')
         if not 1<=self.cycle_requests<=24 or min(self.cycle_input,self.cycle_output)<1:raise ConfigurationError('Invalid cycle token budget')
         if not (1<=self.sms_doer_requests<=150 and 1000<=self.sms_doer_input<=2500000
                 and 1024<=self.sms_doer_output<=4096):
@@ -57,6 +61,7 @@ class ModelSettings:
         mapping={'doer_output':('DOER_MAX_OUTPUT_TOKENS',500),'login_output':('LOGIN_MAX_OUTPUT_TOKENS',1536),'teacher_output':('TEACHER_MAX_OUTPUT_TOKENS',2000),
             'teacher_input':('TEACHER_MAX_INPUT_TOKENS',8000),'teacher_requests':('TEACHER_REQUEST_BUDGET',3),
             'sms_teacher_input':('SMS_TEACHER_MAX_INPUT_TOKENS',24000),
+            'sms_teacher_output':('SMS_TEACHER_MAX_OUTPUT_TOKENS',6000),
             'sms_doer_requests':('SMS_DOER_MAX_REQUESTS',90),'sms_doer_input':('SMS_DOER_MAX_INPUT_TOKENS',1600000),
             'sms_doer_output':('SMS_DOER_MAX_OUTPUT_TOKENS',1536),'cycle_requests':('LEARNING_MAX_REQUESTS',24),'cycle_input':('LEARNING_MAX_INPUT_TOKENS',240000),
             'cycle_output':('LEARNING_MAX_OUTPUT_TOKENS',21000)}
