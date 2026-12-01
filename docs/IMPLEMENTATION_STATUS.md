@@ -1,5 +1,9 @@
 # Implementation status
 
+## Independent SMS eligibility follow-up, 1 December 2026
+
+Run `c4bde459f39549d09fb852b2a0023d79` had a matching reservation, claim, outcome and evidence seal, plus confirmed cleanup. The controller stopped at the Schedule and Preview request reserve with `unsafe=false`. Eligibility excluded controller-owned stops despite the matching evidence. Claimed controller and provider stops in the supported safe categories now require explicit acceptance of another test draft. An unclaimed stop still requires sealed proof of zero mutations. Historical claims, possible persistence and reconciliation records are retained. Autonomous check-only passed against the retained history with a fresh UUID.
+
 ## Browse icon discovery follow-up, 1 December 2026
 
 In live `c4bde459f39549d09fb852b2a0023d79`, Content observation 14 found a visible search icon and two owned template browse regions, but the icon row did not identify its region. Subsequent filtered observations returned the region refs without the icon, and no search control, exact card or commit target was bound. The page moved on all three scrolls. Five screenshots passed capture checks, and the first four reached Doer requests before the request reserve stopped the attempt. Strategy `6dba676f…` adds an untested scroll, inspect and hover recovery, but does not cover discovering or opening icon-only search.

@@ -148,13 +148,16 @@ async def test_rcs_autonomous_exhaustion_retry_safety_follows_dispatch(pending):
 IDENTITY = {'tenant': 'bajajfinservmarket', 'campaign_name': '25nov_sms_final_testing', 'create_url': 'approved'}
 
 
-def history(tmp_path, *, failure, status, stage='setup', execution=()):
+def history(tmp_path, *, failure, status, stage='setup', execution=(), claimed=True):
     attempt = str(uuid4())
     claim = {'status': 'PREVIEW_ATTEMPT_CLAIMED', 'action': 'Campaign mutation', 'run_id': 'a' * 32,
              'payload_sha256': 'b' * 64, 'independent_attempt_id': attempt}
     reservation = {'independent_attempt_id': attempt, 'payload_sha256': 'b' * 64, **IDENTITY}
     sealed = {'run_id': 'a' * 32, 'payload_sha256': 'b' * 64, 'failure': failure, 'stage': stage,
               'execution': list(execution)}
+    if not claimed:
+        reservation['status'] = 'SMS_INDEPENDENT_ATTEMPT_RESERVED'
+        sealed.update(independent_attempt_id=attempt, possible_persistence=False)
     outcome = {'run_id': 'a' * 32, 'payload_sha256': 'b' * 64, 'independent_attempt_id': attempt, 'status': status,
                'cleanup': 'CLOSED_AND_PROFILE_REMOVED', 'failure': failure,
                'dashboard_handoff_evidence': {'status': status, 'failure': failure, 'payload_approval': {
@@ -162,10 +165,15 @@ def history(tmp_path, *, failure, status, stage='setup', execution=()):
                    'independent_attempt_id': attempt, **IDENTITY},
                    'attempt_evidence': {'file': 'sms-attempt-evidence.json',
                                         'sha256': sha256(json.dumps(sealed).encode()).hexdigest()}}}
+    if not claimed:
+        outcome['dashboard_handoff_evidence'].update(campaign_mutations_dispatched=0, possible_persistence=False,
+                                                     preview_dispatched=False)
     summary = {'cleanup_diagnostic': {'state': 'CONFIRMED', 'process_exit_confirmed': True,
                                       'profile_removed': True, 'transport_closed': True}}
     path = tmp_path / (attempt + '.json')
-    path.write_text(json.dumps(claim)); path.with_suffix('.reserved').write_text(json.dumps(reservation))
+    if claimed:
+        path.write_text(json.dumps(claim))
+    path.with_suffix('.reserved').write_text(json.dumps(reservation))
     folder = tmp_path / 'outputs/human-assisted' / ('login-whatsapp-' + 'a' * 32)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'sms-result.json').write_text(json.dumps(outcome))
@@ -174,9 +182,9 @@ def history(tmp_path, *, failure, status, stage='setup', execution=()):
     return path
 
 
-def link(path, tmp_path):
+def link(path, tmp_path, **options):
     from modules.sms.eligibility import historical_link
-    return historical_link(path, root=tmp_path, expected_digest='b' * 64, expected_identity=IDENTITY)
+    return historical_link(path, root=tmp_path, expected_digest='b' * 64, expected_identity=IDENTITY, **options)
 
 
 def test_sms_verified_preview_supports_later_independent_attempt_without_reconciling(tmp_path):
@@ -192,8 +200,40 @@ def test_sms_settled_safe_stop_supports_later_independent_attempt(tmp_path):
     assert link(history(tmp_path, failure=failure, status=failure['code']), tmp_path)['reconciled'] is False
 
 
+@pytest.mark.parametrize('owner,category,code', [
+    ('controller', 'EXECUTION_STOPPED', 'SMS_SCHEDULE_PREVIEW_REQUEST_RESERVE'),
+    ('controller', 'RESOURCE_EXHAUSTION', 'TOTAL_TOKEN_BUDGET_EXHAUSTED'),
+    ('provider', 'TRANSIENT_PROVIDER_ERROR', 'PROVIDER_READ_TIMEOUT'),
+])
+def test_sms_sealed_controller_or_provider_stop_allows_explicit_independent_creation(tmp_path, owner, category, code):
+    failure = {'code': code, 'owner': owner, 'unsafe': False, 'category': category, 'stage': 'content'}
+    path = history(tmp_path, failure=failure, status=code, stage='content',
+                   execution=[{'kind': 'sms_campaign_mutation_dispatched', 'field': 'sender_id'}])
+    before = {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    with pytest.raises(ConfigurationError):
+        link(path, tmp_path)
+    assert link(path, tmp_path, accept_test_drafts=True)['reconciled'] is False
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+
+
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_sms_unclaimed_controller_stop_requires_zero_sealed_mutations(tmp_path, dispatched):
+    from modules.sms.eligibility import unclaimed_reservation_link
+
+    code = 'SMS_SCHEDULE_PREVIEW_REQUEST_RESERVE'
+    failure = {'code': code, 'owner': 'controller', 'unsafe': False, 'category': 'EXECUTION_STOPPED'}
+    execution = [{'kind': 'sms_campaign_mutation_dispatched'}] if dispatched else []
+    path = history(tmp_path, failure=failure, status=code, claimed=False, execution=execution)
+    options = {'root': tmp_path, 'expected_digest': 'b' * 64, 'expected_identity': IDENTITY}
+    if dispatched:
+        with pytest.raises(ConfigurationError):
+            unclaimed_reservation_link(path.with_suffix('.reserved'), **options)
+    else:
+        assert unclaimed_reservation_link(path.with_suffix('.reserved'), **options)['claimed'] is False
+
+
 @pytest.mark.parametrize('case', ['authorization', 'uncertain', 'unsafe', 'unsafe_row', 'preview_mismatch',
-                                  'preview_stage'])
+                                  'preview_stage', 'controller_unsafe', 'controller_security', 'controller_bad_status'])
 def test_sms_unsettled_or_security_history_still_blocks(tmp_path, case):
     failure = {'code': 'SMS_X', 'owner': 'recognition', 'unsafe': False, 'category': 'UNRESOLVED_CONTROL'}
     status, stage, execution = 'SMS_X', 'setup', ()
@@ -209,8 +249,17 @@ def test_sms_unsettled_or_security_history_still_blocks(tmp_path, case):
         failure, status = None, 'SMS_CAMPAIGN_STOPPED_BEFORE_PREVIEW'
     if case == 'preview_stage':
         failure, status, stage = None, 'SMS_PREVIEW_VERIFIED', 'schedule'
+    if case.startswith('controller_'):
+        failure.update(owner='controller', category='EXECUTION_STOPPED')
+        if case == 'controller_unsafe':
+            execution = [{'field': 'sender_id', 'unsafe': True}]
+        if case == 'controller_security':
+            failure.update(category='SECURITY_OR_AUTHORIZATION')
+        if case == 'controller_bad_status':
+            status = 'SMS_OTHER_STOP'
     with pytest.raises(ConfigurationError):
-        link(history(tmp_path, failure=failure, status=status, stage=stage, execution=execution), tmp_path)
+        link(history(tmp_path, failure=failure, status=status, stage=stage, execution=execution), tmp_path,
+             accept_test_drafts=True)
 
 
 # 6. Autonomous Login predicates and Login-only diagnostic --------------------------------

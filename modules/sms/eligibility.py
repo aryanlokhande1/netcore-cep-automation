@@ -20,6 +20,23 @@ ISOLATED_OBSERVER_STOPS = frozenset({
     (HISTORICAL_ATTEMPT, 'a6ac3480687d4822a13564f5f4094346', RENEWAL_FROM),
     ('191eb91b-4aa0-4128-af1b-0cc1be170e19', '6a0bcbab10c24f3699b19190d2ca6233', PREVIOUS_APPROVED_DIGEST),
 })
+SAFE_CAMPAIGN_STOP_CATEGORIES = frozenset({
+    None, 'DEPENDENT_CONTROL_BLOCKED', 'INCOMPLETE_PROVIDER_RESPONSE', 'RESOURCE_EXHAUSTION',
+    'OPERATOR_HANDOFF_TIMEOUT', 'STUCK', 'BROWSER_INTERACTION_FAILURE', 'UNRESOLVED_CONTROL', 'EXECUTION_STOPPED',
+})
+SAFE_RUNTIME_STOP_CATEGORIES = {
+    'controller': frozenset({'EXECUTION_STOPPED', 'RESOURCE_EXHAUSTION'}),
+    'provider': frozenset({'TRANSIENT_PROVIDER_ERROR'}),
+}
+
+
+def _safe_terminal_stop(failure, *, allow_runtime_stop):
+    if not failure or failure.get('unsafe') is not False:
+        return False
+    owner, category = failure.get('owner'), failure.get('category')
+    if owner in {'model', 'recognition', 'observer'}:
+        return category in SAFE_CAMPAIGN_STOP_CATEGORIES
+    return allow_runtime_stop and category in SAFE_RUNTIME_STOP_CATEGORIES.get(owner, ())
 
 
 def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity,
@@ -108,20 +125,18 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             and not any(row.get('field') == 'tag' and (
                 row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True)
                 for row in seal.get('execution', ())))
-        # A settled independent outcome may precede a later explicitly authorized
-        # independent attempt: verified Preview, or a sealed retry-safe stop with
-        # the same eligible owners as record_settled_claim. Neither reconciles the
-        # claim; security, authorization and uncertain outcomes still fail closed.
+        # Verified Preview and sealed safe stops can precede a fresh attempt.
+        # A runtime stop after a claim needs explicit acceptance of another draft.
         preview_verified = (
             outcome.get('status') == evidence.get('status') == 'SMS_PREVIEW_VERIFIED'
             and outcome.get('failure') is None and evidence.get('failure') is None
             and 'failure' in seal and seal['failure'] is None and seal.get('stage') == 'preview')
         settled_safe_stop = (
-            failure is not None and failure == seal['failure'] == evidence.get('failure')
-            and failure.get('unsafe') is False and failure.get('owner') in {'model', 'recognition', 'observer'}
-            and not str(failure.get('category', '')).startswith('UNCERTAIN_')
-            and outcome.get('status') == failure.get('code')
-            and not any(row.get('unsafe') is True for row in seal.get('execution', ())))
+            failure == seal['failure'] == evidence.get('failure')
+            and _safe_terminal_stop(failure, allow_runtime_stop=accept_test_drafts is True)
+            and outcome.get('status') == evidence.get('status') == failure['code']
+            and isinstance(seal.get('execution'), list)
+            and not any(row.get('unsafe') is True for row in seal['execution']))
         if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop or reconciled or separate_creation):
             raise ValueError
     except ConfigurationError:
@@ -164,6 +179,10 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
         cleanup_raw = (root / 'outputs' / (run_id + '-summary.json')).read_bytes()
         cleanup = json.loads(cleanup_raw)['cleanup_diagnostic']
         failure = outcome['failure']
+        # Earlier read-only browser stops could carry unsafe=True. Zero sealed
+        # dispatch is still mandatory before accepting that browser category here.
+        unclaimed_browser_stop = (failure is not None and failure.get('owner') == 'browser'
+                                  and failure.get('category') in {None, 'BROWSER_TRANSPORT'})
         if (reserved['status'] != 'SMS_INDEPENDENT_ATTEMPT_RESERVED' or reserved['independent_attempt_id'] != attempt
                 or reserved['payload_sha256'] != expected_digest
                 or any(reserved[key] != value for key, value in expected_identity.items())
@@ -177,11 +196,8 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
                 or any(row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True
                        for row in seal['execution'])
                 or failure is None or failure != seal['failure'] or failure != evidence.get('failure')
-                or str(failure.get('category', '')).startswith(('UNCERTAIN_', 'SECURITY'))
-                or failure.get('owner') not in {'model', 'recognition', 'observer', 'browser'}
-                # With zero dispatch proven above, a browser stop cannot be an uncertain write (earlier
-                # records labelled read-only document changes unsafe); every other unsafe stop fails closed.
-                or failure.get('unsafe') is not False and failure.get('owner') != 'browser'
+                or outcome.get('status') != failure['code'] or evidence.get('status') != failure['code']
+                or not (unclaimed_browser_stop or _safe_terminal_stop(failure, allow_runtime_stop=True))
                 or outcome['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED' or cleanup['state'] != 'CONFIRMED'
                 or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
             raise ValueError
