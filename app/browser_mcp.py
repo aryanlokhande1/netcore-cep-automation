@@ -128,7 +128,10 @@ class BrowserRouter:
             for handler in self.login.registered_tools():
                 roles = frozenset({'observer', 'doer'} if handler.name == 'verify_dashboard' else {'doer'})
                 yield from self._existing_tool(handler, roles)
-        channel_browser = getattr(self.task_doer, 'shared_browser', None)
+        # A Doer with the generic capability layer advertises those tools through its
+        # own catalog; its internal V2 field helper stays private to its shortcuts.
+        channel_browser = (None if getattr(self.task_doer, 'capabilities', None) is not None
+                           else getattr(self.task_doer, 'shared_browser', None))
         browser_owner = self.whatsapp or channel_browser
         if browser_owner is not None:
             schema = browser_owner.action_schema()

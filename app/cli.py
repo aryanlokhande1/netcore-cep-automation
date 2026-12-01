@@ -187,7 +187,7 @@ async def run(args):
                 handoff = argparse.Namespace(**vars(args))
                 handoff.launch_grant = iteration_grant
                 handoff.dashboard_handoff_only = handoff.operator_confirmed_login = handoff.phase2_sms = True
-                handoff.browser_actions = 800
+                handoff.browser_actions = 1000  # generic Doer: two protected checks per tool call
                 handoff.sms_terminal_progress = True
                 handoff.through_preview = handoff.sms_teacher = False
                 handoff.task_api_budget = 0

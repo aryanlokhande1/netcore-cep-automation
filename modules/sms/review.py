@@ -41,8 +41,10 @@ class RecoveryHypothesis(BaseModel):
 
 class SharedRecoveryStep(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    # Historical V2 names plus the shared generic capability tools (browser/capabilities.py).
     tool: Literal['browser_observe', 'browser_dom', 'browser_wait', 'browser_inspect', 'browser_scroll',
-                  'browser_options', 'browser_click', 'browser_type', 'browser_search', 'browser_select', 'browser_verify']
+                  'browser_options', 'browser_click', 'browser_type', 'browser_search', 'browser_select', 'browser_verify',
+                  'browser_hover', 'browser_key', 'browser_pointer', 'browser_screenshot']
     target: Literal['control', 'search', 'option'] | None
 
 
@@ -271,7 +273,8 @@ def ordered_evidence(trace, observation, *, continuous=False):
              'sms_no_meaningful_progress', 'sms_owned_option_before_dispatch', 'sms_content_selection_sample',
              'sms_teacher_screenshot_unavailable', 'sms_doer_image_input', 'sms_shortcut_retry_blocked',
              'mcp_tool_request', 'sms_teacher_screenshot_checkpoint', 'model_result', 'sms_provider_inference_retry',
-             'sms_picker_open_ownership_unverified', 'sms_owned_picker_procedure', 'sms_tag_selection_evidence'}
+             'sms_picker_open_ownership_unverified', 'sms_owned_picker_procedure', 'sms_tag_selection_evidence',
+             'browser_capability', 'browser_approaches_exhausted', 'sms_doer_capabilities'}
     keys = {'id', 'kind', 'status', 'verification', 'category', 'operation', 'phase', 'campaign_name_count',
             'setup_view', 'approved_route_verified', 'timezone_values', 'table_count', 'visible_rows',
             'search_count', 'search_trigger_count', 'load_finished', 'empty_state_visible', 'code', 'stage', 'role',
@@ -289,7 +292,11 @@ def ordered_evidence(trace, observation, *, continuous=False):
             'failure', 'invocation_id', 'image_sha256', 'temporary_paint_isolation', 'discovery', 'scroll_sample', 'unchanged_calls', 'observer_action_ref', 'option_representation', 'displayed_representations', 'image_count',
             'match_basis', 'matched', 'selected_attributes', 'selected_count', 'excluded_clear_control', 'picker_expanded', 'unsupported_paint', 'animations',
             'surface_count', 'searched', 'independently_verified', 'dispatch_status', 'target_identity',
-            'predicate', 'sample', 'tag_history', 'diagnostic_gap', 'sub_operation', 'dispatch_kind'}
+            'predicate', 'sample', 'tag_history', 'diagnostic_gap', 'sub_operation', 'dispatch_kind',
+            # Shared generic capability evidence (browser/capabilities.py).
+            'ref', 'detail', 'page_changed', 'digest', 'effective_target', 'field_verified', 'approaches',
+            'verified_fields', 'mode', 'query', 'within', 'elements', 'overlays_open', 'condition', 'met',
+            'capture_gap', 'focused', 'rebound', 'delta_y', 'layer'}
     events = [item['agent_execution'] for item in trace.events if 'agent_execution' in item]
     events = [{key: item[key] for key in keys & item.keys()} for item in events if item['kind'] in kinds
               and (item['kind'] != 'model_result' or item.get('status') == 'FAILED')]

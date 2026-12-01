@@ -794,6 +794,7 @@ DISCOVERY_SURFACE = r"""(config => {
 class SMSExecutor:
     def __init__(self, browser, binding, payload, *, route=None, clock=None, continuous=False):
         self.continuous = continuous
+        self.capabilities = None  # browser.capabilities.BrowserCapabilities for the continuous Doer
         self.content_diagnostic = False
         self.template_picker = None
         self.template_opener_dispatched = False
@@ -2933,11 +2934,103 @@ class SMSExecutor:
                 and all(proof.get('fields', {}).get(field) is True for field in ('channel', 'sender_id', 'custom_domain'))
                 and proof.get('fields', {}).get('template') is False)
 
+    # ----- shared generic browser capability adapter (browser/capabilities.py) -----------------
+
+    def capability_code(self, code):
+        return 'SMS_' + code
+
+    async def capability_document(self):
+        return await self.protect(settling_setup=True)
+
+    def capability_read_only(self):
+        return self.stage in {'entry', 'preview'} or self.content_diagnostic
+
+    def capability_stage_fields(self):
+        return tuple(STAGES.get(self.stage, {}))
+
+    def capability_stage_names(self):
+        return tuple(STAGES)
+
+    def capability_approved_texts(self):
+        texts = [(name, str(value)) for name, value in self.values.items()
+                 if name not in {'create_url', 'tenant', 'final_action', 'schedule_datetime'} and value not in (None, '')]
+        when = datetime.fromisoformat(self.payload.schedule_datetime)
+        hour12 = when.strftime('%I:%M %p')
+        for rendering in {when.strftime(fmt) for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%m/%d/%Y', '%d-%m-%Y', '%d %b %Y',
+                                                          '%b %d, %Y', '%d %B %Y', '%B %d, %Y', '%H:%M')} | {
+                              hour12, hour12.lstrip('0'), when.strftime('%B %Y'), when.strftime('%b %Y')}:
+            texts.append(('schedule_datetime', rendering))
+        return texts
+
+    def capability_verified_fields(self):
+        return {name: ok is True for name, ok in self.last_readbacks.get(self.stage, {}).get('fields', {}).items()}
+
+    async def capability_authorize_write(self):
+        # Generic writes need the payload grant and protected document. Schedule keeps its
+        # five-second settle, measured on the rendered page rather than on field recognition.
+        if (not self.early_progression_approved or not self.payload_approval_ref or not self.approved_session
+                or self.terminal or self.stop):
+            raise V2Stop('SMS_SHARED_WRITE_NOT_AUTHORIZED', owner='authorization')
+        document = await self.protect()
+        if self.stage == 'schedule' and getattr(self, 'schedule_settled_document', None) != document[:-1]:
+            if not await self.capabilities.settle(5, 12):
+                from browser.capabilities import Recoverable
+
+                raise Recoverable('SMS_SCHEDULE_PAGE_NOT_SETTLED')
+            self.schedule_settled_document = document[:-1]
+            self.browser.trace.agent_event('sms_schedule_ready', role='observer', stage='schedule',
+                                           basis='RENDERED_PAGE_STABLE_5S')
+
+    async def capability_dispatch(self, operation, *, interaction):
+        """Claim-guarded generic dispatch; the protected document and route are rechecked afterwards."""
+        document = await self.protect()
+        await self.write(operation, interaction=interaction)
+        await asyncio.sleep(.3)
+        current = await self.protect(settling_setup=True)
+        if current[:-1] != document[:-1]:
+            raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+        # The dispatch returned inside the same owned document and campaign route;
+        # its effect is judged by independent readback, not by this return.
+        self.terminal = False
+        self.last_blocker = None
+
+    async def capability_readback(self):
+        from modules.sms.workflow import record_campaign_readback
+
+        proof = await record_campaign_readback(self)
+        return {name: ok is True for name, ok in proof['fields'].items()} if proof['stage'] == self.stage else {}
+
+    async def capability_visual_anchor(self):
+        facts, _ = await self.snapshot()
+        return facts.get('discovery_anchor') or facts.get('observation_anchor')
+
+    async def capability_screenshot(self, selector, *, stage_view):
+        from modules.sms.vision import sms_screenshot
+
+        try:
+            async with asyncio.timeout(8):
+                return await sms_screenshot(self, popup=selector, prove_hidden_hosts=True,
+                                            stage_view=stage_view and self.stage in {'content', 'schedule'})
+        except TimeoutError:
+            self.browser.trace.agent_event('sms_doer_crop_unavailable', role='doer', code='SMS_CROP_CAPTURE_TIMEOUT')
+            return None
+
+    def capability_last_capture_gap(self):
+        return next((event.get('code') for row in reversed(self.browser.trace.events)
+                     if (event := row.get('agent_execution', {})).get('kind')
+                     in {'sms_teacher_screenshot_unavailable', 'sms_doer_crop_unavailable'}), None)
+
     def stage_operations(self):
         operations = {'observe_sms_stage'}
         if self.stage == 'entry':
             operations.add('open_sms_campaign')
-        if getattr(self, 'shared_browser', None) is not None:
+        if getattr(self, 'capabilities', None) is not None:
+            from browser.capabilities import READ_TOOLS, WRITE_TOOLS
+
+            operations.update({'browser_observe', 'browser_wait'} if self.stage == 'entry' else READ_TOOLS)
+            if not self.capability_read_only():
+                operations.update(WRITE_TOOLS)
+        elif getattr(self, 'shared_browser', None) is not None:
             operations.update({'browser_observe', 'browser_dom', 'browser_wait'} if self.stage == 'entry'
                               else {name for name in SHARED_BROWSER_ACTIONS
                                     if name not in {'browser_click', 'browser_type', 'browser_search', 'browser_options',
@@ -2948,11 +3041,14 @@ class SMSExecutor:
                                                             'browser_options', 'browser_verify'})
             if self.stage not in {'content', 'schedule'}:
                 operations.difference_update({'browser_pointer', 'browser_key'})
+        generic = getattr(self, 'capabilities', None) is not None
         if self.stage == 'setup':
             operations.add('inspect_sms_tag')
             if self.continuous:
-                operations.update({'select_sms_tag_dom', 'view_sms_tag_popup', 'click_sms_tag_add'})
-        if self.stage == 'audience' and self.continuous:
+                # Step-wise visual tag tools are covered by the generic capabilities.
+                operations.update({'select_sms_tag_dom'} if generic else
+                                  {'select_sms_tag_dom', 'view_sms_tag_popup', 'click_sms_tag_add'})
+        if self.stage == 'audience' and self.continuous and not generic:
             operations.update(AUDIENCE_PICKER_ACTIONS | {'inspect_sms_audience_picker', 'view_sms_audience'})
         if self.stage not in {'entry', 'preview'}:
             operations.add('advance_sms_stage')
@@ -2970,14 +3066,30 @@ class SMSExecutor:
         if self.stage == 'schedule' and (name == 'browser_pointer' and arguments.get('gesture') == 'click'
                 or name == 'browser_key' and arguments.get('key') == 'Escape'):
             raise V2Stop('SMS_VISUAL_ACTION_UNAVAILABLE_IN_STAGE', owner='recognition')
-        if name.startswith('browser_') and arguments.get('field') is not None:
-            if arguments['field'] not in self.shared_action_fields(name.removeprefix('browser_')):
-                raise V2Stop('SMS_SHARED_FIELD_ACTION_UNSUPPORTED', owner='recognition')
+        capabilities = getattr(self, 'capabilities', None)
+        if capabilities is not None and name.startswith('browser_'):
+            from browser.capabilities import WRITE_TOOLS
+
+            if arguments.get('field') is not None and arguments['field'] not in STAGES.get(self.stage, {}):
+                raise V2Stop('SMS_FIELD_NOT_IN_CURRENT_STAGE', owner='recognition')
+            generic_write = name in WRITE_TOOLS
+        else:
+            generic_write = False
+            if name.startswith('browser_') and arguments.get('field') is not None:
+                if arguments['field'] not in self.shared_action_fields(name.removeprefix('browser_')):
+                    raise V2Stop('SMS_SHARED_FIELD_ACTION_UNSUPPORTED', owner='recognition')
         if self.terminal or self.stop:
             raise self.stop or V2Stop('SMS_WRITE_OUTCOME_UNCERTAIN', owner='uncertain_write', unsafe=True)
-        if name in ACTION_FIELDS or name in AUDIENCE_PICKER_ACTIONS | {'advance_sms_stage', 'select_sms_tag_dom', 'click_sms_tag_add'}:
+        if (generic_write or name in ACTION_FIELDS
+                or name in AUDIENCE_PICKER_ACTIONS | {'advance_sms_stage', 'select_sms_tag_dom', 'click_sms_tag_add'}):
             if not self.early_progression_approved or not self.payload_approval_ref or not self.approved_session:
                 raise V2Stop('SMS_PAYLOAD_APPROVAL_REQUIRED', owner='authorization')
+        if capabilities is not None:
+            # A proven shortcut is one distinct recovery approach for its field.
+            field = 'tag' if name == 'select_sms_tag_dom' else arguments.get('field')
+            if (name in ACTION_FIELDS or name == 'select_sms_tag_dom') and field:
+                capabilities.begin_attempt(field, 'shortcut:' + name)
+                capabilities.record_attempt(field, 'shortcut:' + name, {'tool': name})
 
     async def open_campaign(self):
         await self.browser.navigate(self.route)
@@ -3031,6 +3143,12 @@ class SMSExecutor:
                                 }.get(action, ''))
         tools = [StructuredTool.from_function(coroutine=handler, name=name, description=description, args_schema=schema)
                  for name, (handler, schema, description) in handlers.items()]
+        if self.continuous and getattr(self, 'capabilities', None) is not None:
+            tools.append(StructuredTool.from_function(
+                coroutine=self.select_tag_dom, name='select_sms_tag_dom', args_schema=EmptyArguments,
+                description='Optional proven Setup shortcut: select the approved existing tag via its exact visible label '
+                            'and separate + inside the owned searched popup, with independent chip readback.'))
+            return tools + self.capabilities.registered_tools(fields=tuple(FIELDS))
         if self.continuous:
             picker_args = create_model('SMSAudiencePickerBinding', __base__=EmptyArguments,
                                        approach=(Literal['dom', 'semantic'], 'dom'))
@@ -3081,6 +3199,11 @@ class SMSExecutor:
             await require_schedule_ready(self)
         proof = await record_campaign_readback(self)
         if not verified_stage(proof):
+            capabilities = getattr(self, 'capabilities', None)
+            if capabilities is not None:
+                for field in STAGES[self.stage]:
+                    if not proof['fields'].get(field) and capabilities.exhausted(field):
+                        capabilities.declare_stuck(field)
             return {'ok': False, 'stage': self.stage, 'code': 'SMS_ADVANCE_REQUIRES_INDEPENDENT_READBACK',
                     'stage_visible': proof['stage_visible'],
                     'unverified_fields': sorted(field for field in STAGES[self.stage] if not proof['fields'].get(field)),

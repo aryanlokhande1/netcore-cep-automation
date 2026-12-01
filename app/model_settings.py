@@ -36,8 +36,8 @@ class ModelSettings:
     cycle_requests:int=24
     cycle_input:int=240000
     cycle_output:int=21000
-    sms_doer_requests:int=36
-    sms_doer_input:int=480000
+    sms_doer_requests:int=90
+    sms_doer_input:int=1600000
     sms_doer_output:int=1536
     sms_teacher_input:int=24000
     def __post_init__(self):
@@ -48,7 +48,7 @@ class ModelSettings:
         if not 1000<=self.teacher_input<=24000 or not 1<=self.teacher_requests<=5:raise ConfigurationError('Invalid Teacher input/request limits')
         if not 1000<=self.sms_teacher_input<=24000:raise ConfigurationError('Invalid SMS Teacher input limit')
         if not 1<=self.cycle_requests<=24 or min(self.cycle_input,self.cycle_output)<1:raise ConfigurationError('Invalid cycle token budget')
-        if not (1<=self.sms_doer_requests<=64 and 1000<=self.sms_doer_input<=1000000
+        if not (1<=self.sms_doer_requests<=150 and 1000<=self.sms_doer_input<=2500000
                 and 1024<=self.sms_doer_output<=4096):
             raise ConfigurationError('Invalid SMS Campaign Doer request or token limits')
     @classmethod
@@ -57,7 +57,7 @@ class ModelSettings:
         mapping={'doer_output':('DOER_MAX_OUTPUT_TOKENS',500),'login_output':('LOGIN_MAX_OUTPUT_TOKENS',1536),'teacher_output':('TEACHER_MAX_OUTPUT_TOKENS',2000),
             'teacher_input':('TEACHER_MAX_INPUT_TOKENS',8000),'teacher_requests':('TEACHER_REQUEST_BUDGET',3),
             'sms_teacher_input':('SMS_TEACHER_MAX_INPUT_TOKENS',24000),
-            'sms_doer_requests':('SMS_DOER_MAX_REQUESTS',36),'sms_doer_input':('SMS_DOER_MAX_INPUT_TOKENS',480000),
+            'sms_doer_requests':('SMS_DOER_MAX_REQUESTS',90),'sms_doer_input':('SMS_DOER_MAX_INPUT_TOKENS',1600000),
             'sms_doer_output':('SMS_DOER_MAX_OUTPUT_TOKENS',1536),'cycle_requests':('LEARNING_MAX_REQUESTS',24),'cycle_input':('LEARNING_MAX_INPUT_TOKENS',240000),
             'cycle_output':('LEARNING_MAX_OUTPUT_TOKENS',21000)}
         try:values={k:int(data.get(name) or default) for k,(name,default) in mapping.items()}

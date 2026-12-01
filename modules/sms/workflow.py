@@ -36,8 +36,9 @@ from modules.whatsapp.contract import SetupStop, V2Stop
 from modules.whatsapp.unattended import claim_write
 
 
-CAMPAIGN_TOOL_LIMIT = 96
+CAMPAIGN_TOOL_LIMIT = 220
 SCHEDULE_PREVIEW_REQUEST_RESERVE = 6
+NO_PROGRESS_LIMIT = 10
 
 
 class CampaignPermissions(PermissionMiddleware):
@@ -103,7 +104,8 @@ class CampaignPermissions(PermissionMiddleware):
             schema = getattr(tool, 'args_schema', None)
             properties = schema.get('properties', {}) if isinstance(schema, dict) else {}
             name = getattr(tool, 'name', '')
-            if name.startswith('browser_') and 'field' in properties:
+            if (name.startswith('browser_') and 'field' in properties
+                    and getattr(self.executor, 'capabilities', None) is None):
                 fields = self.executor.shared_action_fields(name.removeprefix('browser_'))
                 field_schema = {'type': 'string', 'enum': list(fields)}
                 if 'field' not in schema.get('required', ()):
@@ -113,9 +115,11 @@ class CampaignPermissions(PermissionMiddleware):
         tools = stage_tools
         state_message = HumanMessage(content='Current independent state: ' + json.dumps(state))
         request = request.override(messages=([human] if human else []) + [state_message, *recent], tools=tools)
-        choice = (self.required_tag_operation() or self.required_template_operation(current.get('fields', {}))
-                  or self.required_schedule_operation(current.get('fields', {}))
-                  or self.required_visual_operation())
+        # The generic Doer chooses its own procedure; the controller does not force tool choices.
+        choice = None if getattr(self.executor, 'capabilities', None) is not None else (
+            self.required_tag_operation() or self.required_template_operation(current.get('fields', {}))
+            or self.required_schedule_operation(current.get('fields', {}))
+            or self.required_visual_operation())
         if choice and choice in self.allowed and any(getattr(tool, 'name', None) == choice for tool in tools):
             request = request.override(response_format=None, tool_choice=choice)
             self.trace.agent_event('sms_required_progress_operation', role='doer', stage=stage, tool=choice)
@@ -285,6 +289,10 @@ class CampaignPermissions(PermissionMiddleware):
             elif kind == 'sms_doer_approach':
                 facts = [row.get('stage_visible'), row.get('scope_available'), row.get('bound_controls'),
                          row.get('unresolved_fields')]
+            elif kind == 'browser_capability':
+                # Meaningful progress is a page state, verified field or rejection not seen before
+                # in this stage; repeated identical observations and calls do not count.
+                facts = [row.get('tool'), row.get('digest'), row.get('code'), row.get('field_verified')]
             else:
                 continue
             if kind == 'shared_browser_observation' and (self.earliest_unresolved or {}).get('field') == 'template':
@@ -313,7 +321,8 @@ class CampaignPermissions(PermissionMiddleware):
                                        evidence_refs=[row['id'] for row in observations],
                                        code=self.executor.last_blocker, retry_safe=False)
                 raise V2Stop(self.executor.last_blocker, owner='payload')
-        if stage in STAGES and self.no_progress_calls >= 6:
+        limit = NO_PROGRESS_LIMIT if getattr(self.executor, 'capabilities', None) is not None else 6
+        if stage in STAGES and self.no_progress_calls >= limit:
             self.trace.agent_event('sms_no_meaningful_progress', role='observer', stage=stage,
                                    field=(self.earliest_unresolved or {}).get('field'),
                                    status='STUCK', unchanged_calls=self.no_progress_calls)
@@ -457,6 +466,51 @@ async def record_campaign_readback(executor, *, settle=False, settle_field=None)
     return facts
 
 
+def campaign_doer_prompt(executor, guidance_prompt, engineering=0):
+    """Role prompt: objective, contract, capabilities, recovery and boundary; not a field script."""
+    from modules.sms.channel_contract import SMS_CONTRACT
+
+    payload = executor.payload.model_dump()
+    return (
+        'You are the autonomous SMS Campaign Doer. One continuous session takes the approved campaign from the '
+        'verified Netcore dashboard to the independently verified Preview screen. The payload defines WHAT to '
+        'achieve; you decide HOW using the browser tools. An independent Observer verifies results.\n\n'
+        + SMS_CONTRACT.render(payload) + '\n\n'
+        'Working method:\n'
+        '- Start with open_sms_campaign. observe_sms_stage reports the stage and which payload fields currently '
+        'verify. Work on the earliest unverified field whose prerequisites are verified.\n'
+        '- Discover the real page with browser_observe (mode=dom for rendered controls, overlays, dropdown panels, '
+        'chips, menus and calendars; mode=accessibility for the AX tree; query=<text> to find a label or option; '
+        'within=<ref> to scope). matches_payload marks elements showing an approved value. Use browser_inspect on '
+        'a ref for its subtree, options, chips, entered text, errors and obstruction. Use browser_screenshot when '
+        'structure leaves a visual question; browser_pointer acts on its pixels.\n'
+        '- Interact with browser_click, browser_type (fill replaces; type sends keystrokes for search-as-you-type), '
+        'browser_select (native select), browser_hover, browser_key, browser_scroll and browser_wait. Typed text '
+        'must be an approved payload value or part of one. Refs from the latest observation are preferred; a stale '
+        'ref is rebound only when it is unambiguous.\n'
+        '- Pass field=<payload field> and a short approach label on every action aimed at a field: the result then '
+        'carries the Observer readback. A click result or typed search text is not a selected value; verify it.\n'
+        '- Optional proven shortcuts: set_sms_field, select_sms_audience_label, use_sms_template, apply_sms_schedule '
+        'and select_sms_tag_dom. Use one when it fits. If it fails, continue with the generic tools instead of '
+        'repeating it unchanged.\n'
+        '- When every field of a stage verifies, close any open popup and call advance_sms_stage; it is the only way '
+        'to press Next Step or Save and Preview and it stops at verified Preview.\n\n'
+        'Recovery: after a failed or ineffective action, read fresh DOM, accessibility or screenshot evidence and '
+        'choose a genuinely different method (another control or part of the widget, keyboard instead of pointer, '
+        'search-then-select, scroll an overlay, coordinate pointer). Never repeat an identical operation that had '
+        'no effect. Two distinct approaches with dispatched actions that fail on the same field end the attempt as '
+        'STUCK with evidence; do not relabel the same method. Stop on any terminal result and on uncertain writes.\n'
+        'Skill note: older skill text may name browser_dom (use browser_observe mode=dom), browser_options or '
+        'browser_verify (use browser_inspect and observe_sms_stage), browser_search (use browser_type), '
+        'view_sms_*/click_sms_tag_add or *_sms_audience_picker tools (use browser_screenshot, browser_pointer and '
+        'the generic tools). The current tool catalog is authoritative; skills grant no permissions.\n'
+        + ('Diagnostic scope ends once Channel, Sender ID and Custom domain are independently verified in Content. '
+           'Do not attempt Template selection or any further transition.\n' if executor.content_diagnostic else '')
+        + ('Authorized live engineering session: Setup recovery may use up to three distinct selection methods '
+           'within the bounded recovery window.\n' if engineering else '')
+        + '\nApproved payload: ' + json.dumps(payload) + '\n\n' + guidance_prompt)
+
+
 async def run_campaign_doer(model, executor, client, trace, budget, skill, strategy, *, operator_console=None,
                             operator_handoff_seconds=900):
     image_tools = {'view_sms_tag_popup', 'view_sms_audience', 'browser_screenshot'} & client.tools.keys()
@@ -475,60 +529,8 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
     agent = create_deep_agent(
         model=model, tools=registered, backend=StateBackend(), subagents=[], middleware=[permissions],
         response_format=ToolStrategy(SMSStageReport, handle_errors=False), checkpointer=InMemorySaver(),
-        name='sms_campaign_doer', system_prompt=(
-            'Execute the approved SMS campaign through independently verified Preview. Start with open_sms_campaign. '
-            'Follow the stage procedure below and prefer the matching validated working strategy. Reuse the most recent '
-            'owned references. In Setup, a retry-safe tag owned-option miss can return next_operation=select_sms_tag_dom. '
-            'Use that distinct binding attempt once; it needs no browser reference and still requires a current exact '
-            'visible approved label and owned plus before selection. A failed binding is not a selected tag. '
-            'Never retry an uncertain selection. In Audience, prefer the established select_sms_audience_label action when '
-            'the scoped observation reports label_bound. Use the generic mode action only if the associated label '
-            'is unavailable and the actual radio is actionable. After the mode verifies and when the current Include '
-            'Audience control is bound, prefer set_sms_field for include_audience. Its existing composed procedure binds, '
-            'opens, searches and selects the exact approved option with independent readback. Use the individual shared '
-            'tools if this procedure returns a retry-safe binding miss. Close a still-open picker using the verified '
-            'dismissal path. Read back Sender ID immediately after Channel '
-            'selection and skip any interaction if the approved value already matches. Resolve the earliest '
-            'required field first. For a bound Channel, Sender ID, or Custom domain picker, use set_sms_field '
-            'to compose the existing shared operations. Its result includes independent field readback. '
-            'Use fresh individual tools after a safe preparation miss. Independently verify Channel before Sender ID '
-            'or custom domain. For a loading picker use a bounded wait. After the approved search, inspect options once '
-            'and stop on a confirmed exact-option mismatch. Respect the current independent state and skip redundant '
-            'observations. Inspect the current Content control when its state is unclear. If in_viewport is false, '
-            'use browser_scroll with its reference, then get fresh DOM or accessibility evidence. Use a focused '
-            'screenshot when DOM and accessibility leave a visual question. A screenshot '
-            'is corroborating evidence. For a permitted visual click use an owned reference and a current screenshot ID '
-            'from a result with visual_click_allowed=true. Use the owned search reference for an approved value when the '
-            'picker is searchable and an exact option is absent. Inspect the owned options before selecting. After Custom '
-            'domain verifies, call use_sms_template with field=template. It can open the magnifier immediately left of '
-            'Category, fill the owned search input, hover the exact name-and-ID card, open its three-dot menu, choose '
-            'Use, and independently verify selection. For a retry-safe shortcut miss, inspect the failed predicate. '
-            'Use the fresh gallery_search_opener reference with browser_click if available, then use the owned input '
-            'with browser_search and field=template. Use a protected stage screenshot for an unresolved layout question. '
-            'Leave Create new template alone. After independent Template readback, advance directly to Schedule. '
-            'Select Send Later, verify it, then call apply_sms_schedule with field=schedule_datetime. '
-            'After verifying the approved schedule, advance directly to Preview. If native scheduling controls '
-            'do not bind, obtain a fresh protected stage screenshot and inspect the relevant UI. Use browser_dom '
-            'to inspect the protected stage, browser_observe for accessibility, and browser_inspect on a candidate. '
-            'For offscreen controls scroll by reference or call browser_scroll with a signed delta_y and no reference. '
-            'Use the scoped screenshot if structure leaves a visual question. Inspect fresh evidence after scrolling. '
-            'Use a candidate with permitted_preparation=browser_click to open the relevant owned Template interface; '
-            'then use a reference with permitted_preparation=browser_search and field=template if a search is available. '
-            'Use fresh search evidence before retrying a blocked use_sms_template. Other discovery references '
-            'support inspection, scrolling and diagnostic screenshots. Call a shortcut again '
-            'only when new evidence addresses its failed predicate. Use owned search or selection only when the current '
-            'tool catalog and an actionable field reference allow it. Apply this recovery to Schedule as well. Obtain fresh references after '
-            'a transition or stale-reference result. Stop on a terminal result. Never save a draft, publish, activate or send.\n'
-            + ('Diagnostic scope ends once Channel, Sender ID and Custom domain are independently verified in Content. '
-               'Do not attempt Template selection or any further transition.\n' if executor.content_diagnostic else '')
-            + 'Approved payload: ' + json.dumps(executor.payload.model_dump()) + '\n'
-            + guidance_prompt + '\n'
-            + ('For this authorized live engineering session, the Setup recovery limit is up to three distinct '
-               'selection methods within the bounded recovery window. An ordinary binding miss keeps the owned '
-               'popup open. Use each applicable method at most once. After independently verified tag readback '
-               'continue immediately through the remaining stages. Stop immediately on the terminal result.\n'
-               if engineering else 'Report the remaining predicate after two distinct valid approaches fail.\n')))
-    config = {'configurable': {'thread_id': trace.run_id + '-sms-campaign'}, 'recursion_limit': 260}
+        name='sms_campaign_doer', system_prompt=campaign_doer_prompt(executor, guidance_prompt, engineering))
+    config = {'configurable': {'thread_id': trace.run_id + '-sms-campaign'}, 'recursion_limit': 600}
 
     async def invoke(instruction, *, recover_incomplete=False):
         try:
@@ -911,12 +913,17 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
                           teacher_requests=teacher_budget.max_requests, teacher_input=teacher_budget.max_input_tokens,
                           teacher_output=teacher_budget.max_output_tokens)
         model = openai_model('doer', settings, trace, doer_budget, max_output_tokens=settings.sms_doer_output)
-        from modules.sms.executor import SHARED_BROWSER_ACTIONS
+        from browser.capabilities import BrowserCapabilities
         from modules.whatsapp.tools import V2BrowserTools
 
+        # The V2 field helper remains private to the composed shortcuts; the Doer
+        # receives the shared generic capabilities through its own catalog.
         executor.shared_browser = V2BrowserTools(browser, directory=directory, channel=executor)
+        executor.capabilities = BrowserCapabilities(browser, executor)
         scope = StepTools('doer', executor.mcp_scope_stage,
-                          frozenset(tool.name for tool in executor.registered_tools()) | SHARED_BROWSER_ACTIONS)
+                          frozenset(tool.name for tool in executor.registered_tools()))
+        trace.agent_event('sms_doer_capabilities', role='controller',
+                          tool_names=sorted(scope.operations), layer='browser.capabilities')
         trace.agent_phase = 'task_doer'
         trace.agent_stage = executor.stage
         async with open_step(executor, scope, task_doer=True) as client:

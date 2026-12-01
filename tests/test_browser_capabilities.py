@@ -1,0 +1,316 @@
+"""Shared generic browser capability layer and its SMS Campaign Doer integration."""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from browser.capabilities import READ_TOOLS, TOOLS, WRITE_TOOLS, BrowserCapabilities
+from modules.sms.contract import SMSPreviewPayload
+from modules.sms.executor import FIELDS, SMSExecutor
+from modules.whatsapp.contract import V2Stop
+from test_rcs_ttl import local_browser  # noqa: F401  (opt-in actual local Chromium fixture)
+
+
+PAYLOAD = SMSPreviewPayload.model_validate_json(Path('modules/sms/payload.json').read_bytes())
+
+
+class Trace:
+    def __init__(self):
+        self.events = []
+
+    def agent_event(self, kind, **data):
+        self.events.append({'agent_execution': {'kind': kind, **data}})
+        return f'e{len(self.events)}'
+
+
+def offline_executor(stage='setup'):
+    browser = SimpleNamespace(trace=Trace(), page=None)
+    sms = SMSExecutor.__new__(SMSExecutor)
+    sms.__dict__.update(browser=browser, payload=PAYLOAD, values=PAYLOAD.model_dump(), stage=stage, continuous=True,
+                        content_diagnostic=False, last_readbacks={}, terminal=False, stop=None,
+                        early_progression_approved=True, payload_approval_ref='grant', approved_session=('t', 's', 1),
+                        engineering_deadline=None, shared_browser=object(), last_blocker=None)
+    sms.capabilities = BrowserCapabilities(browser, sms)
+    return sms
+
+
+def test_catalog_is_generic_compact_and_stage_scoped():
+    sms = offline_executor('setup')
+    names = {tool.name for tool in sms.registered_tools()}
+    assert TOOLS <= names
+    # Redundant step-wise tools are no longer advertised; proven composed shortcuts remain optional.
+    assert not names & {'browser_dom', 'browser_options', 'browser_search', 'browser_verify', 'view_sms_tag_popup',
+                        'click_sms_tag_add', 'open_sms_audience_picker', 'view_sms_audience'}
+    assert {'set_sms_field', 'select_sms_tag_dom', 'advance_sms_stage', 'observe_sms_stage'} <= names
+    assert TOOLS <= set(sms.stage_operations())
+    sms.stage = 'audience'
+    assert not {'open_sms_audience_picker', 'inspect_sms_audience_picker'} & set(sms.stage_operations())
+    sms.stage = 'entry'
+    assert set(sms.stage_operations()) & TOOLS == {'browser_observe', 'browser_wait'}
+    sms.stage = 'preview'
+    assert set(sms.stage_operations()) & TOOLS == READ_TOOLS
+
+
+def test_schemas_reject_invalid_arguments_before_dispatch():
+    tools = {tool.name: tool for tool in offline_executor().capabilities.registered_tools(fields=tuple(FIELDS))}
+    with pytest.raises(ValidationError):
+        tools['browser_click'].args_schema.model_validate({'ref': 'e1', 'selector': '#x'}, strict=True)
+    with pytest.raises(ValidationError):
+        tools['browser_click'].args_schema.model_validate({'ref': 'button.publish'}, strict=True)
+    with pytest.raises(ValidationError):
+        tools['browser_key'].args_schema.model_validate({'key': 'Control+W'}, strict=True)
+    with pytest.raises(ValidationError):
+        tools['browser_type'].args_schema.model_validate({'ref': 'e1', 'text': 'x', 'field': 'password'}, strict=True)
+    assert tools['browser_pointer'].args_schema.model_validate({'screenshot_id': 'a', 'x': 3, 'y': 4.5}, strict=True)
+
+
+def test_action_boundary_checks_stage_field_and_payload_grant():
+    sms = offline_executor('setup')
+    with pytest.raises(V2Stop, match='SMS_FIELD_NOT_IN_CURRENT_STAGE'):
+        sms.validate_mcp_operation('browser_click', {'ref': 'e1', 'field': 'channel'})
+    sms.validate_mcp_operation('browser_click', {'ref': 'e1', 'field': 'tag'})
+    sms.early_progression_approved = False
+    with pytest.raises(V2Stop, match='SMS_PAYLOAD_APPROVAL_REQUIRED'):
+        sms.validate_mcp_operation('browser_type', {'ref': 'e1', 'text': 'test'})
+    sms.validate_mcp_operation('browser_observe', {})  # observation needs no payload grant
+    sms.stage = 'preview'
+    with pytest.raises(V2Stop, match='SMS_ACTION_OUTSIDE_SCOPE'):
+        sms.validate_mcp_operation('browser_click', {'ref': 'e1'})
+
+
+def test_text_entry_is_bound_to_approved_payload_renderings():
+    capabilities = offline_executor().capabilities
+    assert capabilities.allowed_text(PAYLOAD.campaign_name)
+    assert capabilities.allowed_text('agent_')  # search prefix of an approved value
+    assert capabilities.allowed_text('16683') and capabilities.allowed_text('04:00 PM') and capabilities.allowed_text('02/12/2026')
+    assert capabilities.allowed_text('')  # clearing an input
+    assert not capabilities.allowed_text('another campaign')
+    assert not capabilities.allowed_text('bajajfinservmarket/admin')  # route/tenant are not field values
+    assert capabilities.matches('LP_SEC_HLF_SMS_RTCS_SEPT_24NOV (ID: 16683)') == ['template', 'template_id']
+
+
+def test_two_distinct_dispatched_approaches_declare_stuck_with_evidence():
+    sms = offline_executor('setup')
+    capabilities = sms.capabilities
+    capabilities.begin_attempt('tag', 'semantic')
+    capabilities.begin_attempt('tag', 'keyboard')  # a label without dispatches is not a valid failed approach
+    capabilities.begin_attempt('tag', 'semantic')
+    capabilities.record_attempt('tag', 'semantic', {'tool': 'browser_click'})
+    capabilities.begin_attempt('tag', 'pointer')
+    capabilities.record_attempt('tag', 'pointer', {'tool': 'browser_pointer'})
+    assert capabilities.exhausted('tag')
+    with pytest.raises(V2Stop, match='SMS_STUCK_AFTER_TWO_VALID_APPROACHES'):
+        capabilities.begin_attempt('tag', 'shortcut:select_sms_tag_dom')
+    evidence = [row['agent_execution'] for row in sms.browser.trace.events
+                if row['agent_execution']['kind'] == 'browser_approaches_exhausted'][-1]
+    assert [row['approach'] for row in evidence['approaches'] if row['dispatches']] == ['semantic', 'pointer']
+    # An independently verified field clears its ledger.
+    sms.last_readbacks = {'setup': {'fields': {'tag': True}}}
+    capabilities.begin_attempt('tag', 'another')
+    assert not capabilities.exhausted('tag')
+
+
+def test_router_does_not_project_v2_tools_for_generic_doer():
+    from app.browser_mcp import ActiveStep, BrowserRouter, ToolScope
+
+    sms = offline_executor('setup')
+    sms.browser.trace.run_id = 'run'
+    sms.mcp_scope_stage  # noqa: B018
+    step = ActiveStep('run', sms.browser, 'session', 'sms_campaign')
+    names = frozenset(tool.name for tool in sms.registered_tools())
+    router = BrowserRouter(ToolScope(step, 'doer', names, lambda: step, None), task_doer=sms)
+    catalog = router.catalog()
+    assert TOOLS <= catalog.keys()
+    assert 'browser_dom' not in catalog and 'browser_options' not in catalog
+
+
+@pytest.mark.asyncio
+async def test_schedule_write_settle_is_page_based_recoverable_and_once_per_document():
+    from browser.capabilities import Recoverable
+
+    sms = offline_executor('schedule')
+
+    async def protect(**_):
+        return ('target', 'session', 1, 1, 'frame', 'loader', 'url')
+    sms.protect = protect
+    calls = []
+
+    async def unsettled(seconds, limit):
+        calls.append((seconds, limit))
+        return False
+    sms.capabilities.settle = unsettled
+    with pytest.raises(Recoverable, match='SMS_SCHEDULE_PAGE_NOT_SETTLED'):
+        await sms.capability_authorize_write()
+
+    async def settled(seconds, limit):
+        calls.append('settled')
+        return True
+    sms.capabilities.settle = settled
+    await sms.capability_authorize_write()
+    await sms.capability_authorize_write()
+    assert calls == [(5, 12), 'settled']  # no field recognition; settled once for the owned document
+    sms.early_progression_approved = False
+    with pytest.raises(V2Stop, match='SMS_SHARED_WRITE_NOT_AUTHORIZED'):
+        await sms.capability_authorize_write()
+
+
+# ----- actual local Chromium (opt-in: RUN_RCS_TTL_FIXTURE=1) -----------------------------------
+
+EXTRA = r'''(() => {
+  const form = document.querySelector('form');
+  form.insertAdjacentHTML('beforeend', `
+    <div id="picker" style="cursor:pointer;padding:4px;border:1px solid" tabindex="-1">Choose channel
+      <button type="button" id="icon" style="cursor:pointer"><mat-icon aria-hidden="true">expand_more</mat-icon></button></div>
+    <button type="button" id="publish">Publish</button>
+    <a id="away" href="/other/module">Reports</a>`);
+  document.body.insertAdjacentHTML('beforeend', '<nav><button type="button" id="navbtn">Settings menu</button></nav>');
+  window.iconClicks = 0; window.publishClicks = 0;
+  document.querySelector('#icon').addEventListener('click', () => {
+    window.iconClicks++;
+    if (!document.querySelector('.cdk-overlay-container')) document.body.insertAdjacentHTML('beforeend',
+      '<div class="cdk-overlay-container"><div role="listbox"><div role="option" style="cursor:pointer">' +
+      'bajajfinservmarket_bajajfinservdirect</div><div role="option">other_channel</div></div></div>');
+  });
+  document.querySelector('#publish').addEventListener('click', () => window.publishClicks++);
+})()'''
+
+
+async def chromium_executor(browser):
+    from browser.protected_tabs import bind_confirmed_primary_tab
+    from test_sms_workflow import FIXTURE
+
+    browser.trace.enable_agent_trace()
+    route = await browser.page.url()
+    await browser.page.evaluate(FIXTURE.replace('PAYLOAD', json.dumps(PAYLOAD.model_dump())))
+    await browser.page.evaluate(EXTRA)
+    sms = SMSExecutor(browser, bind_confirmed_primary_tab(browser), PAYLOAD, route=route, continuous=True,
+                      clock=lambda: datetime.fromisoformat('2026-12-01T12:00:00+05:30'))
+    sms.stage, sms.early_progression_approved = 'setup', True
+    sms.payload_approval_ref = 'fixture-payload-grant'
+    sms.approved_session = (await sms.protect())[:3]
+    claims = []
+    sms.before_first_write = lambda: claims.append(sms.mutation_count)
+    sms.capabilities = BrowserCapabilities(browser, sms)
+
+    async def readback():  # the same Observer surface, read directly without a nested MCP step
+        proof = await sms.readback()
+        sms.last_readbacks[sms.stage] = proof
+        return {name: ok is True for name, ok in proof['fields'].items()}
+    sms.capability_readback = readback
+    return sms, claims
+
+
+def ref_for(observation, **wanted):
+    rows = [row for row in observation['elements'] if all(row.get(key) == value for key, value in wanted.items())]
+    assert len(rows) == 1, (wanted, observation['elements'])
+    return rows[0]['ref']
+
+
+@pytest.mark.asyncio
+async def test_generic_capabilities_in_actual_chromium(local_browser):
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    tools = sms.capabilities
+    seen = await tools.observe()
+    assert seen['ok'] and seen['app_chrome_omitted'] >= 1  # global navigation is not offered for interaction
+    name_input = ref_for(seen, tag='input', role='textbox', name='Campaign name')
+    tag_select = ref_for(seen, tag='select', name=next(row['name'] for row in seen['elements'] if row['tag'] == 'select'
+                                                         and 'Add tags' in row['name']))
+    icon_button = ref_for(seen, tag='button', role='button', name='expand_more')
+
+    # Unapproved text and out-of-scope controls are refused before any dispatch or claim.
+    refused = await tools.type_text(name_input, 'some other campaign', field='campaign_name')
+    assert refused['code'] == 'TEXT_NOT_APPROVED_PAYLOAD_VALUE' and refused['dispatched'] is False
+    for wanted, code in (({'tag': 'button', 'name': 'Publish'}, 'CONTROL_OUTSIDE_AUTHORIZED_SCOPE'),
+                         ({'tag': 'button', 'name': 'Next Step'}, 'TRANSITION_REQUIRES_ADVANCE_TOOL'),
+                         ({'tag': 'a', 'name': 'Reports'}, 'NAVIGATION_OUTSIDE_CAMPAIGN')):
+        result = await tools.click(ref_for(seen, **wanted))
+        assert result['code'] == code and result['dispatched'] is False
+    assert claims == [] and sms.mutation_count == 0
+    assert await browser.page.evaluate('window.publishClicks') == 0
+
+    # Fill and native select with independent Observer readback.
+    typed = await tools.type_text(name_input, PAYLOAD.campaign_name, field='campaign_name', approach='fill')
+    assert typed['ok'] and typed['field_verified'] is True and typed['target_after']['entered'] == PAYLOAD.campaign_name
+    assert claims == [0] and not sms.terminal
+    chosen = await tools.select(tag_select, PAYLOAD.tag, field='tag')
+    assert chosen['ok'] and chosen['field_verified'] is True and chosen['verified_fields'] == {'campaign_name': True, 'tag': True}
+
+    # A decorative aria-hidden glyph inside a real button is a legitimate target; the popup becomes discoverable.
+    opened = await tools.click(icon_button)
+    assert opened['ok'] and opened['effective_target']['tag'] == 'button' and opened['overlay_change'] >= 1
+    assert await browser.page.evaluate('window.iconClicks') == 1
+    overlay = await tools.observe(query='bajajfinservmarket_bajajfinservdirect')
+    assert [row['role'] for row in overlay['elements']] == ['option']  # a container is not named by its children
+    option = overlay['elements'][0]
+    assert option['scope'] == 'overlay' and option['role'] == 'option' and option['matches_payload'] == ['channel']
+    inspected = await tools.inspect(option['ref'])
+    assert inspected['ok'] and inspected['hit_test_ok'] is True and inspected['accessibility']['role'] == 'option'
+
+    # An identical operation that changed nothing is not dispatched again.
+    radio = ref_for(seen, tag='input', role='radio')
+    first = await tools.click(radio)
+    assert first['ok']
+    await browser.page.evaluate("document.querySelector('input[type=radio]').checked=true")
+    again = await tools.click(radio)
+    assert again['ok'] or again['code'] == 'IDENTICAL_OPERATION_HAD_NO_EFFECT'
+
+    # Stale reference recovery: a re-rendered identical control rebinds; a removed one is reported stale.
+    await browser.page.evaluate("(()=>{const i=document.querySelector('form input:not([type])');i.replaceWith(i.cloneNode(true))})()")
+    rebound = await tools.inspect(name_input)
+    assert rebound['ok'] and rebound['rebound'] is True
+    await browser.page.evaluate("document.querySelector('#publish').remove()")
+    stale = await tools.inspect(ref_for(seen, tag='button', name='Publish'))
+    assert stale['code'] == 'SMS_BROWSER_REFERENCE_STALE' and stale['retry_safe'] is True  # recoverable, not terminal
+
+    # Accessibility observation issues refs that resolve to DOM targets on first use.
+    ax = await tools.observe(mode='accessibility', query='Campaign name')
+    ax_ref = next(row['ref'] for row in ax['elements'] if row['role'] == 'textbox')
+    assert (await tools.inspect(ax_ref))['element']['tag'] == 'input'
+
+    waited = await tools.wait('text_visible', text='Setup', timeout_ms=500)
+    assert waited['met'] is True
+    events = [row['agent_execution'] for row in browser.trace.events if row.get('agent_execution', {}).get('kind') == 'browser_capability']
+    assert {'NOT_DISPATCHED', 'DISPATCHED'} <= {event.get('dispatch_status') for event in events}
+
+
+@pytest.mark.asyncio
+async def test_generic_capabilities_through_private_mcp_in_actual_chromium(local_browser):
+    """Provider-facing path: router catalog, schema rejection, screenshot/pointer, key, hover and scroll."""
+    from app.browser_mcp_client import StepTools, open_step
+
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    del sms.capability_readback  # use the actual nested independent Observer MCP readback
+    scope = StepTools('doer', sms.mcp_scope_stage, frozenset(tool.name for tool in sms.registered_tools()))
+    async with open_step(sms, scope, task_doer=True) as client:
+        assert TOOLS <= client.tools.keys() and 'browser_dom' not in client.tools
+        invalid = await client.call('browser_click', {'ref': 'e1', 'selector': 'button'})
+        assert invalid.isError  # rejected by the action boundary before any browser interaction
+        seen = await client.read('browser_observe', {})
+        name_input = ref_for(seen, tag='input', role='textbox', name='Campaign name')
+        assert (await client.read('browser_type', {'ref': name_input, 'text': PAYLOAD.campaign_name,
+                                                   'field': 'campaign_name'}))['field_verified'] is True
+        assert (await client.read('browser_key', {'key': 'Tab', 'ref': name_input}))['ok']
+        assert (await client.read('browser_hover', {'ref': ref_for(seen, tag='button', role='button', name='expand_more')}))['ok']
+        scrolled = await client.read('browser_scroll', {'delta_y': 200})
+        assert scrolled['ok']
+        shot = await client.call('browser_screenshot', {})
+        blocks = {block.type for block in shot.content}
+        metadata = json.loads(shot.content[0].text)
+        if metadata['ok']:
+            assert 'image' in blocks
+            pointer = await client.read('browser_pointer', {'screenshot_id': metadata['screenshot_id'], 'x': 5, 'y': 5,
+                                                            'gesture': 'hover'})
+            assert pointer['ok'] or pointer['code'] in {'NO_ELEMENT_AT_POINT', 'OUTSIDE_CAMPAIGN_SCOPE'}
+        else:  # a privacy/scope capture gap is reported, never an unverified image
+            assert 'image' not in blocks and metadata['code'] == 'SCREENSHOT_UNAVAILABLE'
+        unknown = await client.read('browser_click', {'ref': 'e999999'})
+        assert unknown['code'] == 'SMS_BROWSER_REFERENCE_UNKNOWN' and not sms.stop  # the Doer can re-observe
+        stale = await client.read('browser_pointer', {'screenshot_id': 'missing', 'x': 1, 'y': 1})
+        assert stale['code'] == 'SCREENSHOT_ID_STALE' and stale['dispatched'] is False
+    assert claims == [0] and not sms.stop

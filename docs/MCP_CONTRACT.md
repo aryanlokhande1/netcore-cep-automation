@@ -1,5 +1,17 @@
 # Browser MCP contract
 
+## Shared generic capabilities, 1 December 2026
+
+For the continuous SMS Campaign Doer, `browser/capabilities.py` is the advertised browser surface. It supersedes the V2 projection in "Current SMS provider surface" below. That projection remains in code only as the private helper of the composed shortcuts. `SMSExecutor.registered_tools` and `stage_operations` derive the catalog. `BrowserRouter` does not project V2 tools for a Doer that has `capabilities`. `validate_mcp_operation` checks stage scope, the stage field, and the payload grant for writes.
+
+| Stage | Tools |
+| --- | --- |
+| Entry | `open_sms_campaign`, `observe_sms_stage`, `browser_observe`, `browser_wait` |
+| Setup to Schedule | `observe_sms_stage`, `advance_sms_stage`, read tools (`browser_observe`, `browser_inspect`, `browser_screenshot`, `browser_scroll`, `browser_wait`), write tools (`browser_click`, `browser_type`, `browser_select`, `browser_hover`, `browser_key`, `browser_pointer`), plus the stage's optional shortcuts: `set_sms_field` in every stage; `select_sms_tag_dom` and `inspect_sms_tag` in Setup; `select_sms_audience_label` in Audience; `use_sms_template` in Content; `apply_sms_schedule` in Schedule |
+| Preview | `observe_sms_stage` and the read tools |
+
+Arguments: `ref` takes only `e`/`a` refs from the latest observation. Text and options must be approved payload values or parts of them, and `""` clears an input. Keys are allowlisted. `field` is optional on writes, must belong to the current stage, and triggers independent Observer readback. `approach` is an optional label. There are no selectors, scripts, URLs or custom values. Each write checks: protected document and grant; for Schedule, a five-second rendered-page settle; ref identity; and a precheck on the receiving element (visibility, hit test, enabled, campaign scope, link destination, commit/out-of-scope name, transition). Then come the approach ledger, the claimed `write()` dispatch, a document and route recheck, and digest comparison. Recoverable pre-dispatch conditions return `ok=false` with `retry_safe=true`. Unsafe document changes, authorization failures, uncertain writes and STUCK are terminal. Teacher strategy steps may name any catalog tool. Any change to the `skills/sms/SKILL.md` wording still requires approval.
+
 ## Autonomous launch amendment, 30 November 2026
 
 Selected autonomous SMS/RCS execution uses an exact expiring launch grant after independent protected DOM/AX Login verification. The grant replaces routine operator Login/payload prompts, not action-boundary ownership, authorization, fixed-value readback or uncertainty checks. Browser/Login/channel boundaries enforce expiry. Manual field assistance is unavailable in this mode; exhaustion returns a terminal evidence-backed stop for the existing post-cleanup Teacher. Supervised/diagnostic mode retains its checkpoints.
