@@ -134,6 +134,61 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': reconciled}
 
 
+def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, expected_identity):
+    """A reserved independent attempt that never claimed: its own sealed outcome must prove that no
+    campaign mutation was dispatched and nothing may have persisted, with a settled retry-safe stop and
+    confirmed cleanup. A missing or disagreeing outcome stays unverified (fail closed)."""
+    try:
+        reserved_raw = reserved_path.read_bytes()
+        reserved = json.loads(reserved_raw)
+        attempt = str(UUID(reserved_path.stem))
+        matches = []
+        for result in (root / 'outputs/human-assisted').glob('login-whatsapp-*/sms-result.json'):
+            try:
+                outcome = json.loads(result.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if outcome.get('independent_attempt_id') == attempt:
+                matches.append((result, outcome))
+        if len(matches) != 1:
+            raise ValueError
+        result, outcome = matches[0]
+        outcome_raw = result.read_bytes()
+        run_id = outcome['run_id']
+        if len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id) or result.parent.name != 'login-whatsapp-' + run_id:
+            raise ValueError
+        evidence = outcome['dashboard_handoff_evidence']
+        approval = evidence['payload_approval']
+        seal_raw = (result.parent / 'sms-attempt-evidence.json').read_bytes()
+        seal = json.loads(seal_raw)
+        cleanup_raw = (root / 'outputs' / (run_id + '-summary.json')).read_bytes()
+        cleanup = json.loads(cleanup_raw)['cleanup_diagnostic']
+        failure = outcome['failure']
+        if (reserved['status'] != 'SMS_INDEPENDENT_ATTEMPT_RESERVED' or reserved['independent_attempt_id'] != attempt
+                or reserved['payload_sha256'] != expected_digest
+                or any(reserved[key] != value for key, value in expected_identity.items())
+                or outcome['payload_sha256'] != expected_digest or seal['payload_sha256'] != expected_digest
+                or approval['payload_sha256'] != expected_digest or approval['independent_attempt_id'] != attempt
+                or seal['run_id'] != run_id or seal.get('independent_attempt_id') != attempt
+                or evidence['attempt_evidence']['file'] != 'sms-attempt-evidence.json'
+                or sha256(seal_raw).hexdigest() != evidence['attempt_evidence']['sha256']
+                or evidence.get('campaign_mutations_dispatched') != 0 or evidence.get('possible_persistence') is not False
+                or seal.get('possible_persistence') is not False or evidence.get('preview_dispatched') is not False
+                or any(row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True
+                       for row in seal['execution'])
+                or failure is None or failure != seal['failure'] or failure != evidence.get('failure')
+                or failure.get('unsafe') is not False or str(failure.get('category', '')).startswith('UNCERTAIN_')
+                or failure.get('owner') not in {'model', 'recognition', 'observer'}
+                or outcome['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED' or cleanup['state'] != 'CONFIRMED'
+                or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise ConfigurationError('SMS unclaimed reservation/outcome/sealed evidence/cleanup agreement unverified') from None
+    return {'independent_attempt_id': attempt, 'run_id': run_id, 'payload_sha256': expected_digest, 'claimed': False,
+            'reservation_sha256': sha256(reserved_raw).hexdigest(), 'outcome_sha256': sha256(outcome_raw).hexdigest(),
+            'sealed_evidence_sha256': sha256(seal_raw).hexdigest(), 'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest()}
+
+
 def prerequisites(path, digest, ids, *, now=None, owned_lock=None, accept_test_drafts=False):
     from modules.sms.workflow import independent_attempt_claim_path, preview_claim_path
 
@@ -170,6 +225,11 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None, accept_test_d
             if pair[1] != historical_digest:
                 raise ConfigurationError('SMS historical claim and reservation payload grants disagree')
     for claim, historical_digest in pairs.values():
+        if not claim.exists() and claim.with_suffix('.reserved').exists():
+            # Reserved but never claimed: no persistence-capable dispatch happened before its stop.
+            unclaimed_reservation_link(claim.with_suffix('.reserved'), expected_digest=historical_digest,
+                                       expected_identity=identity)
+            continue
         historical_link(claim, expected_digest=historical_digest, expected_identity=identity,
                         accept_test_drafts=accept_test_drafts)
     return {'status': 'SMS_CHECK_PASSED', 'payload_sha256': digest, 'future_schedule': scheduled.isoformat(),

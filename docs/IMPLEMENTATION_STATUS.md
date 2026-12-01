@@ -1,5 +1,22 @@
 # Implementation status
 
+## Live learning continuity correction, 1 December 2026
+
+Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live run `b7bf9faafaa74918a312feb6589d1f29`. In that run a real-provider Teacher revision validated and activated for the first time (`2d0ff36c…`).
+
+Root causes:
+1. **The campaign-name failure was a page-state obstruction, not a regression.** All three fills were refused before dispatch with `SMS_TARGET_OBSTRUCTED`. The input failed its hit test at every probe point because an unnamed `div` covered it. Nothing was dispatched, so no exercise was recorded. The obstructing element cannot be identified: the refusal kept only `{tag: div}` and the image is privacy-masked. The Doer repeated the identical refused fill three times. Fix: refusals and inspections now carry structural obstruction facts (scope, same field container, modal, fixed layer, viewport coverage, text, interactivity), and an identical refusal on an unchanged page is flagged `repeated_refusal`.
+2. **Test contamination of the live strategy store.** Version `dcc1c563…` (`OBSERVER_STATUS_UPDATE`, source run `f852d390…`, task digest `t`) was written by a Claude engineering test. The test redirected loading but not the store's default write root. Live run `b7bf9faa` loaded it, and the genuine Teacher version `2d0ff36…` names it as parent. The document of `dcc1c563…` equals the seed, so no synthetic procedure content leaked; only the lineage was invalid. The loader also checked only the returned version, not its ancestors.
+3. **Iteration 2 was blocked by a reservation that never claimed.** Iteration 1's reservation `7735774b…` had no claim because zero mutations were dispatched. The historical check required a claim for every reservation and reported "agreement unverified". The not-started record also labelled this pre-browser eligibility error as `SECURITY_OR_AUTHORIZATION`.
+
+Changes:
+- **Test isolation:** a `tests/conftest.py` fixture isolates the strategy store, and production refuses live-store writes under pytest.
+- **Provenance validation:** versions and all their active ancestors need a 32-hex source run and a 64-hex payload digest.
+- **Operator recovery tools:** `quarantine` makes a version and its descendants unloadable without deleting anything. `rederive` revalidates an exact Teacher document onto the clean active version, with statuses only from sealed live exercises, and records `rederived_from`.
+- **Live store recovery:** backed up to `generic-backup-before-quarantine-20261201`; quarantined `dcc1c563…`; re-derived `2d0ff36…` as active `e7f661a8…` (parent seed). Its statuses: campaign name verified and tag verified (run `8f38db73`), audience include failed.
+- **Eligibility:** a reservation without a claim is accepted only when its unique sealed outcome proves zero dispatched mutations, no possible persistence, a settled retry-safe stop and confirmed cleanup. Otherwise it fails closed.
+- **Not-started iterations:** these are reported as `PRE_START_ELIGIBILITY` before reservation and browser start.
+
 ## Live Audience and Teacher integration correction, 1 December 2026
 
 Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live run `8f38db7323be4e3fa00ba9672d290ba4` (Setup verified; Audience type verified; stopped on `include_audience`).

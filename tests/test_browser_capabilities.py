@@ -461,3 +461,28 @@ async def test_generic_audience_selection_keeps_the_observer_bound_trigger_in_ch
     facts, _ = await sms.snapshot()
     assert not facts['fields']['include_audience'].get('selector')
     assert claims == [0]
+
+
+@pytest.mark.asyncio
+async def test_obstructed_fill_is_refused_with_diagnosable_facts_in_chromium(local_browser):
+    """Live b7bf9faa: three identical fills were refused as obstructed by an unidentified div."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    tools = sms.capabilities
+    await browser.page.evaluate("""document.body.insertAdjacentHTML('beforeend',
+        '<div id="veil" style="position:fixed;inset:0;z-index:999"></div>'); true""")
+    seen = await tools.observe()
+    name = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'campaign_name')
+    first = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+    assert first['code'] == 'SMS_TARGET_OBSTRUCTED' and first['dispatched'] is False
+    assert first['obstruction'] == {'scope': 'page', 'same_field_container': False, 'modal': False,
+                                    'fixed_layer': True, 'viewport_coverage_percent': 100, 'has_text': False,
+                                    'interactive': False}
+    assert 'repeated_refusal' not in first
+    again = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+    assert again['repeated_refusal'] is True
+    inspected = await tools.inspect(name)
+    assert inspected['hit_test_ok'] is False and inspected['obstructed_by']['fixed_layer'] is True
+    await browser.page.evaluate("document.querySelector('#veil').remove()")
+    filled = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+    assert filled['field_verified'] is True and claims == [0]

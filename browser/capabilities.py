@@ -139,6 +139,15 @@ HELPERS = r'''
  const scopeOf = n => n.closest(OVERLAY) ? 'overlay' : n.closest(CHROME) ? 'app_chrome' : 'page';
  const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(16); };
  const signature = n => [n.localName, role(n) || '', cut(fullName(n), 80), context(n)];
+ const container = el => el && el.closest('mat-form-field,.mat-mdc-form-field,fieldset,[formcontrolname],label');
+ const obstruction = (h, n) => { const r = h.getBoundingClientRect(); let fixed = false;
+   for (let el = h; el && el !== document.body; el = el.parentElement)
+     if (['fixed', 'sticky'].includes(getComputedStyle(el).position)) { fixed = true; break; }
+   const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)), v = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+   return {scope: scopeOf(h), same_field_container: !!container(n) && container(n) === container(h),
+     modal: !!h.closest('[role=dialog],[role=alertdialog],[aria-modal=true],.cdk-overlay-backdrop,mat-dialog-container'),
+     fixed_layer: fixed, viewport_coverage_percent: Math.round(100 * w * v / (innerWidth * innerHeight)),
+     has_text: !!norm(h.innerText), interactive: !!h.closest(BUTTONLIKE + ',input,select,textarea,[role=option]')}; };
 '''
 
 INVENTORY = r'''(cfg => {''' + HELPERS + r'''
@@ -198,7 +207,8 @@ INSPECT = r'''(cfg => {''' + HELPERS + r'''
  const r = n.getBoundingClientRect(), vr = viewportRect(n);
  let hit = null, obstructed = null;
  if (vr) { const x = (vr.left + vr.right) / 2, y = (vr.top + vr.bottom) / 2, h = document.elementFromPoint(x, y);
-   hit = !!h && (h === n || n.contains(h) || h.contains(n)); if (h && !hit) obstructed = {tag: h.localName, role: role(h), name: cut(fullName(h), 60)}; }
+   hit = !!h && (h === n || n.contains(h) || h.contains(n));
+   if (h && !hit) obstructed = {tag: h.localName, role: role(h), name: cut(fullName(h), 60), ...obstruction(h, n)}; }
  const options = []; const owned = [];
  for (const id of (n.getAttribute('aria-controls') || n.getAttribute('aria-owns') || '').split(/\s+/).filter(Boolean)) {
    const el = document.getElementById(id); if (el) owned.push(el); }
@@ -250,7 +260,8 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
    for (const [px, py] of points) { const cx = vr.left + (vr.right - vr.left) * px, cy = vr.top + (vr.bottom - vr.top) * py;
      const h = document.elementFromPoint(cx, cy); if (h && (h === n || n.contains(h) || h.contains(n))) { x = cx; y = cy; hit = h; break; } }
    if (!hit) { const h = document.elementFromPoint((vr.left + vr.right) / 2, (vr.top + vr.bottom) / 2);
-     return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null}; }
+     return {ok: false, code: 'TARGET_OBSTRUCTED', obstructed_by: h ? describe(h) : null,
+       obstruction: h ? obstruction(h, n) : null}; }
  } else if (x != null) { hit = document.elementFromPoint(x, y); if (!hit) return {ok: false, code: 'NO_ELEMENT_AT_POINT'}; }
  else { hit = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
    if (!hit) return {ok: !cfg.targets, code: 'TARGET_NOT_FOCUSED', effective: null, point: null}; }
@@ -382,6 +393,7 @@ class BrowserCapabilities:
         self.observations = {}  # equivalent observation key -> last result on that page state
         self.observation_count = 0
         self.inspections = {}
+        self.refusals = set()  # (operation, page digest, code) refused before dispatch
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -949,6 +961,15 @@ class BrowserCapabilities:
                          point, targets=targets, key=key, option=_normalize(option) if option is not None else None))
             if not check['ok']:
                 details = {}
+                if check.get('obstruction'):
+                    details.update(obstruction=check['obstruction'],
+                                   obstructed_by=self.public_facts(check.get('obstructed_by')))
+                refusal = (signature, before, check['code'])
+                if refusal in self.refusals:
+                    # Same operation, same page, same refusal: another identical attempt cannot differ.
+                    details.update(repeated_refusal=True, note='This exact operation was already refused on this '
+                                   'unchanged page. Change the page state or the method, or stop.')
+                self.refusals.add(refusal)
                 if check['code'] == 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD' and found is not None:
                     # Say which elements this field's boundary accepts now, and what its other parts await.
                     details['owned_targets'] = await self.owned_refs(
@@ -1052,7 +1073,8 @@ class BrowserCapabilities:
             self.channel.last_blocker = code
         self.event(tool, ok=False, dispatch_status='NOT_DISPATCHED', code=code,
                    **{key: value for key, value in details.items()
-                      if key in {'field', 'effective', 'ref', 'owned_targets', 'target_conditions'}})
+                      if key in {'field', 'effective', 'ref', 'owned_targets', 'target_conditions', 'obstruction',
+                                 'obstructed_by', 'repeated_refusal'}})
         return {'ok': False, 'dispatched': False, 'code': code, 'retry_safe': True,
                 **{key: value for key, value in details.items() if value is not None}}
 

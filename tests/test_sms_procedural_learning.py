@@ -14,6 +14,7 @@ from modules.whatsapp.contract import V2Stop
 
 
 RUN = '921fef8af27a4641831c54f76976c943'
+TASK = '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0c7c'
 LIVE = Path('outputs/human-assisted') / f'login-whatsapp-{RUN}'
 
 
@@ -123,13 +124,13 @@ def test_activation_load_exercise_and_rollback_lifecycle(tmp_path):
                                  'evidence_refs': [f'{RUN}:2110']})
     statuses = learning.merge_statuses(seed_document(), json.loads(learning.SEED_PATH.read_bytes())['procedure_status'],
                                        [], document)
-    update = learning.save_revision(first, 'task', document, parent=parent, statuses=statuses, review_sha256='r',
+    update = learning.save_revision(first, TASK, document, parent=parent, statuses=statuses, review_sha256='r',
                                     evidence_refs=[f'{RUN}:2110'], retired=[], root=tmp_path)
     assert update['status'] == 'VALIDATED_FOR_USE'
     # No change: the same document and statuses produce no new version.
     active = learning.load_generic_strategy(root=tmp_path)
     assert active.metadata['version'] == update['version'] and active.digest == update['content_sha256']
-    assert learning.save_revision(trace(), 'task', document, parent=active, statuses=statuses, review_sha256='r',
+    assert learning.save_revision(trace(), TASK, document, parent=active, statuses=statuses, review_sha256='r',
                                   evidence_refs=[], retired=[], root=tmp_path) is None
     # The next fresh Doer loads it; loading is recorded separately from application.
     run = trace()
@@ -157,7 +158,7 @@ def test_tampered_active_strategy_fails_closed(tmp_path):
     parent = learning.load_generic_strategy(root=tmp_path)
     document = seed_document()
     document['dos'].append({'text': 'Inspect the combobox before typing.', 'evidence_refs': [f'{RUN}:2110']})
-    update = learning.save_revision(trace(), 'task', document, parent=parent, statuses={}, review_sha256='r',
+    update = learning.save_revision(trace(), TASK, document, parent=parent, statuses={}, review_sha256='r',
                                     evidence_refs=[], retired=[], root=tmp_path)
     path = learning.receipt_folder(update['version'], tmp_path) / 'strategy.md'
     path.write_text(path.read_text() + '\n- Publish it.\n')
@@ -269,7 +270,7 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
                 'exercises': [], 'crops': {}, 'stage': 'setup', 'attempt_sha256': 'x' * 64}
     settings = SimpleNamespace(teacher_input=24000, sms_teacher_output=6000)
     budget = SimpleNamespace(max_requests=3, requests=0)
-    assessment = asyncio.run(review.review_generic_campaign(trace(), settings, budget, tmp_path, task_digest='task',
+    assessment = asyncio.run(review.review_generic_campaign(trace(), settings, budget, tmp_path, task_digest=TASK,
                                                             strategy=strategy, failure={'owner': 'recognition'},
                                                             captured=captured))
     assert len(calls) == 2 and assessment['corrections'][0]['error'] == 'SMS_STRATEGY_EXPIRED_REFERENCE'
@@ -300,7 +301,7 @@ def test_generic_teacher_rejects_success_claims_without_observer_readback(tmp_pa
                 'exercises': [], 'crops': {}, 'stage': 'setup', 'attempt_sha256': 'x' * 64}
     assessment = asyncio.run(review.review_generic_campaign(
         trace(), SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
-        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest='t', strategy=strategy,
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest=TASK, strategy=strategy,
         failure={'owner': 'recognition'}, captured=captured))
     assert assessment['status'] == 'ANALYSIS_REJECTED'
     assert {row['error'] for row in assessment['corrections']} == {'SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK'}
@@ -394,7 +395,7 @@ def test_teacher_correction_is_compact_bounded_and_still_activates_a_complete_st
                 'exercises': exercises, 'crops': {}, 'stage': 'audience', 'attempt_sha256': 'x' * 64}
     assessment = asyncio.run(review.review_generic_campaign(
         value, SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
-        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest='t', strategy=strategy,
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest=TASK, strategy=strategy,
         failure=result['failure'], captured=captured))
     sizes = [row['agent_execution'] for row in value.events
              if row.get('agent_execution', {}).get('kind') == 'sms_teacher_packet_size']
@@ -428,7 +429,7 @@ def test_teacher_failure_keeps_observer_verified_procedures_and_is_not_a_code_fi
                 'crops': {}, 'stage': 'audience', 'attempt_sha256': 'x' * 64}
     assessment = asyncio.run(review.review_generic_campaign(
         trace(), SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
-        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest='t', strategy=strategy,
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest=TASK, strategy=strategy,
         failure=result['failure'], captured=captured))
     assert assessment['teacher_integration_failure'] is True and 'classification' not in assessment
     assert assessment['working_strategy']['source'] == 'OBSERVER_STATUS_UPDATE'
@@ -450,3 +451,81 @@ def test_teacher_failure_keeps_observer_verified_procedures_and_is_not_a_code_fi
     attempts = asyncio.run(run_learning_iterations(iteration, 2, independent_batch=True))
     assert runs == [1, 2] and attempts[0]['iteration_retry'] == {
         'eligible': True, 'blockers': [], 'teacher_integration_failure': True}
+
+
+def test_tests_can_never_write_the_live_strategy_store():
+    from app.config import PRIVATE_STATE
+
+    parent = learning.load_generic_strategy(root=PRIVATE_STATE / 'skill_history' / 'sms' / 'unused-probe')
+    with pytest.raises(RuntimeError, match='SMS_TEST_WRITE_TO_LIVE_STRATEGY_STORE'):
+        learning.save_revision(trace(), TASK, seed_document(), parent=parent, statuses={}, review_sha256=None,
+                               evidence_refs=[], retired=[], root=PRIVATE_STATE / 'skill_history' / 'sms')
+    assert str(learning.STRATEGY_ROOT) != str(PRIVATE_STATE / 'skill_history' / 'sms')  # conftest isolation
+
+
+def test_quarantined_synthetic_parent_is_never_active_and_teacher_learning_is_rederived(tmp_path):
+    seed = learning.load_generic_strategy(root=tmp_path)
+    synthetic = trace()  # a test run: no sealed live evidence exists for it
+    status_only = learning.save_revision(synthetic, TASK, seed_document(), parent=seed, statuses={
+        'setup-campaign-name-fill': {'status': 'verified', 'evidence': [f'{RUN}:778']},
+        'setup-tag-owned-option': {'status': 'verified', 'evidence': ['synthetic:1']}}, review_sha256=None,
+        evidence_refs=[], retired=[], root=tmp_path, source='OBSERVER_STATUS_UPDATE')
+    middle = learning.load_generic_strategy(root=tmp_path)
+    document = seed_document()
+    document['recovery'].append({'text': 'If a field write is refused as obstructed, diagnose before retrying.',
+                                 'evidence_refs': [f'{RUN}:2110']})
+    taught = learning.save_revision(trace(), TASK, document, parent=middle, statuses={}, review_sha256='r',
+                                    evidence_refs=[f'{RUN}:2110'], retired=[], root=tmp_path)
+    assert learning.load_generic_strategy(root=tmp_path).metadata['version'] == taught['version']
+    learning.quarantine(status_only['version'], reason='TEST_CONTAMINATION', root=tmp_path)
+    # The quarantined version and every descendant stop being loadable; nothing is deleted.
+    assert learning.load_generic_strategy(root=tmp_path).metadata['source'] == 'GENERIC_SEED'
+    assert (learning.receipt_folder(taught['version'], tmp_path) / 'strategy.md').exists()
+    recovered = learning.rederive(taught['version'], reason='PARENT_QUARANTINED', root=tmp_path)
+    active = learning.load_generic_strategy(root=tmp_path)
+    assert active.metadata['version'] == recovered['version'] and active.metadata['parent_version'] == learning.SEED_VERSION
+    provenance = json.loads((learning.receipt_folder(recovered['version'], tmp_path) / 'provenance.json').read_text())
+    assert provenance['rederived_from']['version'] == taught['version']
+    assert provenance['document']['recovery'][-1]['text'].startswith('If a field write is refused as obstructed')
+    statuses = {row['id']: row['status'] for row in active.metadata['procedures']}
+    assert statuses['setup-tag-owned-option'] == 'untested'  # the synthetic claim did not survive
+
+
+def test_status_from_journal_needs_sealed_live_evidence(tmp_path):
+    seed = learning.load_generic_strategy(root=tmp_path)
+    run = trace()
+    learning.record_loaded(seed, run, root=tmp_path)
+    run.agent_event('browser_capability', role='doer', stage='setup', tool='browser_type', field='campaign_name',
+                    dispatch_status='DISPATCHED', approach_label='setup-campaign-name-fill', field_verified=True)
+    learning.record_application(seed, run, root=tmp_path)
+    assert learning.live_exercises(seed, root=tmp_path) == []  # synthetic run: no sealed artifact
+
+
+def test_unclaimed_reservation_is_eligible_only_with_sealed_proof_of_no_write(tmp_path):
+    import shutil
+
+    from app.config import PRIVATE_STATE
+    from modules.sms import eligibility
+
+    attempt = '7735774b-a430-46fb-baef-da93986f93b0'
+    run = 'b7bf9faafaa74918a312feb6589d1f29'
+    reserved = PRIVATE_STATE / 'sms-preview' / 'independent-attempts' / f'{attempt}.reserved'
+    artifact = Path('outputs/human-assisted') / f'login-whatsapp-{run}'
+    if not reserved.exists() or not artifact.exists():
+        pytest.skip('retained live reservation is not present in this checkout')
+    payload, digest = eligibility.load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
+    identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    link = eligibility.unclaimed_reservation_link(reserved, expected_digest=digest, expected_identity=identity)
+    assert link['claimed'] is False and link['run_id'] == run
+    # A copy whose outcome reports a dispatched mutation stays unverified (fail closed).
+    copy_root = tmp_path / 'root'
+    (copy_root / 'outputs' / 'human-assisted').mkdir(parents=True)
+    shutil.copytree(artifact, copy_root / 'outputs' / 'human-assisted' / artifact.name)
+    shutil.copy(Path('outputs') / f'{run}-summary.json', copy_root / 'outputs')
+    result = copy_root / 'outputs' / 'human-assisted' / artifact.name / 'sms-result.json'
+    outcome = json.loads(result.read_text())
+    outcome['dashboard_handoff_evidence']['campaign_mutations_dispatched'] = 1
+    result.write_text(json.dumps(outcome))
+    with pytest.raises(Exception, match='unclaimed reservation'):
+        eligibility.unclaimed_reservation_link(reserved, root=copy_root, expected_digest=digest,
+                                               expected_identity=identity)

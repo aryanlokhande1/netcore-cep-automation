@@ -491,6 +491,18 @@ def generic_root(root=None):
     return Path(STRATEGY_ROOT if root is None else root) / 'generic'
 
 
+def _writable(root):
+    """The generic store a write targets. Under pytest the live private store is refused outright."""
+    import os
+
+    from app.config import PRIVATE_STATE
+
+    base = generic_root(root)
+    if os.environ.get('PYTEST_CURRENT_TEST') and base.resolve().is_relative_to(Path(PRIVATE_STATE).resolve()):
+        raise RuntimeError('SMS_TEST_WRITE_TO_LIVE_STRATEGY_STORE')
+    return base
+
+
 def _version_dir(base, version):
     if not re.fullmatch(r'[a-f0-9]{64}', version):
         raise ValueError('SMS generic strategy version is invalid')
@@ -542,6 +554,7 @@ def load_generic_strategy(*, root=None):
             return seed
         active = json.loads(pointer.read_bytes())
         version, digest = active['version'], active['sha256']
+        version, digest = _skip_quarantined(base, version, digest)
         visited = set()
         while version != SEED_VERSION:
             if version in visited:
@@ -555,6 +568,8 @@ def load_generic_strategy(*, root=None):
             if (meta['version'] != version or meta['content_sha256'] != digest
                     or hashlib.sha256(raw).hexdigest() != digest or meta['source'] not in REVISION_SOURCES
                     or meta['approved'] is not False or states[:2] != ['PROPOSED', 'VALIDATED_FOR_USE']
+                    or not re.fullmatch(r'[0-9a-f]{32}', str(meta['source_run']))
+                    or not re.fullmatch(r'[0-9a-f]{64}', str(meta['task_sha256']))
                     or raw.decode('utf-8') != render(document, version=version, parent=meta['parent_version'],
                                                      statuses=meta['procedure_status'])):
                 raise ValueError('provenance')
@@ -569,6 +584,95 @@ def load_generic_strategy(*, root=None):
         return seed
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise V2Stop('SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED', owner='authorization', unsafe=True) from None
+
+
+def _skip_quarantined(base, version, digest):
+    """Resolve above the oldest quarantined version in the active lineage (its descendants inherit it)."""
+    chain = []
+    while version != SEED_VERSION:
+        folder = _version_dir(base, version)
+        meta = json.loads((folder / 'provenance.json').read_bytes())
+        chain.append((version, digest, meta, [row['state'] for row in _journal(folder / 'journal.jsonl')]))
+        if len(chain) > 64:
+            raise ValueError('lineage')
+        version, digest = meta['parent_version'], meta['parent_sha256']
+    chain.append((SEED_VERSION, digest, None, []))
+    tainted = [index for index, row in enumerate(chain) if 'QUARANTINED' in row[3]]
+    # Versions that can still be active: the whole lineage, or only what lies above the oldest
+    # quarantined version. Each must carry a real run and payload identity; otherwise fail closed.
+    eligible = chain[max(tainted) + 1:] if tainted else chain
+    if any(meta is not None and (meta.get('source') not in REVISION_SOURCES
+                                 or not re.fullmatch(r'[0-9a-f]{32}', str(meta.get('source_run')))
+                                 or not re.fullmatch(r'[0-9a-f]{64}', str(meta.get('task_sha256'))))
+           for _version, _digest, meta, _states in eligible):
+        raise ValueError('lineage provenance')
+    if not tainted:
+        return chain[0][:2]
+    oldest = max(tainted)
+    return chain[oldest][2]['parent_version'], chain[oldest][2]['parent_sha256']
+
+
+def quarantine(version, *, reason, root=None):
+    """Operator recovery: a version (and therefore its descendants) stops being loadable. Nothing is
+    deleted; provenance, journals and diffs remain as evidence."""
+    from learning.skill_storage.registry import SkillStore
+
+    base = _writable(root)
+    with SkillStore(base).lock():
+        folder = _version_dir(base, version)
+        meta = json.loads((folder / 'provenance.json').read_bytes())
+        journal = _journal(folder / 'journal.jsonl')
+        if not any(row['state'] == 'QUARANTINED' for row in journal):
+            _write_journal(folder / 'journal.jsonl', [*journal, {'state': 'QUARANTINED', 'reason': reason,
+                                                                'strategy_sha256': meta['content_sha256']}])
+
+
+def live_exercises(strategy, *, root=None):
+    """Exercise outcomes journaled for a loaded version, kept only when the run's sealed live
+    evidence exists and contains the same exercise (synthetic runs have no sealed artifact)."""
+    from app.config import ROOT
+
+    path = _journal_path(strategy, root) if strategy.metadata['source'] == 'GENERIC_SEED' else (
+        _version_dir(generic_root(root), strategy.metadata['version']) / 'journal.jsonl')
+    if not path.exists():
+        return []
+    rows = []
+    for row in _journal(path):
+        if row.get('state') != 'EXERCISED' or not re.fullmatch(r'[0-9a-f]{32}', str(row.get('run_id'))):
+            continue
+        sealed = ROOT / 'outputs' / 'human-assisted' / f'login-whatsapp-{row["run_id"]}' / 'sms-attempt-evidence.json'
+        try:
+            exercised = json.loads(sealed.read_bytes())['guidance_application']['exercises']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        exercise = {key: row[key] for key in ('procedure', 'stage', 'field', 'action_refs', 'readback_ref', 'outcome')}
+        if exercise in exercised:
+            rows.append(exercise)
+    return rows
+
+
+def rederive(version, *, reason, root=None):
+    """Operator recovery for a Teacher version whose parent lineage is quarantined: revalidate its
+    exact Teacher-authored document onto the current clean active version, with statuses from sealed
+    live exercises only. The original version remains on disk, unchanged."""
+    from types import SimpleNamespace
+
+    base = generic_root(root)
+    meta = json.loads((_version_dir(base, version) / 'provenance.json').read_bytes())
+    if meta['source'] != 'TEACHER_GENERIC_REVISION':
+        raise ValueError('SMS_REDERIVE_REQUIRES_TEACHER_REVISION')
+    parent = load_generic_strategy(root=root)
+    parent_document, parent_statuses = strategy_document(parent, root=root)
+    document = validate_document(meta['document'])
+    statuses = merge_statuses(parent_document, parent_statuses, live_exercises(parent, root=root), document)
+    events = []
+    trace = SimpleNamespace(run_id=meta['source_run'], agent_event=lambda kind, **data: events.append(kind))
+    return save_revision(trace, meta['task_sha256'], document, parent=parent, statuses=statuses,
+                         review_sha256=meta.get('teacher_review_sha256'), evidence_refs=meta['evidence_refs'],
+                         retired=meta['retired'], root=root,
+                         extra_provenance={'rederived_from': {'version': version, 'content_sha256': meta['content_sha256'],
+                                                              'parent_version': meta['parent_version'],
+                                                              'reason': reason}})
 
 
 def strategy_document(strategy, *, root=None):
@@ -594,7 +698,7 @@ def _journal_path(strategy, root):
 def _append(strategy, rows, root):
     from learning.skill_storage.registry import SkillStore
 
-    store = SkillStore(generic_root(root))
+    store = SkillStore(_writable(root))
     with store.lock():
         path = _journal_path(strategy, root)
         events = _journal(path) if path.exists() else []
@@ -602,11 +706,11 @@ def _append(strategy, rows, root):
 
 
 def save_revision(trace, task_digest, document, *, parent, statuses, review_sha256, evidence_refs, retired,
-                  root=None, source='TEACHER_GENERIC_REVISION'):
+                  root=None, source='TEACHER_GENERIC_REVISION', extra_provenance=None):
     """Publish a validated complete revision atomically and make it the active version."""
     from learning.skill_storage.registry import SkillStore
 
-    base = generic_root(root)
+    base = _writable(root)
     store = SkillStore(base)
     with store.lock():
         latest = load_generic_strategy(root=root)
@@ -631,12 +735,14 @@ def save_revision(trace, task_digest, document, *, parent, statuses, review_sha2
             fromfile='parent/strategy.md', tofile='working/strategy.md')), encoding='utf-8')
         if source not in REVISION_SOURCES:
             raise ValueError('SMS_WORKING_STRATEGY_SOURCE_INVALID')
+        if not (re.fullmatch(r'[0-9a-f]{32}', str(trace.run_id)) and re.fullmatch(r'[0-9a-f]{64}', str(task_digest))):
+            raise ValueError('SMS_WORKING_STRATEGY_PROVENANCE_IDENTITY_INVALID')
         provenance = {'version': version, 'source': source, 'source_run': trace.run_id,
                       'content_sha256': digest, 'parent_version': parent.metadata['version'],
                       'parent_sha256': parent.digest, 'task_sha256': task_digest, 'approved': False,
                       'validation': 'VALIDATED_FOR_USE', 'teacher_review_sha256': review_sha256,
                       'evidence_refs': evidence_refs, 'retired': retired, 'procedure_status': statuses,
-                      'document': document}
+                      'document': document, **(extra_provenance or {})}
         (folder / 'provenance.json').write_text(json.dumps(provenance, indent=2), encoding='utf-8')
         _write_journal(folder / 'journal.jsonl', [{'state': state, 'run_id': trace.run_id, 'strategy_sha256': digest}
                                                   for state in ('PROPOSED', 'VALIDATED_FOR_USE')])
@@ -659,7 +765,7 @@ def rollback(version, *, reason, root=None):
     """Explicit operator rollback: the version stays on disk; the active pointer returns to its parent."""
     from learning.skill_storage.registry import SkillStore
 
-    base = generic_root(root)
+    base = _writable(root)
     store = SkillStore(base)
     with store.lock():
         folder = _version_dir(base, version)

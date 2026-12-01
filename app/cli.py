@@ -141,10 +141,12 @@ async def run(args):
             def iteration_not_started(number, independent_id, error):
                 # Pre-browser, pre-reservation stop recorded inside the batch lifecycle.
                 code = error.code if isinstance(error, V2Stop) else str(error)
-                owner = getattr(error, 'owner', 'authorization')
+                # A pre-browser eligibility check is neither a Login, payload nor browser failure.
+                owner = getattr(error, 'owner', 'eligibility' if isinstance(error, ConfigurationError) else 'authorization')
                 failure = {'code': code, 'owner': owner, 'unsafe': False, 'category': 'SECURITY_OR_AUTHORIZATION'
-                           if owner in {'authorization', 'authentication'} else 'EXECUTION_STOPPED',
-                           'dispatch_status': 'NOT_DISPATCHED'}
+                           if owner in {'authorization', 'authentication'} else 'PRE_START_ELIGIBILITY'
+                           if owner == 'eligibility' else 'EXECUTION_STOPPED',
+                           'dispatch_status': 'NOT_DISPATCHED', 'phase': 'BEFORE_RESERVATION_AND_BROWSER'}
                 print(f'[RESULT] Iteration {number} SMS_ITERATION_NOT_STARTED | {code} | cleanup browser not started',
                       flush=True)
                 return {'run_id': None, 'status': 'SMS_ITERATION_NOT_STARTED', 'iteration': number,

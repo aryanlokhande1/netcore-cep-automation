@@ -184,6 +184,12 @@ def test_named_predecessor_does_not_bypass_later_incomplete_or_security_stop(tmp
             raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified')
         return {'reconciled': False}
     monkeypatch.setattr(eligibility, 'historical_link', link)
+    if suffix == '.reserved':
+        # A reservation without a claim is checked against its own sealed outcome; with none, it fails closed.
+        with pytest.raises(ConfigurationError, match='unclaimed reservation/outcome/sealed evidence/cleanup'):
+            eligibility.prerequisites(eligibility.PAYLOAD_FILE, eligibility.APPROVED_DIGEST, [uuid4()])
+        assert len(verified) == 1
+        return
     with pytest.raises(ConfigurationError, match='historical claim'):
         eligibility.prerequisites(eligibility.PAYLOAD_FILE, eligibility.APPROVED_DIGEST, [uuid4()])
     assert len(verified) == 2
