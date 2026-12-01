@@ -383,13 +383,19 @@ SURFACE = r'''(config => {
        // row handlers, while glyph-only Angular handlers receive the click.
        const exact=chip.label===wanted;
        const action=(exact?(chip.action===n?chip.glyph:chip.action):null)||(plain&&text(n)===wanted?n:null);
-       const selectable=existing(n)&&existing(action||n)&&enabled(n)&&enabled(action);
-       return {action:selectable?action:null, facts:{visible:visible(n),enabled:enabled(n),
+       // Material icons are decorative (aria-hidden) yet receive the click.
+       // Accessibility visibility stays required for the owned row; its
+       // contained target needs visual actionability only.
+       const selectable=existing(n)&&existing(action||n)&&enabled(n)&&!!action&&
+         (enabled(action)||tagActionWithinRow(n,action));
+       return {action:selectable?action:null, row:n, facts:{visible:visible(n),enabled:enabled(n),
+         target_actionability:!selectable?null:enabled(action)?'ACCESSIBLE':'VISUAL_WITHIN_OWNED_ROW',
          whole_row_exact:text(n)===wanted,label_exact:chip.label===wanted,
          safe_exact_target:selectable,target_is_row:selectable&&action===n,
          existing_row:existing(n),child_binding:chip.reason,...tagChipShape(n,chip,wanted)}};
      });
      const option=unique(classified.map(x=>x.action).filter(Boolean));
+     const optionRow=option?classified.find(x=>x.action===option).row:null;
      Object.assign(tag_checks,{expanded:input.getAttribute('aria-expanded')==='true',popup_reference_count:ids.length,
        popup_visible:!!list&&visible(list),popup_contested:!!contested,popup_owned:!!owned,exact_option_visible:!!option,
        owned_option_count:rows.length, exact_action_count:classified.filter(x=>x.action).length,
@@ -397,7 +403,8 @@ SURFACE = r'''(config => {
      return {...state(input), widget:'chip_combobox', group:selector(group), grid:selector(grid),
        selected_count:chips.length, matched:selectedMatches,
        query_empty:input.value==='', query_matches_payload:input.value===wanted,
-       expanded:input.getAttribute('aria-expanded')==='true', popup:owned?selector(list):null, option:state(option)};
+       expanded:input.getAttribute('aria-expanded')==='true', popup:owned?selector(list):null,
+       option:{...state(option),enabled:!!option&&(enabled(option)||tagActionWithinRow(optionRow,option))}};
    }
    return null;
  };

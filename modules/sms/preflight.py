@@ -129,6 +129,7 @@ def sms_terminal_progress(event):
     labels = {
         'login_doer_started': '[LOGIN DOER] Starting protected sign-in.',
         'login_doer_yielded_for_confirmation': '[LOGIN DOER] Submission complete. Waiting for operator confirmation.',
+        'login_doer_yielded_for_verification': '[LOGIN DOER] Submission complete. Checking the protected dashboard.',
         'sms_reconciliation_started': '[RECONCILIATION] Checking a prior campaign mutation claim.',
         'sms_campaign_doer_invoked': '[DOER] Starting continuous execution through Preview.',
         'sms_teacher_evidence_prepared': '[TEACHER] Reviewing the failed attempt.',

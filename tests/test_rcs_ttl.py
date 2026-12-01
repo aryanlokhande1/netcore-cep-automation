@@ -21,7 +21,8 @@ from modules.whatsapp.contract import V2Stop
 
 
 OLD_DIGEST = 'fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f'
-SCHEDULED = datetime.fromisoformat('2026-12-01T16:00:00+05:30')
+PREVIOUS_DIGEST = 'd1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d'
+SCHEDULED = datetime.fromisoformat('2026-12-02T16:00:00+05:30')
 NOW = datetime.fromisoformat('2026-11-30T15:00:00+05:30')
 
 
@@ -63,12 +64,14 @@ def test_default_ttl_snapshot_never_changes():
 
 def test_schedule_only_renewal_and_exact_grant(tmp_path):
     data = json.loads(contract.PAYLOAD_FILE.read_bytes())
-    assert data['schedule'] == {'type': 'send_later', 'date': '2026-12-01', 'time': '16:00',
+    assert data['schedule'] == {'type': 'send_later', 'date': '2026-12-02', 'time': '16:00',
                                 'timezone': 'Asia/Kolkata', 'ttl': 'preserve_default'}
     assert contract.load_payload(contract.PAYLOAD_FILE, contract.APPROVED_DIGEST)[0] == data
     # Exact historical bytes, including original newline, establish all other fixed values.
-    original = contract.PAYLOAD_FILE.read_bytes().replace(b'2026-12-01', b'2026-11-30')
+    raw = contract.PAYLOAD_FILE.read_bytes()
+    original = raw.replace(b'2026-12-02', b'2026-11-30')
     assert hashlib.sha256(original).hexdigest() == OLD_DIGEST
+    assert hashlib.sha256(raw.replace(b'2026-12-02', b'2026-12-01')).hexdigest() == PREVIOUS_DIGEST
     changed = copy.deepcopy(data)
     changed['tags'] = ['new-tag']
     path = tmp_path / 'changed.json'
@@ -102,11 +105,15 @@ def check(independent=True, attempt_id=None):
                                   [attempt_id or uuid4()], now=NOW, independent=independent)
 
 
-def test_renewed_independent_grant_preserves_history(tmp_path, monkeypatch):
-    root, evidence, _ = history(tmp_path, monkeypatch)
+@pytest.mark.parametrize('old_digest', [OLD_DIGEST, PREVIOUS_DIGEST])
+def test_renewed_independent_grant_preserves_history(tmp_path, monkeypatch, old_digest):
+    root, evidence, _ = history(tmp_path, monkeypatch, old_digest=old_digest)
     before = {p: p.read_bytes() for p in (root / 'claim.json', root / 'outcome.json', evidence)}
     check()
     assert all(p.read_bytes() == raw for p, raw in before.items())
+    evidence.unlink()
+    with pytest.raises(ConfigurationError, match='Prior RCS claim'):
+        check()
     with pytest.raises(ConfigurationError):
         check(independent=False)
 
@@ -222,7 +229,7 @@ async def local_browser():
             assert receipt['process_exit_confirmed'] and receipt['profile_removed'] and receipt['transport_closed']
 
 
-SEND = '<section><h3>When to send</h3><label><input type="radio" checked>Send later</label><label for="send_later_date">Select date and time</label><input id="send_later_date" value="Dec 01, 2026 4:00 PM"></section>'
+SEND = '<section><h3>When to send</h3><label><input type="radio" checked>Send later</label><label for="send_later_date">Select date and time</label><input id="send_later_date" value="Dec 02, 2026 4:00 PM"></section>'
 TTL = '<section id="expiry-section"><h3>Time to live</h3><label><input type="radio" checked>Specific date and time</label><label for="expiry">Specify date and time</label><input id="expiry" value="Dec 30, 2026 4:00 PM"></section>'
 
 

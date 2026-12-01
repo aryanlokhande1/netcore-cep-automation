@@ -149,7 +149,7 @@ FIXTURE = r'''(payload=>{
        ? `<mat-option role="option"><span>${el('tag')}</span><button type="button" data-action="tag-pick">+</button></mat-option>`
        : `<mat-option role="option" data-action="tag-pick">${el('tag')}</mat-option>`;
      if(payload.glyph_tag)option=`<mat-option role="option" style="display:block;width:300px;height:40px">
-       <span>${el('tag')}</span><mat-icon data-action="tag-pick" style="display:inline-block;margin-left:220px">add</mat-icon></mat-option>`;
+       <span>${el('tag')}</span><mat-icon data-action="tag-pick"${payload.glyph_aria_hidden?' aria-hidden="true"':''} style="display:inline-block;margin-left:220px">add</mat-icon></mat-option>`;
      if(payload.dom_tag)option=`<div style="height:40px"><span>Test</span><button
        style="position:absolute;left:80px;top:6px;width:20px" type="button" data-action="prohibited">+</button></div>
        <div style="height:40px"><span>${el('tag')}</span><button
@@ -205,7 +205,7 @@ async def test_campaign_never_opens_scope_with_pending_payload_approval(tmp_path
     monkeypatch.setattr(run, 'operator_seconds', lambda browser: 30)
     monkeypatch.setattr(run, 'console', lambda browser: SimpleNamespace(confirm_sms_payload=decision))
     monkeypatch.setattr(workflow, 'PRIVATE_STATE', tmp_path / 'private')
-    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda: None)
+    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda *_, **__: None)
     monkeypatch.setattr(SMSExecutor, 'protect',
                         AsyncMock(return_value=('target', 'session', 1, 2, 'frame', 'loader')))
     claim = workflow.preview_claim_path(workflow.PRIVATE_STATE, payload)
@@ -249,7 +249,7 @@ def test_preview_claim_blocks_duplicate_dispatch(tmp_path, monkeypatch):
     from app.trace import Trace
     from modules.sms import workflow
 
-    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda: None)
+    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda *_, **__: None)
     payload = SMSPreviewPayload.model_validate({name: get_args(field.annotation)[0]
                                                 for name, field in SMSPreviewPayload.model_fields.items()})
     trace = Trace()
@@ -285,7 +285,7 @@ async def test_sms_model_harness_through_preview_in_headed_chromium(monkeypatch,
     model = ContinuousSMSModelDouble(open_entry=False)
     budget = InferenceBudget(20)
     claims = []
-    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda: None)
+    monkeypatch.setattr(workflow, 'verify_future_schedule', lambda *_, **__: None)
     with navigation_server('valid') as server:
         browser = StagehandClient(Config(os.environ['CHROMIUM_EXECUTABLE_PATH'], headless=False,
             login_url='about:blank', expected_host='127.0.0.1', max_actions=300, timeout_seconds=90),
@@ -515,7 +515,7 @@ async def test_retry_safe_tag_preparation_requires_distinct_selection_method():
     sms = SMSExecutor.__new__(SMSExecutor)
     sms.stage, sms.continuous, sms.terminal, sms.early_progression_approved = 'setup', True, False, True
     sms.last_blocker, sms.tag_approach, sms.tag_preparation_dispatched = None, 'semantic', False
-    sms.tag_attempts = set()
+    sms.tag_attempts, sms.discovery_states, sms.content_diagnostic = set(), set(), False
     sms.possible_persistence, sms.mutation_count = False, 0
     sms.before_first_write = Mock()
     sms.browser = SimpleNamespace(trace=SimpleNamespace(agent_event=Mock()))

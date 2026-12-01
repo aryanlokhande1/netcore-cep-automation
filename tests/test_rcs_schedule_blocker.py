@@ -97,8 +97,8 @@ async def test_existing_calendar_payload_to_december_apply(local_browser):
         claim=lambda:None,count_action=lambda:None,event=lambda action,**kwargs:events.append(action),pending=False)
     calendar = Calendar(executor)
     result = await calendar.apply()
-    assert result == {'date':'2026-12-01','time':'16:00','timezone':'Asia/Kolkata'}
-    assert await browser.page.evaluate('window.calendarActions') == ['open','month:12','day:1','apply']
+    assert result == {'date':'2026-12-02','time':'16:00','timezone':'Asia/Kolkata'}
+    assert await browser.page.evaluate('window.calendarActions') == ['open','month:12','day:2','apply']
     assert await browser.page.evaluate('document.getElementById("ttl-date").value') == 'Dec 30, 2026 4:00 PM'
     assert executor.pending is False
     # The same implementation derives all components from a different payload, too.

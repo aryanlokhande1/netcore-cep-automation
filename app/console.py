@@ -11,6 +11,7 @@ CONSOLE_VERBOSITIES = ('compact', 'normal', 'verbose')
 _MILESTONES = {
     'login_doer_started': ('Login Doer', 'Starting protected sign-in'),
     'login_doer_yielded_for_confirmation': ('Login Doer', 'Waiting for operator confirmation'),
+    'login_doer_yielded_for_verification': ('Login Doer', 'Checking the protected dashboard'),
     'task_doer_initialized': ('Campaign Doer', 'Starting campaign execution'),
     'task_doer_started': ('Campaign Doer', 'Starting campaign execution'),
     'sms_campaign_doer_invoked': ('Campaign Doer', 'Starting continuous execution through Preview'),

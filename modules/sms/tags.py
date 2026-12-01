@@ -18,8 +18,10 @@ TAG_POPUP_TARGET = r'''(s=>{
    }
    return s.popup+' > '+path.join(' > ');
  };
- const safe=n=>chipVisible(n)&&!n.closest('a,[href],[formaction],[data-create],[data-select2-tag]')&&
-   !n.matches(':disabled,[type=submit]');
+ // The bound row keeps accessibility visibility; a decorative contained glyph
+ // needs visual actionability only (see tagActionWithinRow).
+ const safe=(n,row)=>(chipVisible(n)||chipVisible(row)&&tagActionWithinRow(row,n))&&
+   !n.closest('a,[href],[formaction],[data-create],[data-select2-tag]')&&!n.matches(':disabled,[type=submit]');
  const result=(row,action)=>({status:'EXACT_ADD',row:selector(row),target:selector(action)});
  if(s.method==='dom'){
    // Start from visible exact text, independent of role=option and AX projection.
@@ -34,7 +36,7 @@ TAG_POPUP_TARGET = r'''(s=>{
        const chip=chipParts(row,'+');
        if(chip.label!==s.value||!chip.action||chip.glyph.contains(label))continue;
        const action=chip.action===row?chip.glyph:chip.action;
-       if(safe(action)&&!action.contains(label))candidates.set(action,row);
+       if(safe(action,row)&&!action.contains(label))candidates.set(action,row);
        break;
      }
    }
@@ -51,7 +53,7 @@ TAG_POPUP_TARGET = r'''(s=>{
    if(chip.label===s.value){
      const action=chip.action===row?chip.glyph:chip.action;
      if(action===row||!(action===hit||action.contains(hit)))continue;
-     if(!safe(action))return {status:'UNVERIFIED'};
+     if(!safe(action,row))return {status:'UNVERIFIED'};
      return result(row,action);
    }
    if(chip.label.toLowerCase()===s.value.toLowerCase()&&chip.label!==s.value)

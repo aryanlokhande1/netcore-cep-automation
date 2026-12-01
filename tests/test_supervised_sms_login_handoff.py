@@ -243,6 +243,8 @@ async def test_supervised_sms_login_checkpoint(monkeypatch, tmp_path, local_serv
     assert model.calls == args.login_api_budget
     assert prompt.await_count == int(scenario in {'normal', 'headed_chromium', 'budget_after_submit', 'declined', 'changed_after_confirmation'})
     assert campaign.await_count == int(expected == 'LOCAL_HANDOFF')
+    if scenario.startswith('autonomous'):
+        assert result['evidence_configuration'] == 'AUTONOMOUS_DASHBOARD_OBSERVATION'
     outcome = result['login_doer_outcome']
     assert outcome['skill_loaded'] is True
     snapshot = SkillStore().snapshot()

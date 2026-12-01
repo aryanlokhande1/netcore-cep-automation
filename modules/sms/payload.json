@@ -11,7 +11,7 @@
   "template": "LP_SEC_HLF_SMS_RTCS_SEPT_24NOV",
   "template_id": 16683,
   "send_type": "Send later",
-  "schedule_datetime": "2026-12-01T16:00:00+05:30",
+  "schedule_datetime": "2026-12-02T16:00:00+05:30",
   "timezone": "Asia/Kolkata",
   "final_action": "Preview"
 }

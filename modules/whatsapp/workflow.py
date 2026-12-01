@@ -1827,7 +1827,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
         private_evidence_path = ROOT / 'credentials' / 'login-evidence-reviewed.json'
     if operator_confirmed_mode:
         private_evidence_path = None
-        evidence, evidence_status = None, 'OPERATOR_CONFIRMATION_MODE'
+        evidence = None
+        evidence_status = 'AUTONOMOUS_DASHBOARD_OBSERVATION' if autonomous_campaign else 'OPERATOR_CONFIRMATION_MODE'
     else:
         evidence, evidence_status = human_assisted_login_evidence(private_evidence_path)
     if unattended and evidence is None:
@@ -1905,6 +1906,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                           action=unattended.action, payload_sha256=unattended.payload_sha256)
     elif reconcile_run:
         print('Read-only campaign reconciliation. Confirm the tenant after the Login Doer signs in.', flush=True)
+    elif autonomous_campaign and not sms_launch:
+        print('Starting autonomous sign-in and protected dashboard verification.', flush=True)
     elif phase2_sms and not getattr(args, 'sms_terminal_progress', False):
         print('Starting supervised Login. Confirm successful Login and the tenant in the owned Chromium window.', flush=True)
     elif operator_login and evidence is None:
@@ -2435,9 +2438,10 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                 raise login_execution_stop(login_result)
             if autonomous_campaign:
                 from browser.protected_tabs import bind_confirmed_primary_tab
-                from modules.login.autonomous import verify_autonomous_login
+                from modules.login.autonomous import LOGIN_ONLY_SCOPE, verify_autonomous_login
                 binding = bind_confirmed_primary_tab(browser, route_allowed=operator_tenant_route_allowed)
-                proof = await verify_autonomous_login(browser, binding, launch_grant)
+                diagnostic = {'diagnostic_dir': artifact_dir} if launch_grant.scope == LOGIN_ONLY_SCOPE else {}
+                proof = await verify_autonomous_login(browser, binding, launch_grant, **diagnostic)
                 context.update(operator_tab=binding, session_safe=True, doer_requested=True,
                     verification=proof['verification'], autonomous_authenticated=True,
                     source_context=source_identity(proof['page_context']), source_url=await browser.page.url(),
@@ -2699,6 +2703,14 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
                     failed = getattr(error, 'diagnostic', {}).get('failed_predicates') or context.get('login_failed_predicates')
                     if failed:
                         failure['failed_predicates'] = failed
+                    diagnostic = getattr(error, 'diagnostic', None)
+                    if isinstance(diagnostic, dict) and isinstance(diagnostic.get('predicates'), dict):
+                        # Sanitized booleans from the autonomous Login capability.
+                        failure['verification_predicates'] = {
+                            key: value is True for key, value in diagnostic['predicates'].items()}
+                        for key in ('sample', 'landmarks', 'readiness_timeout'):
+                            if key in diagnostic:
+                                failure['verification_' + key] = diagnostic[key]
                     trace.agent_event('supervised_handoff_failed', role='controller', error_class=type(error).__name__, **failure)
                     return
                 if manual_requested:

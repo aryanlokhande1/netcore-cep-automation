@@ -1165,8 +1165,10 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
             conditions = {
                 'ITERATION_LIMIT_REACHED': len(attempts) + 1 >= max_iterations,
                 'REPEATED_UNCHANGED_BLOCKER': not repeatability and bool(unchanged_blocker),
-                'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED',
-                'LOGIN_NOT_OPERATOR_CONFIRMED': not campaign_login_authorized(last),
+                'ITERATION_NOT_STARTED': last.get('status') == 'SMS_ITERATION_NOT_STARTED',
+                'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') not in {
+                    'CLOSED_AND_PROFILE_REMOVED', 'BROWSER_NOT_STARTED'},
+                'LOGIN_NOT_VERIFIED_OR_CONFIRMED': not campaign_login_authorized(last),
                 'PAYLOAD_AUTHORIZATION_UNESTABLISHED': authorization.get('accepted') is not True
                     or authorization.get('independent_attempt_id') != last.get('independent_attempt_id')
                     or authorization.get('duplicate_uncertainty_accepted') is not True,
@@ -1188,8 +1190,10 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
                     'MODEL_BUDGET_EXHAUSTED', 'TOTAL_TOKEN_BUDGET_EXHAUSTED',
                     'DOER_TOOL_CALL_BUDGET_EXHAUSTED', 'DOER_REASONING_TURN_LIMIT',
                     'BROWSER_ACTION_BUDGET_EXHAUSTED', 'BROWSER_SESSION_DEADLINE_EXCEEDED'},
-                'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED',
-                'LOGIN_NOT_OPERATOR_CONFIRMED': not campaign_login_authorized(last),
+                'ITERATION_NOT_STARTED': last.get('status') == 'SMS_ITERATION_NOT_STARTED',
+                'OWNED_BROWSER_CLEANUP_UNCONFIRMED': last.get('cleanup') not in {
+                    'CLOSED_AND_PROFILE_REMOVED', 'BROWSER_NOT_STARTED'},
+                'LOGIN_NOT_VERIFIED_OR_CONFIRMED': not campaign_login_authorized(last),
                 'RETRY_SAFETY_UNESTABLISHED': not preview and failure.get('unsafe') is not False,
                 'CODE_FIX_REQUIRED': not preview and (failure.get('category') == 'CODE_FIX_REQUIRED'
                     or teacher.get('classification') == 'CODE_FIX_REQUIRED'),

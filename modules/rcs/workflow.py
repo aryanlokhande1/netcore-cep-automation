@@ -33,7 +33,7 @@ from modules.login.credentials import LocalCredentials
 from modules.login.autonomous import CampaignLaunchGrant
 from modules.rcs.contract import (
     APPROVED_DIGEST, SCHEDULE_RENEWAL_FROM,
-    FIRST_ATTEMPT, FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
+    FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
 )
 from modules.rcs.skill import BASELINE, RECOVERY, STAGE_TARGETS, export_preview_strategy, guidance_text, install, journal, load, sha
 from modules.rcs.tools import CampaignTools, PREDISPATCH_TRANSITION_FAILURES
@@ -145,12 +145,51 @@ def iteration_login_verified(report, *, autonomous):
     return report.get('login_verification') == 'OPERATOR_CONFIRMED'
 
 
+def historical_login_receipt(record):
+    """Eligibility accepts whichever applicable receipt the original run produced."""
+    return (iteration_login_verified(record, autonomous=True)
+            or iteration_login_verified(record, autonomous=False))
+
+
+LEARNING_RETRY_STOPS = {'RCS_SCHEDULE_REPEATED_REJECTED_CALL', 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED'}
+
+
+def can_repeat_iteration(report, *, autonomous, independent):
+    if report.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED':
+        return False
+    if report.get('status') == 'RCS_PREVIEW_VERIFIED':
+        return True
+    failure = report.get('failure') or {}
+    if (not iteration_login_verified(report, autonomous=autonomous) or not report.get('task_doer_invoked')
+            or report.get('dispatch_uncertain') is not False or failure.get('retry_safe') is not True
+            or failure.get('owner') in {'authorization', 'authentication', 'security', 'uncertain_write', 'executor'}
+            or (not independent and report.get('persistence_claim'))):
+        return False
+    if failure.get('code') not in LEARNING_RETRY_STOPS:
+        return True
+
+    # Safe dispatch status is necessary. Use another fresh slot only when the
+    # validated child introduces an untried recovery for this attempt's blocker.
+    blocked = report.get('last_recoverable_failure') or {}
+    stage = blocked.get('stage')
+    field = (blocked.get('arguments') or {}).get('field')
+    review = report.get('teacher_review') or {}
+    update = review.get('strategy') or {}
+    targets = {f'stage:{stage}', field} - {None}
+    return bool(stage in STAGES and report.get('strategy_sha256')
+                and review.get('status') == 'WORKING_STRATEGY_UPDATED'
+                and update.get('state') == 'VALIDATED' and update.get('evidence_kind') == 'failed_approach'
+                and update.get('field') in targets
+                and update.get('parent_sha256') == report['strategy_sha256']
+                and update.get('sha256') and update['sha256'] != report['strategy_sha256'])
+
+
 def recorded_budget_stop(record):
     failure = record.get('failure') or {}
     run_id = record.get('run_id') or ''
     if (record.get('status') != 'RCS_DOER_INTERRUPTED' or failure.get('owner') != 'unknown'
             or record.get('dispatch_uncertain') is not False or record.get('task_doer_invoked') is not True
-            or record.get('login_verification') != 'OPERATOR_CONFIRMED' or len(run_id) != 32
+            or not historical_login_receipt(record) or len(run_id) != 32
             or any(character not in '0123456789abcdef' for character in run_id)):
         return False
     path = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id) / 'terminal-events.jsonl'
@@ -227,7 +266,7 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
         cleanup_confirmed = record.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
         historical_digest = metadata.get('payload_sha256')
         renewed_grant = (independent and digest == APPROVED_DIGEST
-                         and historical_digest == SCHEDULE_RENEWAL_FROM)
+                         and historical_digest in SCHEDULE_RENEWAL_FROM)
         same_grant = (historical_digest == record.get('payload_sha256')
                       and (historical_digest == digest or renewed_grant)
                       and metadata.get('run_id') == record.get('run_id')
@@ -280,6 +319,7 @@ class Attempt:
         self.claimed = False
         self.tools = None
         self.teacher_validation = []
+        self.required_recovery_digest = None
 
     def claim(self):
         if not self.claimed:
@@ -305,6 +345,8 @@ class Attempt:
             raise V2Stop('RCS_LOGIN_SESSION_SCOPE_UNVERIFIED', owner='authorization', unsafe=True)
         schedule_time(self.payload)
         self.skill, self.strategy = load()
+        if self.required_recovery_digest is not None and self.strategy.digest != self.required_recovery_digest:
+            raise V2Stop('RCS_BLOCKER_RECOVERY_STRATEGY_CHANGED', owner='authorization')
         for name, snapshot in (('SKILL.md', self.skill), ('strategy.md', self.strategy)):
             self.directory.joinpath('loaded-' + name).write_bytes(snapshot.content.encode('utf-8'))
         evidence['skill_sha256'] = self.skill.digest
@@ -871,6 +913,23 @@ def validate_startup_configuration(handoff):
             'teacher_output_per_request': settings.teacher_output}
 
 
+def iteration_not_started(number, attempt_id, error, started):
+    """Pre-browser, pre-reservation stop recorded inside the batch lifecycle."""
+    code = error.code if isinstance(error, V2Stop) else str(error)
+    owner = getattr(error, 'owner', 'authorization')
+    report = {'run_id': None, 'status': 'RCS_ITERATION_NOT_STARTED', 'iteration': number, 'attempt_id': attempt_id,
+              'attempt_reserved': False, 'login_verification': None, 'authentication_verified': False,
+              'task_doer_invoked': False, 'dispatch_uncertain': False, 'cleanup': 'BROWSER_NOT_STARTED',
+              'artifact_directory': None, 'elapsed_seconds': 0,
+              'login_doer_usage': {'requests': 0}, 'teacher_review': {'status': 'NOT_RUN'},
+              'failure': {'code': code, 'owner': owner, 'terminal': True, 'retry_safe': True,
+                          'dispatch_status': 'NOT_DISPATCHED'}}
+    print(f'[RESULT] Iteration {number} | RCS_ITERATION_NOT_STARTED | cleanup browser not started', flush=True)
+    print(f'[RESULT] Failure {code} | attempt {attempt_id} not reserved', flush=True)
+    print(f'[TIME] Overall {round(monotonic() - started, 3):.3f}s', flush=True)
+    return report
+
+
 def summarize_startup_failure(label, error, started, *, before_handoff, attempt_ids=()):
     if isinstance(error, ConfigurationError):
         reason = str(error)
@@ -903,13 +962,87 @@ def summarize_startup_failure(label, error, started, *, before_handoff, attempt_
             print(f'[EVIDENCE] {path}', flush=True)
 
 
+class LoginOnlyDashboard:
+    """Dashboard callback for the Login-only diagnostic: no navigation, campaign
+    entry, claim, reservation or campaign Doer. The landmarks are whatever the
+    independent Login capability actually observed; none are supplied here."""
+
+    async def __call__(self, browser, binding, directory, **_):
+        from modules.login.autonomous import LOGIN_ONLY_SCOPE
+
+        grant = getattr(self, 'launch_grant', None)
+        if grant is None or grant.scope != LOGIN_ONLY_SCOPE:
+            raise V2Stop('AUTONOMOUS_LOGIN_ONLY_GRANT_REQUIRED', owner='authorization', unsafe=True)
+        await grant.require(browser, binding, None, grant.attempt_id)
+        browser.trace.agent_event('autonomous_login_only_stop', role='controller',
+                                  status='AUTHENTICATED_DASHBOARD_VERIFIED', campaign_actions=0)
+        print('[LOGIN ONLY] Authenticated dashboard independently verified. No campaign action taken.', flush=True)
+        return {'status': 'AUTONOMOUS_LOGIN_VERIFIED', 'last_verified_step': 'LOGIN_INDEPENDENTLY_VERIFIED',
+                'task_doer_invoked': False, 'campaign_actions': 0}
+
+
+async def run_login_only(args):
+    started = monotonic()
+    handoff = startup_handoff(args)
+    try:
+        if getattr(args, 'attempt_id', None) or getattr(args, 'independent_attempts', False):
+            raise ConfigurationError('Login-only diagnostic takes no campaign attempt UUID')
+        if not getattr(args, 'autonomous_campaign', False):
+            raise ConfigurationError('Login-only diagnostic requires autonomous Login verification')
+        effective = validate_startup_configuration(handoff)
+        if not args.check_only:
+            if not (args.authorized_live and args.authorized_inference):
+                raise ConfigurationError('Login-only diagnostic requires explicit live and inference authorization')
+            handoff.launch_grant = CampaignLaunchGrant.login_only(args)
+    except Exception as error:
+        summarize_startup_failure('Login-only diagnostic', error, started, before_handoff=True)
+        raise
+    print(json.dumps({'mode': 'AUTONOMOUS_LOGIN_ONLY', 'tenant': TENANT, 'scope': 'authenticated dashboard only',
+                      'campaign_actions': 'NONE', 'startup_configuration': effective,
+                      'grant_expires_at': getattr(args, 'launch_expires_at', None)}, indent=2), flush=True)
+    if args.check_only:
+        return
+    print(f'[LOGIN DOER] Sign in and independently verify {TENANT}', flush=True)
+    result = await run_human_assisted(handoff, after_dashboard_handoff=LoginOnlyDashboard())
+    report = {key: result.get(key) for key in ('run_id', 'status', 'login_verification', 'authentication_verified',
+              'last_verified_step', 'failure', 'elapsed_seconds', 'cleanup', 'login_doer_usage', 'artifact_directory')}
+    report['mode'] = 'AUTONOMOUS_LOGIN_ONLY'
+    if report.get('artifact_directory'):
+        path = Path(report['artifact_directory']) / 'login-only-result.json'
+        diagnostic = path.with_name('login-dashboard-diagnostic.json')
+        if diagnostic.is_file():
+            report['dashboard_diagnostic'] = diagnostic.name
+            print(f'[EVIDENCE] {diagnostic}', flush=True)
+        try:
+            claim_write(path, report, 'LOGIN_ONLY_RESULT_ALREADY_RECORDED')
+            print(f'[EVIDENCE] {path}', flush=True)
+        except (OSError, V2Stop) as error:
+            print(f'[EVIDENCE] Login-only result could not be saved ({type(error).__name__})', flush=True)
+    failure = report.get('failure') or {}
+    print(f'[RESULT] {report["status"]} | {report["login_verification"]} | cleanup {report["cleanup"]}', flush=True)
+    if failure:
+        print('[RESULT] Failure ' + json.dumps({key: failure.get(key) for key in (
+            'code', 'owner', 'failed_predicates', 'verification_predicates', 'verification_sample',
+            'verification_readiness_timeout')}), flush=True)
+    rows = usage_rows({**report, 'teacher_review': {'status': 'NOT_RUN'}})
+    print_token_table([*rows, sum_usage(rows)], title='Login-only provider usage')
+    print(f'[TIME] Overall {round(monotonic() - started, 3):.3f}s', flush=True)
+    if (report['status'] != 'AUTONOMOUS_LOGIN_VERIFIED' or report['authentication_verified'] is not True
+            or report['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED'):
+        raise SystemExit(1)
+
+
 async def run(args):
+    if getattr(args, 'autonomous_login_only', False):
+        return await run_login_only(args)
     launcher_started = monotonic()
-    ids = args.attempt_id or [FIRST_ATTEMPT]
+    ids = list(args.attempt_id or ())
     independent = args.independent_attempts
     first_iteration = args.first_iteration
     handoff = startup_handoff(args)
     try:
+        if not ids:
+            raise ConfigurationError('Supply one to three explicit fresh RCS attempt UUIDs')
         if first_iteration + len(ids) > 4 or first_iteration != 1 and not independent:
             raise ConfigurationError('RCS iteration labels must fit the authorized independent batch')
         if independent and not args.attempt_id:
@@ -956,14 +1089,32 @@ async def run(args):
         index = len(state['attempts'])
         number = first_iteration + index
         attempt = Attempt(payload, digest, ids[index], number)
-        if autonomous:
-            handoff.launch_grant = CampaignLaunchGrant.from_args(
-                args, channel='rcs', digest=digest, attempt_id=ids[index])
         if state['attempts']:
             attempt.previous_blocker = state['attempts'][-1].get('last_recoverable_failure')
         before_handoff = True
+        handoff.launch_grant = None
         try:
+            # Fresh grant per iteration, bounded by the operator's single batch
+            # ceiling; never renewed. Created before reservation so an expired or
+            # invalid grant leaves the attempt UUID unused.
             schedule_time(payload)
+            if state['attempts']:
+                previous = state['attempts'][-1]
+                if (previous.get('failure') or {}).get('code') in LEARNING_RETRY_STOPS:
+                    expected = previous['teacher_review']['strategy']['sha256']
+                    try:
+                        active = load()[1].digest
+                    except (OSError, ValueError) as error:
+                        raise ConfigurationError('Active RCS strategy could not be revalidated') from error
+                    if active != expected:
+                        raise ConfigurationError('Validated RCS blocker recovery is no longer the active strategy')
+                    attempt.required_recovery_digest = expected
+            if autonomous:
+                handoff.launch_grant = CampaignLaunchGrant.from_args(
+                    args, channel='rcs', digest=digest, attempt_id=ids[index])
+        except (V2Stop, ConfigurationError) as error:
+            return {'attempts': [*state['attempts'], iteration_not_started(number, attempt.attempt_id, error, started)]}
+        try:
             claim_write(attempt.root / 'reserved.json', {'payload_sha256': digest, 'iteration': number,
                         'independent_attempt': independent, 'additional_same_name_draft_accepted': independent,
                         'historical_claims_preserved': [
@@ -1038,18 +1189,9 @@ async def run(args):
 
     def next_step(state):
         attempts = state['attempts']
-        last = attempts[-1]
-        if len(attempts) >= len(ids) or last['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED':
+        if len(attempts) >= len(ids):
             return END
-        if last['status'] == 'RCS_PREVIEW_VERIFIED':
-            return 'iteration'
-        failure = last.get('failure') or {}
-        if (not iteration_login_verified(last, autonomous=autonomous) or not last.get('task_doer_invoked')
-                or last.get('dispatch_uncertain') or failure.get('retry_safe') is not True
-                or failure.get('terminal') or failure.get('owner') in (
-                    'authorization', 'authentication', 'security', 'uncertain_write', 'executor')):
-            return END
-        return 'iteration' if independent or not last.get('persistence_claim') else END
+        return 'iteration' if can_repeat_iteration(attempts[-1], autonomous=autonomous, independent=independent) else END
 
     graph = StateGraph(Iterations)
     graph.add_node('iteration', iteration)

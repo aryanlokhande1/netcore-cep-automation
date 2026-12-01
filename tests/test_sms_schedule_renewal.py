@@ -14,7 +14,7 @@ def test_renewal_changes_only_approved_schedule():
     old = json.loads((ROOT / "credentials/sms-preview-validation-29nov-sms-final-testing-channel-confirmed.json").read_bytes())
     new, digest = load_sms_payload(PAYLOAD_FILE, approved_digest=APPROVED_DIGEST)
     assert digest == sha256(PAYLOAD_FILE.read_bytes()).hexdigest()
-    assert new.model_dump() == {**old, "schedule_datetime": "2026-12-01T16:00:00+05:30"}
+    assert new.model_dump() == {**old, "schedule_datetime": "2026-12-02T16:00:00+05:30"}
 
 
 def test_check_preserves_history_and_does_not_reserve():
@@ -83,7 +83,7 @@ def test_preparation_rejects_unsafe_boundary_before_history(tmp_path, monkeypatc
     if block == 'repeated': ids = [attempt, attempt]
     if block == 'uuid_version': ids = [uuid1()]
     digest = '0'*64 if block == 'wrong_grant' else eligibility.APPROVED_DIGEST
-    now = datetime.fromisoformat('2026-12-01T16:00:00+05:30') if block == 'expired' else None
+    now = datetime.fromisoformat('2026-12-02T16:00:00+05:30') if block == 'expired' else None
     with pytest.raises((ConfigurationError, V2Stop)):
         eligibility.prerequisites(eligibility.PAYLOAD_FILE, digest, ids, now=now)
 
@@ -127,16 +127,19 @@ async def test_reserialized_renewed_payload_cannot_bypass_exact_grant(tmp_path):
 
 
 @pytest.mark.parametrize("suffix", [".reserved", ".json"])
-def test_named_predecessor_does_not_bypass_later_incomplete_or_security_stop(tmp_path, monkeypatch, suffix):
+@pytest.mark.parametrize("digest_name", ["APPROVED_DIGEST", "PREVIOUS_APPROVED_DIGEST"])
+def test_named_predecessor_does_not_bypass_later_incomplete_or_security_stop(tmp_path, monkeypatch, suffix, digest_name):
     from modules.sms import eligibility
     monkeypatch.setattr(eligibility, 'PRIVATE_STATE', tmp_path)
     folder = tmp_path / 'sms-preview/independent-attempts'; folder.mkdir(parents=True)
     later = folder / (str(uuid4()) + suffix)
-    later.write_text(json.dumps({'payload_sha256': eligibility.APPROVED_DIGEST, 'campaign_name': '25nov_sms_final_testing'}))
+    prior_digest = getattr(eligibility, digest_name)
+    later.write_text(json.dumps({'payload_sha256': prior_digest, 'campaign_name': '25nov_sms_final_testing'}))
     verified = []
     def link(path, **kwargs):
         verified.append(path)
         if path == later.with_suffix('.json'):
+            assert kwargs['expected_digest'] == prior_digest
             raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified')
         return {'reconciled': False}
     monkeypatch.setattr(eligibility, 'historical_link', link)

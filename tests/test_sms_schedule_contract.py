@@ -130,15 +130,15 @@ async def test_payload_calendar_application_in_actual_chromium(local_browser):
         const popup=document.createElement('div');popup.id='calendar';
         popup.innerHTML='<span id="month">November</span><span id="year">2026</span>'+ 
           '<button aria-label="Next month">&gt;</button><span>Sun</span><span>Mon</span><span>Tue</span>'+ 
-          '<button id="day">1</button><label>Hour<select id="hour"><option>00</option><option>16</option></select></label>'+ 
+          '<button id="day">2</button><label>Hour<select id="hour"><option>00</option><option>16</option></select></label>'+
           '<label>Minute<select id="minute"><option>00</option><option>30</option></select></label>'+ 
           '<button id="apply">Apply</button><button>Discard</button>';
         document.body.append(popup);
         popup.querySelector('[aria-label]').onclick=()=>{document.querySelector('#month').textContent='December'};
         popup.querySelector('#day').onclick=e=>{e.target.setAttribute('aria-selected','true')};
         popup.querySelector('#apply').onclick=()=>{
-          date.value='Dec 01, 2026 16:00';
-          document.querySelector('#summary').textContent='When to send: Dec 01, 2026 16:00 Time zone: Asia/Kolkata';
+          date.value='Dec 02, 2026 16:00';
+          document.querySelector('#summary').textContent='When to send: Dec 02, 2026 16:00 Time zone: Asia/Kolkata';
           popup.remove();
         };
       };

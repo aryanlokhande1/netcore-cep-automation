@@ -329,6 +329,12 @@ TAG_CHIP_HELPERS = r'''
    return {label,action,glyph,count:1,reason:'BOUND',cue,marker_tag:glyph.tagName,
            owner_tag:action.tagName,owner_is_option:action===e};
  };
+ // Visual actionability for a target contained in an owned row whose own
+ // accessibility visibility the caller has already required. A decorative
+ // aria-hidden glyph qualifies; inert, disabled or unpainted targets do not.
+ const tagActionWithinRow=(row,action)=>!!row&&!!action&&action!==row&&row.contains(action)&&
+   chipPainted(action)&&getComputedStyle(action).visibility==='visible'&&
+   !action.closest('[inert],[aria-disabled=true],'+chipForbidden)&&!action.matches(':disabled,[type=submit]');
  const ownedTagRows=(popup,optionSelector=tagRowSelector)=>[...popup.querySelectorAll(optionSelector)];
  const exactTagAddAction=(row,expected)=>{
    const chip=chipParts(row,'+');

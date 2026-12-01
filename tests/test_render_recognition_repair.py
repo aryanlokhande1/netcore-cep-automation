@@ -72,3 +72,31 @@ async def test_unknown_closed_scope_prevents_screenshot_and_ax_names_are_not_ret
     assert result['targets_compared']==1 and result['ax_ignored']==1
     assert 'PRIVATE' not in json.dumps(result)
     assert result['targets'][0]['stable_node_ref'].startswith('node-')
+
+
+async def test_screenshot_does_not_persist_after_dashboard_binding_changes(monkeypatch):
+    from app.config import OriginPolicy
+    from browser import discovery
+    from browser.diagnostics import ScreenshotDiagnostics
+
+    b = browser()
+    b.fixture = True
+    b.policy = OriginPolicy({'http://127.0.0.1:9000'})
+    b.guard.primary_session = 'owned'
+    b.guard.session_states = {'owned': SimpleNamespace(target='target', session='owned', generation=1,
+                                                     document_generation=1, frame_id='frame', loader_id='loader')}
+    b.guard.send = AsyncMock(return_value={'data': 'raw pixels must not be decoded or written'})
+    b.page = SimpleNamespace(evaluate=AsyncMock(return_value={
+        'complete': True, 'animations': False, 'unsupported': False, 'credential': False,
+        'scrollX': 0, 'scrollY': 0, 'width': 120, 'height': 100,
+    }))
+    monkeypatch.setattr(discovery, 'login_page_context',
+                        AsyncMock(return_value={'primary_document_coherent': True, 'expected_host': True}))
+    require_current = AsyncMock(side_effect=[None, RuntimeError('PROTECTED_DASHBOARD_CHANGED')])
+    result = await ScreenshotDiagnostics(b).compare({}, {'inventory_complete': True}, enabled=True,
+                                                    require_current=require_current)
+    assert b.guard.send.await_args.args[0] == 'Page.captureScreenshot'
+    assert require_current.await_count == 2
+    assert result['status'] == 'COMPARISON_UNAVAILABLE'
+    assert result['screenshot_status'] == 'NOT_CAPTURED'
+    assert 'screenshot_reference' not in result and 'raw pixels' not in json.dumps(result)

@@ -127,7 +127,7 @@ def test_teacher_retains_tag_dispatch_and_readback_samples():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['glyph', 'button', 'plain', 'late', 'disappears', 'search_only', 'substring', 'dom', 'presearched', 'native', 'mcp', 'visual'])
+@pytest.mark.parametrize('mode', ['glyph', 'glyph_aria_hidden', 'button', 'plain', 'late', 'disappears', 'search_only', 'substring', 'dom', 'presearched', 'native', 'mcp', 'visual'])
 async def test_tag_target_and_independent_readback_in_chromium(local_browser, mode):
     from datetime import datetime
     from pathlib import Path
@@ -143,7 +143,8 @@ async def test_tag_target_and_independent_readback_in_chromium(local_browser, mo
     route = await browser.page.url()
     await browser.page.evaluate(FIXTURE.replace('PAYLOAD', json.dumps({**payload.model_dump(),
         'custom_tags': mode != 'native', 'glyph_tag': mode not in {'button', 'plain', 'dom'},
-        'child_tag_action': mode == 'button', 'dom_tag': mode in {'dom', 'visual'}})))
+        'child_tag_action': mode == 'button', 'dom_tag': mode in {'dom', 'visual'},
+        'glyph_aria_hidden': mode == 'glyph_aria_hidden'})))
     if mode in {'late', 'disappears', 'search_only', 'substring'}:
         await browser.page.evaluate(r'''(mode=>{
           document.addEventListener('click',event=>{
@@ -216,3 +217,42 @@ async def test_tag_target_and_independent_readback_in_chromium(local_browser, mo
     if mode == 'disappears':
         assert any(row['selected_chip_count'] == 1 for row in history['states'])
         assert history['states'][-1]['selected_chip_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_decorative_glyph_actionability_keeps_row_accessibility_and_ownership(local_browser):
+    from modules.whatsapp.observation import TAG_CHIP_HELPERS
+
+    facts = await local_browser.page.evaluate(r'''(() => {''' + TAG_CHIP_HELPERS + r'''
+      const host = document.createElement('div');
+      document.body.append(host);
+      const row = (glyph, rowAttrs='') => {
+        host.insertAdjacentHTML('beforeend', `<mat-option role="option" ${rowAttrs}
+          style="display:block;width:300px;height:40px"><span>test</span>${glyph}</mat-option>`);
+        const n = host.lastElementChild;
+        return [n, n.querySelector('mat-icon')];
+      };
+      const check = ([n, glyph]) => {
+        const chip = chipParts(n, '+');
+        return {bound: chip.reason, label: chip.label, row_visible: chipVisible(n),
+                target_actionable: chipVisible(n) && tagActionWithinRow(n, chip.glyph || glyph)};
+      };
+      const outside = document.createElement('mat-icon');
+      outside.textContent = 'add';
+      document.body.append(outside);
+      const plain = row('<mat-icon>add</mat-icon>');
+      return {
+        decorative: check(row('<mat-icon aria-hidden="true">add</mat-icon>')),
+        hidden_row: check(row('<mat-icon aria-hidden="true">add</mat-icon>', 'aria-hidden="true"')),
+        inert_glyph: check(row('<mat-icon aria-hidden="true" inert>add</mat-icon>')),
+        invisible_glyph: check(row('<mat-icon aria-hidden="true" style="visibility:hidden">add</mat-icon>')),
+        disabled_glyph: check(row('<mat-icon aria-hidden="true" aria-disabled="true">add</mat-icon>')),
+        outside_row: tagActionWithinRow(plain[0], outside),
+        self_target: tagActionWithinRow(plain[0], plain[0]),
+      };
+    })()''')
+    assert facts['decorative'] == {'bound': 'BOUND', 'label': 'test', 'row_visible': True, 'target_actionable': True}
+    assert facts['hidden_row']['row_visible'] is False and facts['hidden_row']['target_actionable'] is False
+    for case in ('inert_glyph', 'invisible_glyph', 'disabled_glyph'):
+        assert facts[case]['target_actionable'] is False, case
+    assert facts['outside_row'] is False and facts['self_target'] is False

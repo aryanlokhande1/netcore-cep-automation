@@ -35,6 +35,17 @@ PICKER_NAMES = Literal.__getitem__(tuple(key for key, spec in FIELDS.items() if 
 POINTER_FIELDS = Literal.__getitem__(PICKER_NAMES.__args__ + ('google_analytics_tracking',))
 
 
+def autonomous_exhaustion(pending):
+    """Autonomous recovery cannot open assistance. A pending dispatch stays an
+    uncertain write; a confirmed NOT_DISPATCHED exhaustion is a terminal stop
+    for this Doer that remains retry-safe for a fresh authorized iteration."""
+    if pending:
+        return V2Stop('RCS_DISPATCH_OUTCOME_UNVERIFIED', owner='uncertain_write', unsafe=True)
+    stop = V2Stop('RCS_AUTONOMOUS_RECOVERY_EXHAUSTED', owner='recognition', unsafe=False)
+    stop.terminal = True
+    return stop
+
+
 class ObserveArgs(EmptyArguments):
     approach: Literal['dom', 'accessibility', 'visual'] = 'dom'
     focus: FOCUS_NAMES | None = Field(default=None,
@@ -324,8 +335,10 @@ class CampaignTools:
                              'RCS_AUDIENCE_PREREQUISITE_UNVERIFIED')
             result = await handler(**args)
         except Exception as error:
+            terminal = False
             if isinstance(error, V2Stop):
                 code, owner, unsafe = error.code, error.owner, error.unsafe
+                terminal = getattr(error, 'terminal', False) is True
             elif isinstance(error, BaselineStop):
                 code, owner, unsafe = error.code, 'authentication', True
             elif isinstance(error, BrowserBudgetExceeded):
@@ -344,8 +357,9 @@ class CampaignTools:
                                      and code in ('RCS_TARGET_STALE','RCS_SCHEDULE_CONTROLS_NOT_STABLE'))
             if not unsafe and owner == 'recognition' and name != 'advance_rcs' and not safe_schedule_binding:
                 self.failures[signature] = code
-            result = {'ok': False, 'code': code, 'owner': owner, 'terminal': unsafe, 'retry_safe': not unsafe}
-            if unsafe:
+            # A terminal safe stop ends this Doer without claiming uncertainty.
+            result = {'ok': False, 'code': code, 'owner': owner, 'terminal': unsafe or terminal, 'retry_safe': not unsafe}
+            if unsafe or terminal:
                 self.stop = result
         if isinstance(result, list):
             return result
@@ -986,8 +1000,7 @@ class CampaignTools:
         if getattr(self, 'autonomous_mode', False):
             self.event('transition_autonomous_stop', dispatch_status='OUTCOME_UNVERIFIED' if self.pending else 'NOT_DISPATCHED',
                        operator_assistance_permitted=False)
-            raise V2Stop('RCS_DISPATCH_OUTCOME_UNVERIFIED' if self.pending else 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED',
-                         owner='uncertain_write' if self.pending else 'recognition', unsafe=True)
+            raise autonomous_exhaustion(self.pending)
         from browser.operator_console import OperatorConsole
 
         obstruction = self.transition_obstruction or {}

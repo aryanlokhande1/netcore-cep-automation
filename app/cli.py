@@ -46,7 +46,7 @@ async def run(args):
 
         return await run_rcs(args)
     if args.command == 'sms-preflight':
-        from modules.sms.contract import ENGINEERING_CAMPAIGN_NAME, load_sms_payload
+        from modules.sms.contract import ENGINEERING_CAMPAIGN_NAME, SCHEDULE, load_sms_payload
         from modules.sms.preflight import Preflight, verify_future_schedule
         from modules.sms.skill import load_skill
         from modules.whatsapp.workflow import run_human_assisted
@@ -104,8 +104,9 @@ async def run(args):
         if check_only and (not phase2 or not independent_ids):
             raise ConfigurationError('SMS check-only requires through-preview and an independent attempt UUID')
         renewal_check = None
-        from modules.sms.eligibility import prerequisites as sms_prerequisites
-        if check_only or payload and payload.schedule_datetime == '2026-12-01T16:00:00+05:30':
+        from modules.sms.eligibility import PREVIOUS_APPROVED_DIGEST, prerequisites as sms_prerequisites
+        if (check_only or getattr(args, 'autonomous_campaign', False) or digest == PREVIOUS_APPROVED_DIGEST
+                or payload and payload.schedule_datetime == SCHEDULE):
             renewal_check = sms_prerequisites(args.payload, digest, independent_ids)
             if check_only:
                 print(json.dumps(renewal_check, indent=2))
@@ -135,11 +136,41 @@ async def run(args):
             lock = claim.with_suffix('.lock')
             claim_write(lock, {'status': 'SMS_RUN_LOCKED', 'payload_sha256': digest}, 'SMS_CAMPAIGN_ALREADY_IN_PROGRESS')
 
+            def iteration_not_started(number, independent_id, error):
+                # Pre-browser, pre-reservation stop recorded inside the batch lifecycle.
+                code = error.code if isinstance(error, V2Stop) else str(error)
+                owner = getattr(error, 'owner', 'authorization')
+                failure = {'code': code, 'owner': owner, 'unsafe': False, 'category': 'SECURITY_OR_AUTHORIZATION'
+                           if owner in {'authorization', 'authentication'} else 'EXECUTION_STOPPED',
+                           'dispatch_status': 'NOT_DISPATCHED'}
+                print(f'[RESULT] Iteration {number} SMS_ITERATION_NOT_STARTED | {code} | cleanup browser not started',
+                      flush=True)
+                return {'run_id': None, 'status': 'SMS_ITERATION_NOT_STARTED', 'iteration': number,
+                        'independent_attempt_id': str(independent_id) if independent_id else None,
+                        'attempt_reserved': False, 'payload_sha256': digest, 'login_verification': None,
+                        'authentication_verified': False, 'failure': failure,
+                        'dashboard_handoff_evidence': {'failure': failure}, 'cleanup': 'BROWSER_NOT_STARTED',
+                        'artifact_directory': None, 'elapsed_seconds': 0,
+                        **{role + '_usage': {'requests': 0, 'dispatch_ready_requests': 0, 'provider_responses': 0,
+                                             'usage_reported_requests': 0, 'usage_unavailable_requests': 0}
+                           for role in ('login_doer', 'task_doer', 'teacher')}}
+
             async def run_iteration(number):
-                if renewal_check is not None:
-                    sms_prerequisites(args.payload, digest, independent_ids[number - 1:], owned_lock=lock)
-                iteration_schedule = verify_future_schedule(schedule=payload.schedule_datetime)
                 independent_id = independent_ids[number - 1] if independent_ids else None
+                iteration_grant = None
+                try:
+                    if renewal_check is not None:
+                        sms_prerequisites(args.payload, digest, independent_ids[number - 1:], owned_lock=lock)
+                    iteration_schedule = verify_future_schedule(schedule=payload.schedule_datetime)
+                    if getattr(args, 'autonomous_campaign', False):
+                        # Fresh per-iteration grant within the operator's single batch
+                        # ceiling; never renewed. Created before reservation so a
+                        # failure leaves this UUID unused.
+                        from modules.login.autonomous import CampaignLaunchGrant
+                        iteration_grant = CampaignLaunchGrant.from_args(
+                            args, channel='sms', digest=digest, attempt_id=independent_id)
+                except (ConfigurationError, V2Stop) as error:
+                    return iteration_not_started(number, independent_id, error)
                 if independent_id:
                     independent_claim = independent_attempt_claim_path(PRIVATE_STATE, independent_id)
                     claim_write(independent_claim.with_suffix('.reserved'),
@@ -154,9 +185,7 @@ async def run(args):
                 diagnostic.content_diagnostic = content_diagnostic
                 diagnostic.operator_handoff_seconds = operator_handoff_seconds
                 handoff = argparse.Namespace(**vars(args))
-                if getattr(args, 'autonomous_campaign', False):
-                    from modules.login.autonomous import CampaignLaunchGrant
-                    handoff.launch_grant = CampaignLaunchGrant.from_args(args, channel='sms', digest=digest, attempt_id=independent_id)
+                handoff.launch_grant = iteration_grant
                 handoff.dashboard_handoff_only = handoff.operator_confirmed_login = handoff.phase2_sms = True
                 handoff.browser_actions = 800
                 handoff.sms_terminal_progress = True
@@ -251,6 +280,8 @@ async def run(args):
             attempts[-1]['batch_provider_usage'] = batch_usage
             print('[RESULT] Batch provider usage ' + json.dumps(batch_usage), flush=True)
             for attempt in attempts:
+                if not attempt.get('artifact_directory'):
+                    continue  # Not started: no browser, reservation or artifact.
                 artifact = Path(attempt['artifact_directory']) / 'sms-result.json'
                 from modules.sms.skill import _atomic_write
 
@@ -259,7 +290,8 @@ async def run(args):
             print(f'[RESULT] Batch ended after {len(attempts)} of {args.iterations} authorized iterations.', flush=True)
             print('[RESULT] Retry blockers ' + ', '.join(blockers), flush=True)
             expected = 'SMS_CONTENT_DIAGNOSTIC_CAPTURED' if content_diagnostic else 'SMS_PREVIEW_VERIFIED'
-            if not any(attempt['status'] == expected for attempt in attempts) or attempts[-1]['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED':
+            if (not any(attempt['status'] == expected for attempt in attempts)
+                    or attempts[-1]['cleanup'] not in {'CLOSED_AND_PROFILE_REMOVED', 'BROWSER_NOT_STARTED'}):
                 raise SystemExit(1)
             return
 
@@ -541,6 +573,8 @@ def build_parser():
     rcs.add_argument('--accept-test-drafts', action='store_true')
     rcs.add_argument('--independent-attempts', action='store_true')
     rcs.add_argument('--first-iteration', type=int, choices=(1, 2, 3), default=1)
+    rcs.add_argument('--autonomous-login-only', action='store_true',
+                     help='Autonomous Login diagnostic: stop at the independently verified dashboard; no campaign entry')
     sms_preflight = sub.add_parser('sms-preflight', help='Check SMS prerequisites after protected operator-confirmed Login')
     add_console_verbosity(sms_preflight)
     sms_preflight.add_argument('--check-only', action='store_true',

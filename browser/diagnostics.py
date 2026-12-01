@@ -168,7 +168,7 @@ class ScreenshotDiagnostics:
         self.browser=browser
         self.used=False
 
-    async def compare(self,dom,scope,enabled=False,*,campaign_tools=None):
+    async def compare(self,dom,scope,enabled=False,*,campaign_tools=None,require_current=None):
         """Owned, read-only DOM/AX comparison; no names/text enter retained AX data.
 
         Live pixels are persisted only after complete stable redaction coverage.
@@ -259,8 +259,12 @@ class ScreenshotDiagnostics:
                     if not masks.get('complete') or masks.get('animations') or masks.get('unsupported') or masks.get('credential'):
                         result['screenshot_status']='SKIPPED_PRIVACY_UNSTABLE_OR_UNMODELED_RENDER'
                     else:
+                        if require_current is not None:
+                            await require_current()
                         image=await browser.guard.send('Page.captureScreenshot',{'format':'png','captureBeyondViewport':False,
                             'clip':{'x':masks['scrollX'],'y':masks['scrollY'],'width':masks['width'],'height':masks['height'],'scale':1}},session)
+                        if require_current is not None:
+                            await require_current()
                         after_masks=await browser.page.evaluate(_MASK_PROBE.replace('SETTINGS',json.dumps({'origins':origins})))
                         if masks!=after_masks or identity()!=before:raise RuntimeError('RENDER_CAPTURE_CHANGED')
                         from PIL import Image,ImageDraw

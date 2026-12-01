@@ -12,7 +12,8 @@ from modules.sms.contract import load_sms_payload
 from modules.sms.preflight import verify_future_schedule
 
 PAYLOAD_FILE = ROOT / 'modules/sms/payload.json'
-APPROVED_DIGEST = 'aeebe367b8c3ab4ea5e0b304725886ddfb5abc67ef32c4374cbe0aee46f72b7a'
+APPROVED_DIGEST = '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0c7c'
+PREVIOUS_APPROVED_DIGEST = 'aeebe367b8c3ab4ea5e0b304725886ddfb5abc67ef32c4374cbe0aee46f72b7a'
 RENEWAL_FROM = 'ac5fa2839308f569eec35097cd0a6093074c414c76068bdf1a2029961245571d'
 HISTORICAL_ATTEMPT = 'b5e98717-5a2a-410c-847a-1f83d2d45c49'
 
@@ -57,12 +58,12 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
         # Preserve original observer-stop isolation and the authorized fresh draft
         # after a sealed safe Setup tag binding miss. Neither reconciles claims.
         failure = outcome['failure']
-        observer_stop = (failure['owner'] == 'observer'
+        observer_stop = (failure is not None and failure['owner'] == 'observer'
                          and failure['code'] == 'SMS_WRITE_READBACK_MISMATCH'
                          and failure == seal['failure'] == evidence.get('failure'))
         fingerprint = seal.get('failure_fingerprint') or {}
         safe_tag_stop = (
-            expected_digest == APPROVED_DIGEST
+            failure is not None and expected_digest in {APPROVED_DIGEST, PREVIOUS_APPROVED_DIGEST}
             and failure == seal['failure'] == evidence.get('failure')
             and failure.get('owner') == 'recognition'
             and failure.get('code') == 'SMS_STUCK_NO_MEANINGFUL_PROGRESS'
@@ -77,7 +78,21 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             and not any(row.get('field') == 'tag' and (
                 row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True)
                 for row in seal.get('execution', ())))
-        if not (observer_stop or safe_tag_stop):
+        # A settled independent outcome may precede a later explicitly authorized
+        # independent attempt: verified Preview, or a sealed retry-safe stop with
+        # the same eligible owners as record_settled_claim. Neither reconciles the
+        # claim; security, authorization and uncertain outcomes still fail closed.
+        preview_verified = (
+            outcome.get('status') == evidence.get('status') == 'SMS_PREVIEW_VERIFIED'
+            and outcome.get('failure') is None and evidence.get('failure') is None
+            and 'failure' in seal and seal['failure'] is None and seal.get('stage') == 'preview')
+        settled_safe_stop = (
+            failure is not None and failure == seal['failure'] == evidence.get('failure')
+            and failure.get('unsafe') is False and failure.get('owner') in {'model', 'recognition', 'observer'}
+            and not str(failure.get('category', '')).startswith('UNCERTAIN_')
+            and outcome.get('status') == failure.get('code')
+            and not any(row.get('unsafe') is True for row in seal.get('execution', ())))
+        if not (observer_stop or safe_tag_stop or preview_verified or settled_safe_stop):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise ConfigurationError('SMS historical claim/outcome/sealed evidence/cleanup agreement unverified') from None
@@ -116,11 +131,14 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None):
             record = json.loads(record_path.read_bytes())
         except (OSError, ValueError):
             raise ConfigurationError('SMS historical claim or reservation unreadable') from None
-        if (record.get('payload_sha256') == digest
+        historical_digest = record.get('payload_sha256')
+        if (historical_digest in {digest, PREVIOUS_APPROVED_DIGEST}
                 and record.get('campaign_name', payload.campaign_name) == payload.campaign_name):
-            pairs[record_path.stem] = record_path.with_suffix('.json')
-    for claim in pairs.values():
-        historical_link(claim, expected_digest=digest, expected_identity=identity)
+            pair = pairs.setdefault(record_path.stem, (record_path.with_suffix('.json'), historical_digest))
+            if pair[1] != historical_digest:
+                raise ConfigurationError('SMS historical claim and reservation payload grants disagree')
+    for claim, historical_digest in pairs.values():
+        historical_link(claim, expected_digest=historical_digest, expected_identity=identity)
     return {'status': 'SMS_CHECK_PASSED', 'payload_sha256': digest, 'future_schedule': scheduled.isoformat(),
             'independent_attempt_ids': [str(value) for value in ids], 'historical_link': link,
             'attempt_reserved': False, 'live_execution': 'NOT_EXECUTED', 'provider_inference': 'NOT_EXECUTED'}

@@ -9,8 +9,10 @@ class SupervisedLoginCompletionGate(LoginCompletionGate):
     async def abefore_model(self, state, runtime):
         self.login_tools.require_launch_authorization()
         if self.login_tools.supervised_submission_completed():
-            self.login_tools.browser.trace.agent_event('login_doer_yielded_for_confirmation',
-                                                       role='controller')
+            browser = self.login_tools.browser
+            event = ('login_doer_yielded_for_verification' if getattr(browser, 'launch_grant', None) is not None
+                     else 'login_doer_yielded_for_confirmation')
+            browser.trace.agent_event(event, role='controller')
             return {'jump_to': 'end'}
         return None
 

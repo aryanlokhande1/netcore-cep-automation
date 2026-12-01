@@ -5,9 +5,10 @@ param(
     [string]$GrantExpiresAt,
     [switch]$AcceptTestDrafts,
     [switch]$IndependentAttempts,
+    [switch]$LoginOnly,
     [ValidateSet('Compact', 'Normal', 'Verbose')][string]$ConsoleVerbosity = 'Normal',
     [ValidateRange(1, 3)][int]$FirstIteration = 1,
-    [Guid[]]$AttemptId = @('0c197905-ea25-44f4-9785-715074ff7db7')
+    [ValidateCount(1, 3)][Guid[]]$AttemptId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,28 +19,51 @@ if (-not (Test-Path -LiteralPath $python)) {
 }
 $arguments = @('-m', 'app.cli', 'rcs',
     '--payload', (Join-Path $repository 'modules\rcs\payload.json'),
-    '--approve-payload-sha256', 'd1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d',
-    '--first-iteration', [string]$FirstIteration,
+    '--approve-payload-sha256', '6b102144ec2a7bb208b488504880dc662b5ce0f22016d2f59f9477d5f1af38fe',
     '--console-verbosity', $ConsoleVerbosity.ToLowerInvariant())
-foreach ($id in $AttemptId) {
-    $arguments += @('--attempt-id', [string]$id)
-}
-if ($IndependentAttempts) {
-    $arguments += '--independent-attempts'
-}
-if ($Autonomous) {
+if ($LoginOnly) {
+    # Autonomous Login diagnostic: authenticated dashboard only, no campaign entry or attempt UUID.
+    if (-not $Autonomous -or $AttemptId -or $IndependentAttempts -or $AcceptTestDrafts) {
+        throw 'Login-only requires -Autonomous and takes no attempt UUID, independent attempts or test-draft acceptance.'
+    }
     if (-not $GrantExpiresAt) {
         $GrantExpiresAt = [DateTimeOffset]::UtcNow.AddMinutes(15).ToString('o')
     }
-    $arguments += @('--autonomous-campaign', '--launch-tenant', 'bajajfinservmarket', '--launch-expires-at', $GrantExpiresAt)
-}
-if ($Run) {
-    if (-not $AcceptTestDrafts) {
-        throw 'Live RCS requires explicit acceptance of the test draft for every supplied UUID.'
-    }
-    $arguments += @('--authorized-live', '--authorized-inference', '--accept-test-drafts')
+    Write-Host "[GRANT] Login-only expiry ceiling $GrantExpiresAt"
+    $arguments += @('--autonomous-login-only', '--autonomous-campaign', '--launch-tenant', 'bajajfinservmarket',
+        '--launch-expires-at', $GrantExpiresAt)
+    $arguments += $(if ($Run) { @('--authorized-live', '--authorized-inference') } else { '--check-only' })
 } else {
-    $arguments += '--check-only'
+    # Every campaign attempt requires an explicit, distinct, fresh single-use UUID.
+    if (-not $AttemptId) {
+        throw 'Supply one to three fresh RCS attempt UUIDs with -AttemptId.'
+    }
+    if (@($AttemptId | Select-Object -Unique).Count -ne $AttemptId.Count) {
+        throw 'Each RCS iteration requires a distinct fresh attempt UUID.'
+    }
+    $arguments += @('--first-iteration', [string]$FirstIteration)
+    foreach ($id in $AttemptId) {
+        $arguments += @('--attempt-id', [string]$id)
+    }
+    if ($IndependentAttempts) {
+        $arguments += '--independent-attempts'
+    }
+    if ($Autonomous) {
+        if (-not $GrantExpiresAt) {
+            # One explicit batch ceiling: 15 minutes per supplied iteration, never renewed.
+            $GrantExpiresAt = [DateTimeOffset]::UtcNow.AddMinutes(15 * $AttemptId.Count).ToString('o')
+        }
+        Write-Host "[GRANT] Autonomous batch expiry ceiling $GrantExpiresAt for $($AttemptId.Count) iteration(s)"
+        $arguments += @('--autonomous-campaign', '--launch-tenant', 'bajajfinservmarket', '--launch-expires-at', $GrantExpiresAt)
+    }
+    if ($Run) {
+        if (-not $AcceptTestDrafts) {
+            throw 'Live RCS requires explicit acceptance of the test draft for every supplied UUID.'
+        }
+        $arguments += @('--authorized-live', '--authorized-inference', '--accept-test-drafts')
+    } else {
+        $arguments += '--check-only'
+    }
 }
 
 Push-Location -LiteralPath $repository

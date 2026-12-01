@@ -219,7 +219,8 @@ async def test_native_dom_rebind_dispatches_only_once(local_browser,monkeypatch)
     import modules.rcs.schedule_recovery as module
     await browser.page.evaluate('document.getElementById("mode").checked=false')
     obj.payload=json.loads(Path('modules/rcs/payload.json').read_bytes())
-    obj.calendar=SimpleNamespace(settings={'day':1,'hour':16,'minute':0,'months':[]})
+    obj.calendar=SimpleNamespace(settings={'day':int(obj.payload['schedule']['date'][-2:]),
+                                          'hour':16,'minute':0,'months':[]})
     class Console:
         def __init__(self,**kwargs):pass
         async def confirm_sms_handoff(self,*args,done=False,**kwargs):
