@@ -218,11 +218,11 @@ def test_sms_unsettled_or_security_history_still_blocks(tmp_path, case):
 def test_landmark_stop_preserves_named_predicate_map():
     from modules.login.autonomous import LANDMARK_PREDICATES, authentication_stop
     facts = dict.fromkeys(LANDMARK_PREDICATES, True)
-    facts.update(campaigns_link=False, dashboard_ax=None)
+    facts['application_navigation'] = None
     stop = authentication_stop('AUTONOMOUS_AUTHENTICATION_LANDMARKS_INSUFFICIENT', facts, sample=1)
     diagnostic = stop.diagnostic
-    assert diagnostic['failed_predicates'] == ['campaigns_link', 'dashboard_ax']
-    assert diagnostic['predicates']['campaign_name_column'] is True and diagnostic['sample'] == 1
+    assert diagnostic['failed_predicates'] == ['application_navigation']
+    assert diagnostic['predicates']['document_rendered'] is True and diagnostic['sample'] == 1
     assert stop.owner == 'authentication' and stop.unsafe is True
 
 

@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
-from modules.login.discovery import VISIBILITY_HELPERS
 from modules.whatsapp.contract import V2Stop
 
 PREVIEW_SCOPE = 'THROUGH_VERIFIED_PREVIEW'
@@ -79,8 +78,7 @@ class CampaignLaunchGrant:
             raise V2Stop('AUTONOMOUS_LAUNCH_GRANT_BINDING_CHANGED',owner='authorization',unsafe=True)
         await binding.require_current(browser)
 
-LANDMARK_PREDICATES = ('document_rendered', 'campaigns_link', 'campaign_name_column',
-                       'populated_campaign_list', 'dashboard_ax')
+LANDMARK_PREDICATES = ('document_rendered', 'application_navigation')
 
 def authentication_stop(code, predicates, **observed):
     """Stop with sanitized booleans only."""
@@ -92,60 +90,17 @@ def authentication_stop(code, predicates, **observed):
     return error
 
 
-# The visible Campaigns link, Campaign name column and populated list were
-# observed on the protected unified route in the sanitized Campaigns diagnostics.
-# Observe the list's structure without exporting cell contents or page labels.
-LANDMARK_DOM = r'''(settings => {''' + VISIBILITY_HELPERS + r'''
- const eligible=e=>visible(e)&&!e.closest('dialog,[role=dialog],[role=alertdialog],[role=alert],[aria-hidden=true],[inert]');
- const words=s=>s.trim().replace(/\s+/g,' ').toLowerCase();
- const label=e=>words(e.getAttribute('aria-label')||e.getAttribute('title')||e.innerText||'');
- const campaignsLink=[...document.querySelectorAll('a[href]')].some(e=>{
-   if(!eligible(e)||e.closest('[aria-disabled=true]')||e.hasAttribute('download')||
-      !['campaigns','all campaigns'].includes(label(e)))return false;
-   try{
-     const dest=new URL(e.href);
-     return dest.origin===location.origin&&dest.pathname===settings.path&&!dest.search&&!dest.hash;
-   }catch{return false;}
- });
- const tableSelector='table,[role=table],[role=grid],mat-table';
- const tables=[...document.querySelectorAll(tableSelector)].filter(eligible);
- let campaignColumn=false,populatedList=false;
- for(const table of tables){
-   const belongs=e=>e.closest(tableSelector)===table&&eligible(e);
-   if(![...table.querySelectorAll('thead th,[role=columnheader],mat-header-cell')]
-       .some(e=>belongs(e)&&words(e.innerText||'')==='campaign name'))continue;
-   campaignColumn=true;
-   populatedList||=[...table.querySelectorAll('tr,[role=row],mat-row')].some(row=>
-     belongs(row)&&!row.closest('thead')&&
-     !row.querySelector('th,[role=columnheader],mat-header-cell')&&
-     [...row.querySelectorAll('td,[role=cell],[role=gridcell],mat-cell')].some(e=>
-       belongs(e)&&!!words(e.innerText||'')&&
-       !/^(?:loading|no (?:campaigns|results|records|data)|no matching campaigns)\b/.test(words(e.innerText||''))));
- }
- return {document_rendered:document.readyState!=='loading',campaigns_link:campaignsLink,
-         campaign_name_column:campaignColumn,populated_campaign_list:populatedList};
-})(SETTINGS)'''
+async def observe_autonomous_landmarks(browser):
+    """Reobserve the rendered application navigation on the current document."""
+    sample = await browser.readiness_sample()
+    current = sample.get('context') is not None
+    return {
+        'document_rendered': current and sample.get('ready_state') == 'complete',
+        'application_navigation': current and 'NAVIGATION_LANDMARK' in sample.get('shell_landmarks', ()),
+    }
 
 
-async def observe_autonomous_landmarks(browser, binding, dashboard_path):
-    """Return only fixed DOM and AX predicates from the current protected page."""
-    facts = await browser.page.evaluate(LANDMARK_DOM.replace('SETTINGS', json.dumps({'path': dashboard_path})))
-    response = await browser.guard.send('Accessibility.getFullAXTree', {}, binding.session)
-    exposed = [node for node in response.get('nodes', []) if node.get('ignored') is False]
-    link_ax = column_ax = False
-    for node in exposed:
-        role = node.get('role', {}).get('value')
-        if role not in {'link', 'columnheader'}:
-            continue
-        name = ' '.join(str(node.get('name', {}).get('value', '')).casefold().split())
-        link_ax |= role == 'link' and name in {'campaigns', 'all campaigns'}
-        column_ax |= role == 'columnheader' and name == 'campaign name'
-    return {**{key: facts.get(key) is True for key in LANDMARK_PREDICATES[:-1]},
-            'campaigns_link_ax': link_ax, 'campaign_name_column_ax': column_ax,
-            'dashboard_ax': link_ax or column_ax}
-
-
-async def protected_dashboard(browser, binding, grant, dashboard_path, *, sample):
+async def observe_protected_route(browser, binding, grant, dashboard_path, login_paths):
     from browser.discovery import login_page_context
     from modules.whatsapp.browser_baseline import reject_security_negatives
 
@@ -160,33 +115,34 @@ async def protected_dashboard(browser, binding, grant, dashboard_path, *, sample
         'protected_host': parsed.hostname == browser.config.expected_host,
         'https': parsed.scheme == 'https',
         'no_url_credentials': not parsed.username and not parsed.password,
+        'tenant_login_route_allowed': parsed.path in login_paths,
         'tenant_dashboard_route': parsed.path == dashboard_path,
         'primary_document_coherent': before.get('primary_document_coherent') is True,
         'sdk_page_active': before.get('sdk_page_active') is True,
     }
-    if not all(document.values()):
-        raise authentication_stop('AUTONOMOUS_AUTHENTICATION_PROTECTED_TENANT_DOCUMENT_REQUIRED', document, sample=sample)
-    return before, url
+    return (before, url), parsed.path, document
 
 
-async def capture_dashboard_diagnostic(browser, directory, grant, dashboard_path, facts, sample, stable,
-                                       require_current):
-    """Keep the verified route, fixed landmark facts and privacy-filtered pixels."""
+async def capture_dashboard_pixels(browser, grant, require_current):
+    """Use the existing privacy gate on the exact protected dashboard."""
     from browser.diagnostics import ScreenshotDiagnostics
 
     grant.require_unexpired()
     remaining = (grant.expires_at - datetime.now(timezone.utc)).total_seconds()
     try:
         async with asyncio.timeout(min(15, remaining)):
-            pixel_evidence = await ScreenshotDiagnostics(browser).compare(
+            return await ScreenshotDiagnostics(browser).compare(
                 {}, {}, enabled=True, require_current=require_current)
     except TimeoutError:
-        pixel_evidence = {'screenshot_status': 'NOT_CAPTURED_TIMEOUT'}
+        return {'screenshot_status': 'NOT_CAPTURED_TIMEOUT'}
+
+
+def write_dashboard_diagnostic(browser, directory, progression, facts, sample, stable, timed_out, pixel_evidence):
     result = {
-        'route': {'host': browser.config.expected_host, 'path': dashboard_path},
-        'sample': sample, 'landmarks_stable': stable,
-        'landmarks': {key: facts.get(key) is True for key in
-                      (*LANDMARK_PREDICATES, 'campaigns_link_ax', 'campaign_name_column_ax')},
+        'route': progression[-1]['route'], 'route_progression': progression,
+        'sample': sample, 'readiness_timeout': timed_out,
+        'landmarks_observed': bool(facts), 'landmarks_stable': stable,
+        'landmarks': {key: facts.get(key) is True for key in LANDMARK_PREDICATES},
         'screenshot': {key: pixel_evidence[key] for key in
                        ('screenshot_status', 'screenshot_reference', 'screenshot_sha256', 'privacy_coverage')
                        if key in pixel_evidence},
@@ -199,8 +155,10 @@ async def capture_dashboard_diagnostic(browser, directory, grant, dashboard_path
 
 
 async def verify_autonomous_login(browser, binding, grant, *, diagnostic_dir=None):
-    """Wait for stable DOM/AX evidence in the same owned, exact tenant document."""
-    dashboard_path = '/' + grant.tenant + '/admin/index.php/campaign/unified'
+    """Wait for rendered application navigation in the same owned, exact dashboard."""
+    admin_path = '/' + grant.tenant + '/admin/index.php'
+    dashboard_path = admin_path + '/campaign/unified'
+    login_paths = {admin_path, admin_path + '/', dashboard_path}
     timer = asyncio.get_running_loop()
     grant.require_unexpired()
     grant_remaining = (grant.expires_at - datetime.now(timezone.utc)).total_seconds()
@@ -210,6 +168,27 @@ async def verify_autonomous_login(browser, binding, grant, *, diagnostic_dir=Non
     facts = {}
     index = -1
     stable = False
+    progression = []
+    capture = grant.scope == LOGIN_ONLY_SCOPE and diagnostic_dir is not None
+    pixels = {'screenshot_status': 'NOT_CAPTURED'}
+    route_error = 'AUTONOMOUS_AUTHENTICATION_PROTECTED_TENANT_DOCUMENT_REQUIRED'
+
+    async def sample_route():
+        observed, path, predicates = await observe_protected_route(browser, binding, grant, dashboard_path, login_paths)
+        failed = [key for key, value in predicates.items() if value is not True]
+        # Paths outside the approved origin and handful of known routes may
+        # contain private data. Retain only allowlisted paths and fixed facts.
+        scope = ('origin_policy_permits', 'protected_host', 'https', 'no_url_credentials', 'tenant_login_route_allowed')
+        route = {'host': browser.config.expected_host, 'path': path} if all(predicates[key] for key in scope) else None
+        if route is not None and predicates['tenant_dashboard_route']:
+            route['matches_expected_query'] = urlsplit(observed[1]).query == '_smt_c=1'
+        if not progression or (route, predicates) != (progression[-1]['route'], progression[-1]['predicates']):
+            entry = {'sample': index, 'route': route, 'predicates': predicates, 'failed_predicates': failed}
+            progression.append(entry)
+            browser.trace.agent_event('autonomous_login_route', role='observer', **entry)
+        if any(key != 'tenant_dashboard_route' for key in failed):
+            raise authentication_stop(route_error, predicates, sample=index)
+        return observed if not failed else None
 
     def require_same_document(observed):
         if source != observed:
@@ -218,49 +197,61 @@ async def verify_autonomous_login(browser, binding, grant, *, diagnostic_dir=Non
 
     window = asyncio.timeout_at(deadline)
     try:
-        async with window:
-            while True:
-                observed = await protected_dashboard(browser, binding, grant, dashboard_path, sample=index + 1)
-                if source is None:
-                    source = observed
-                require_same_document(observed)
-                current = await observe_autonomous_landmarks(browser, binding, dashboard_path)
-                require_same_document(await protected_dashboard(browser, binding, grant, dashboard_path, sample=index + 1))
-                index += 1
-                facts = current
-                browser.trace.agent_event('autonomous_login_landmarks', role='observer', sample=index, **facts)
-                if all(facts.get(key) is True for key in LANDMARK_PREDICATES):
-                    now = timer.time()
-                    ready_since = now if ready_since is None else ready_since
-                    if now - ready_since >= browser.config.login_stable_seconds:
-                        stable = True
-                        break
-                else:
-                    ready_since = None
-                await asyncio.sleep(browser.config.login_poll_seconds)
-    except TimeoutError:
-        if not window.expired():
-            raise
+        try:
+            async with window:
+                while True:
+                    index += 1
+                    observed = await sample_route()
+                    if observed is None and source is None:
+                        # The owned tenant admin landing can settle into the dashboard.
+                        await asyncio.sleep(browser.config.login_poll_seconds)
+                        continue
+                    if source is None:
+                        source = observed
+                    require_same_document(observed)
+                    current = await observe_autonomous_landmarks(browser)
+                    require_same_document(await sample_route())
+                    facts = current
+                    browser.trace.agent_event('autonomous_login_landmarks', role='observer', sample=index, **facts)
+                    if all(facts.get(key) is True for key in LANDMARK_PREDICATES):
+                        now = timer.time()
+                        ready_since = now if ready_since is None else ready_since
+                        if now - ready_since >= browser.config.login_stable_seconds:
+                            stable = True
+                            break
+                    else:
+                        ready_since = None
+                    await asyncio.sleep(browser.config.login_poll_seconds)
+        except TimeoutError:
+            if not window.expired():
+                raise
 
-    grant.require_unexpired()
-    if grant.scope == LOGIN_ONLY_SCOPE and diagnostic_dir is not None and index >= 0:
-        async def require_current():
-            require_same_document(await protected_dashboard(browser, binding, grant, dashboard_path, sample=index))
+        grant.require_unexpired()
+        if source is None and progression:
+            pixels = {'screenshot_status': 'SKIPPED_DASHBOARD_NOT_REACHED'}
+            raise authentication_stop(route_error, progression[-1]['predicates'],
+                                      sample=index, readiness_timeout=window.expired())
+        if capture and facts:
+            async def require_current():
+                require_same_document(await sample_route())
 
-        async with asyncio.timeout(2):
-            await require_current()
-        await capture_dashboard_diagnostic(browser, diagnostic_dir, grant, dashboard_path, facts, index, stable,
-                                           require_current)
-        async with asyncio.timeout(2):
-            await require_current()
-    if not stable:
-        predicates = {key: facts.get(key) for key in LANDMARK_PREDICATES}
-        if index < 0:
-            predicates['protected_observation_completed'] = False
-        elif all(predicates.values()):
-            predicates['landmarks_stable'] = False
-        raise authentication_stop('AUTONOMOUS_AUTHENTICATION_LANDMARKS_INSUFFICIENT',
-                                  predicates, sample=max(index, 0), readiness_timeout=window.expired())
-    await grant.bind(browser, binding)
-    return {'verification': 'AUTHENTICATED_AND_VERIFIED', 'authentication_verified': True,
-            'method': 'PROTECTED_CAMPAIGN_DASHBOARD_DOM_AX', 'page_context': source[0]}
+            async with asyncio.timeout(2):
+                await require_current()
+            pixels = await capture_dashboard_pixels(browser, grant, require_current)
+            async with asyncio.timeout(2):
+                await require_current()
+        if not stable:
+            predicates = {key: facts.get(key) for key in LANDMARK_PREDICATES}
+            if not facts:
+                predicates['protected_observation_completed'] = False
+            elif all(predicates.values()):
+                predicates['landmarks_stable'] = False
+            raise authentication_stop('AUTONOMOUS_AUTHENTICATION_LANDMARKS_INSUFFICIENT',
+                                      predicates, sample=max(index, 0), readiness_timeout=window.expired())
+        await grant.bind(browser, binding)
+        return {'verification': 'AUTHENTICATED_AND_VERIFIED', 'authentication_verified': True,
+                'method': 'PROTECTED_DASHBOARD_NAVIGATION_DOM', 'page_context': source[0]}
+    finally:
+        if capture and progression:
+            write_dashboard_diagnostic(browser, diagnostic_dir, progression, facts, index, stable, window.expired(),
+                                       pixels)

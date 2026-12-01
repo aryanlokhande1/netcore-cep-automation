@@ -50,18 +50,18 @@ async def test_landmarks_in_actual_local_chromium(monkeypatch):
     import json
     from app.config import Config, OriginPolicy
     from app.trace import Trace
+    from browser.discovery import login_page_context
     from browser.stagehand_client import StagehandClient
     from browser.protected_tabs import bind_confirmed_primary_tab
-    from modules.login.autonomous import LANDMARK_DOM
+    from modules.login.autonomous import observe_autonomous_landmarks
     from evals import local_browser_baseline as local
     from pathlib import Path
     executable=Config.load().executable
     if not Path(executable).is_file():
         pytest.skip('Actual local Chromium unavailable')
     path = '/bajajfinservmarket/admin/index.php/campaign/unified'
-    html = f'''<html><body><div>Campaign workspace</div><div><a href="{path}">Campaigns</a></div>
-       <div><table><thead><tr><th scope="col">Campaign name</th></tr></thead>
-       <tbody><tr><td>Private fixture row</td></tr></tbody></table></div></body></html>'''
+    html = '''<html><body><nav><button>Workspace menu</button></nav>
+       <div>Workspace content is still loading</div></body></html>'''
     monkeypatch.setattr(local,'fixture_html',lambda mode:html)
     trace=Trace()
     with local.fixture_server() as (_,origin):
@@ -71,40 +71,48 @@ async def test_landmarks_in_actual_local_chromium(monkeypatch):
             await browser.start()
             await browser.page.goto(origin+'/regular')
             await local.settled(browser,browser.guard.primary_session)
-            from modules.login.autonomous import observe_autonomous_landmarks
-            semantic = await observe_autonomous_landmarks(browser, NS(session=browser.guard.primary_session), path)
+            binding = bind_confirmed_primary_tab(browser)
+            landing = path.removesuffix('/campaign/unified') + '/'
+            await browser.page.evaluate(f'history.replaceState(null,"",{json.dumps(landing)});true')
+            initial = await login_page_context(browser)
+            assert initial['primary_document_coherent']
+            assert (await browser.page.url()).endswith(landing)
+            await browser.page.evaluate(f'history.replaceState(null,"",{json.dumps(path)});true')
+            await binding.require_current(browser)
+            settled = await login_page_context(browser)
+            assert settled['primary_document_coherent']
+            assert settled['primary_session_alias'] == initial['primary_session_alias']
+            assert settled['page_path_sha256'] != initial['page_path_sha256']
+            semantic = await observe_autonomous_landmarks(browser)
             assert all(semantic[key] is True for key in LANDMARK_PREDICATES)
-            assert semantic['campaigns_link_ax'] and semantic['campaign_name_column_ax']
-            assert 'Private fixture row' not in json.dumps(semantic)
-            await browser.page.evaluate("document.querySelector('tbody td').innerText='Loading campaigns';true")
-            denied = await browser.page.evaluate(LANDMARK_DOM.replace('SETTINGS', json.dumps({'path': path})))
-            assert denied['campaign_name_column'] is True and denied['populated_campaign_list'] is False
-            await browser.page.evaluate("document.querySelector('a').href='/other/admin/index.php/campaign/unified';true")
-            denied = await browser.page.evaluate(LANDMARK_DOM.replace('SETTINGS', json.dumps({'path': path})))
-            assert denied['campaigns_link'] is False
+            assert 'Workspace menu' not in json.dumps(semantic)
+            await browser.page.evaluate("document.querySelector('nav').remove();true")
+            denied = await observe_autonomous_landmarks(browser)
+            assert denied == {'document_rendered': True, 'application_navigation': False}
         finally:
             await browser.close()
     assert trace.cleanup_result=='CLOSED_AND_PROFILE_REMOVED'
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure', [None, *LANDMARK_PREDICATES, 'wrong_tenant_route', 'document_changed', 'challenge'])
+@pytest.mark.parametrize('failure', [None, *LANDMARK_PREDICATES, 'wrong_tenant_route',
+                                    'unreviewed_tenant_route', 'document_changed', 'challenge', 'stale_navigation'])
 async def test_complete_authentication_capability_is_fail_closed(monkeypatch,failure):
     from unittest.mock import AsyncMock, MagicMock
     from modules.login.autonomous import verify_autonomous_login
     from browser import discovery as discovery_module
     import modules.whatsapp.browser_baseline
     grant=CampaignLaunchGrant.from_args(args(),channel='sms',digest='a'*64,attempt_id=uuid4())
-    facts = {key: key != failure for key in LANDMARK_PREDICATES[:-1]}
-    async def evaluate(script):return dict(facts)
-    async def send(method,params,session):
-        if method=='Accessibility.getFullAXTree':
-            return {'nodes': [{'ignored': failure == 'dashboard_ax', 'role': {'value': 'link'},
-                               'name': {'value': 'Campaigns'}}]}
-        raise AssertionError(method)
     url='https://tprappin2r.netcoresmartech.com/bajajfinservmarket/admin/index.php/campaign/unified'
     if failure=='wrong_tenant_route':url=url.replace('bajajfinservmarket','other')
-    browser=NS(page=NS(url=AsyncMock(return_value=url),evaluate=evaluate),policy=NS(permits=lambda url:True),
-        guard=NS(send=send), config=NS(expected_host='tprappin2r.netcoresmartech.com',
+    if failure=='unreviewed_tenant_route':url=url.replace('/campaign/unified','/campaign/private-fixture-path')
+    if failure=='challenge':url=url.replace('/campaign/unified','/')
+    readiness = AsyncMock(return_value={
+        'context': None if failure == 'stale_navigation' else ('owned-document', url),
+        'ready_state': 'interactive' if failure == 'document_rendered' else 'complete',
+        'shell_landmarks': [] if failure == 'application_navigation' else ['NAVIGATION_LANDMARK'],
+    })
+    browser=NS(page=NS(url=AsyncMock(return_value=url)),policy=NS(permits=lambda url:True),
+        readiness_sample=readiness, config=NS(expected_host='tprappin2r.netcoresmartech.com',
             login_ready_seconds=.04, login_poll_seconds=.005, login_stable_seconds=.005),
         trace=NS(agent_event=MagicMock()))
     binding=NS(session='owned',require_current=AsyncMock())
@@ -121,8 +129,17 @@ async def test_complete_authentication_capability_is_fail_closed(monkeypatch,fai
         if failure in LANDMARK_PREDICATES:
             assert error.value.diagnostic['failed_predicates'] == [failure]
             assert error.value.diagnostic['readiness_timeout'] is True
+        if failure == 'stale_navigation':
+            assert error.value.diagnostic['failed_predicates'] == list(LANDMARK_PREDICATES)
         if failure == 'challenge':
             assert browser.trace.agent_event.call_count == 0
+            readiness.assert_not_awaited()
+        if failure in {'wrong_tenant_route', 'unreviewed_tenant_route'}:
+            assert error.value.code == 'AUTONOMOUS_AUTHENTICATION_PROTECTED_TENANT_DOCUMENT_REQUIRED'
+            assert 'tenant_login_route_allowed' in error.value.diagnostic['failed_predicates']
+            assert error.value.diagnostic['sample'] == 0
+            assert 'private-fixture-path' not in repr(browser.trace.agent_event.call_args_list)
+            readiness.assert_not_awaited()
         assert grant._browser is None
     else:
         proof=await verify_autonomous_login(browser,binding,grant)
@@ -144,6 +161,39 @@ async def test_expired_launch_blocks_login_submission_before_broker():
 
 
 @pytest.mark.asyncio
+async def test_expected_dashboard_verifies_with_application_navigation_and_no_campaigns(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from browser import discovery
+    from modules.login import autonomous
+    from modules.whatsapp import browser_baseline
+
+    url = ('https://tprappin2r.netcoresmartech.com'
+           '/bajajfinservmarket/admin/index.php/campaign/unified?_smt_c=1')
+    grant = CampaignLaunchGrant.login_only(args())
+    readiness = AsyncMock(return_value={
+        'context': ('owned-document', url), 'ready_state': 'complete', 'shell': True,
+        'shell_landmarks': ['NAVIGATION_LANDMARK'], 'loading': True,
+    })
+    browser = NS(page=NS(url=AsyncMock(return_value=url), evaluate=AsyncMock(return_value={
+                     'document_rendered': True, 'campaigns_link': False, 'campaign_name_column': False,
+                     'populated_campaign_list': False,
+                 })), guard=NS(send=AsyncMock(return_value={'nodes': []})), readiness_sample=readiness,
+                 policy=NS(permits=lambda _: True), trace=NS(agent_event=Mock()),
+                 config=NS(expected_host='tprappin2r.netcoresmartech.com', login_poll_seconds=.005,
+                           login_stable_seconds=.01, login_ready_seconds=.15))
+    binding = NS(session='owned', require_current=AsyncMock())
+    monkeypatch.setattr(discovery, 'login_page_context', AsyncMock(return_value={
+        'primary_document_coherent': True, 'sdk_page_active': True, 'document_generation': 1}))
+    monkeypatch.setattr(browser_baseline, 'reject_security_negatives', AsyncMock())
+    proof = await autonomous.verify_autonomous_login(browser, binding, grant)
+    assert proof['authentication_verified'] is True
+    assert browser.trace.agent_event.call_args_list[0].kwargs['route']['matches_expected_query'] is True
+    assert readiness.await_count >= 2
+    browser.page.evaluate.assert_not_awaited()
+    browser.guard.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('rendered', [True, False])
 async def test_login_only_records_sanitized_settling_diagnostic(monkeypatch, tmp_path, rendered):
     import json
@@ -154,21 +204,28 @@ async def test_login_only_records_sanitized_settling_diagnostic(monkeypatch, tmp
     from modules.whatsapp import browser_baseline
 
     path = '/bajajfinservmarket/admin/index.php/campaign/unified'
-    url = 'https://tprappin2r.netcoresmartech.com' + path + '?private-fixture-query'
+    landing = '/bajajfinservmarket/admin/index.php/'
+    origin = 'https://tprappin2r.netcoresmartech.com'
+    url = origin + path + '?private-fixture-query'
     grant = CampaignLaunchGrant.login_only(args())
-    browser = NS(page=NS(url=AsyncMock(return_value=url)), policy=NS(permits=lambda _: True),
+    # The exact approved landing first, then the dashboard in the same owned tab.
+    from itertools import chain, repeat
+    urls = chain([origin + landing + '?private-fixture-query'], repeat(url))
+    browser = NS(page=NS(url=AsyncMock(side_effect=urls)), policy=NS(permits=lambda _: True),
                  config=NS(expected_host='tprappin2r.netcoresmartech.com', login_poll_seconds=.005,
                            login_stable_seconds=.01, login_ready_seconds=.15), trace=NS(agent_event=Mock()))
     binding = NS(require_current=AsyncMock())
-    context = {'primary_document_coherent': True, 'sdk_page_active': True, 'document_generation': 1}
-    monkeypatch.setattr(discovery, 'login_page_context', AsyncMock(return_value=context))
+    context = {'primary_document_coherent': True, 'sdk_page_active': True, 'document_generation': 2}
+    contexts = chain([{**context, 'document_generation': 1}], repeat(context))
+    monkeypatch.setattr(discovery, 'login_page_context', AsyncMock(side_effect=contexts))
     monkeypatch.setattr(browser_baseline, 'reject_security_negatives', AsyncMock())
     incomplete = dict.fromkeys(autonomous.LANDMARK_PREDICATES, False)
     ready = dict.fromkeys(autonomous.LANDMARK_PREDICATES, True)
     samples = 0
 
-    async def observe(*_):
+    async def observe(_):
         nonlocal samples
+        assert browser.page.url.await_count >= 2
         samples += 1
         facts = ready if rendered and samples > 1 else incomplete
         return facts
@@ -192,6 +249,48 @@ async def test_login_only_records_sanitized_settling_diagnostic(monkeypatch, tmp
     raw = (tmp_path / 'login-dashboard-diagnostic.json').read_text(encoding='utf-8')
     report = json.loads(raw)
     assert report['route']['path'] == path
+    assert [row['route']['path'] for row in report['route_progression']] == [landing, path]
+    assert report['route_progression'][0]['failed_predicates'] == ['tenant_dashboard_route']
     assert report['landmarks_stable'] is rendered
     assert report['screenshot'] == {'screenshot_status': 'SKIPPED_PRIVACY_SCOPE_UNAVAILABLE'}
     assert 'private' not in raw
+
+
+@pytest.mark.asyncio
+async def test_login_only_times_out_at_tenant_landing_without_landmark_or_pixel_reads(monkeypatch, tmp_path):
+    import json
+    from unittest.mock import AsyncMock, Mock
+    from browser import discovery
+    from browser.diagnostics import ScreenshotDiagnostics
+    from modules.login import autonomous
+    from modules.whatsapp import browser_baseline
+
+    land = '/bajajfinservmarket/admin/index.php/'
+    host = 'tprappin2r.netcoresmartech.com'
+    grant = CampaignLaunchGrant.login_only(args())
+    browser = NS(page=NS(url=AsyncMock(return_value=f'https://{host}{land}#private-fragment')),
+                 policy=NS(permits=lambda _: True), config=NS(expected_host=host, login_poll_seconds=.005,
+                     login_stable_seconds=.01, login_ready_seconds=.08), trace=NS(agent_event=Mock()))
+    binding = NS(require_current=AsyncMock())
+    monkeypatch.setattr(discovery, 'login_page_context', AsyncMock(return_value={
+        'primary_document_coherent': True, 'sdk_page_active': True, 'document_generation': 1}))
+    security = AsyncMock()
+    monkeypatch.setattr(browser_baseline, 'reject_security_negatives', security)
+    landmarks = AsyncMock()
+    pixels = AsyncMock()
+    monkeypatch.setattr(autonomous, 'observe_autonomous_landmarks', landmarks)
+    monkeypatch.setattr(ScreenshotDiagnostics, 'compare', pixels)
+    with pytest.raises(V2Stop, match='AUTONOMOUS_AUTHENTICATION_PROTECTED_TENANT_DOCUMENT_REQUIRED') as error:
+        await autonomous.verify_autonomous_login(browser, binding, grant, diagnostic_dir=tmp_path)
+    assert error.value.diagnostic['readiness_timeout'] is True
+    assert error.value.diagnostic['failed_predicates'] == ['tenant_dashboard_route']
+    assert security.await_count > 1
+    assert grant._browser is None
+    landmarks.assert_not_awaited()
+    pixels.assert_not_awaited()
+    raw = (tmp_path / 'login-dashboard-diagnostic.json').read_text(encoding='utf-8')
+    report = json.loads(raw)
+    assert report['route'] == {'host': host, 'path': land}
+    assert report['route_progression'][0]['failed_predicates'] == ['tenant_dashboard_route']
+    assert report['readiness_timeout'] is True
+    assert 'private-fragment' not in raw

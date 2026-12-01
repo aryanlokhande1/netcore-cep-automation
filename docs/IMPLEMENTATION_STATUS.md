@@ -2,6 +2,26 @@
 
 **Phase 1 complete and accepted. Phase 2 complete and locally verified.** Base commit `0d18567dce7d5f7cc6e4240228ab4302b2477463` plus the Phase 1 working tree is the recovery baseline.
 
+## Autonomous Login application navigation, 1 December 2026
+
+Login-only run `6624e5bc59b74036b0c961b6f01dc3de` reached the owned unified dashboard with all route and document-identity checks passing. Across 53 completed samples, indexed 0–52, the document-rendered predicate passed and the four Campaigns-dependent predicates stayed false. Screenshot capture was skipped because privacy scope was unavailable. The same run’s post-submit readiness trace recorded a rendered `NAVIGATION_LANDMARK` before the independent verification began.
+
+The existing verifier now reobserves that application navigation on the exact protected dashboard and requires a complete document. It uses the existing bounded route settling, ownership and security checks. Login proof is independent of Campaigns rendering or data. The operator’s expected `?_smt_c=1` dashboard URL is accepted, and the route diagnostic records a boolean query match. Seventy-seven focused tests passed, including headed Chromium with application navigation and no campaign list.
+
+### Live Login-only verification
+
+Run `18842437a2794b0388992ae9d9085d7f` finished with `AUTONOMOUS_LOGIN_VERIFIED`, an independent `AUTHENTICATED_AND_VERIFIED` receipt and `CLOSED_AND_PROFILE_REMOVED` cleanup. The active owned tab matched the approved tenant’s unified dashboard and expected query. By sample 2, the rendered document and application navigation were stable. The run submitted credentials once and performed zero campaign actions. The operator reported 26.391 seconds overall, and the workflow receipt recorded 26.360 seconds. Four Login Doer requests used 11,690 input and 173 output tokens for 11,863 total, including 8,544 cached input tokens and zero reasoning tokens. The Campaign Doer and Teacher did not run. The retained receipts are in `outputs/human-assisted/login-whatsapp-18842437a2794b0388992ae9d9085d7f/`.
+
+This is one live verification of autonomous Login-only. Formal three-run graduation remains pending and requires three distinct eligible live campaign runs through independently verified Preview with fresh owned Login, matching approved payload and strategy bytes, observed procedure use, and confirmed cleanup. This Login-only receipt contributes zero qualifying Preview runs.
+
+## Autonomous Login tenant landing, 1 December 2026
+
+Login-only run `98821c09a4e44cc2b5fa862a5eb30bd6` submitted credentials once. The first coherent Login context on the protected host recorded a path SHA-256 that matches `/bajajfinservmarket/admin/index.php/`. The immediate exact-dashboard prerequisite stopped sample 0 with only `tenant_dashboard_route` false. The run captured no subsequent route or authenticated application evidence and confirmed browser cleanup.
+
+The existing verifier now uses the same deadline to observe the authorized admin landing and then verify stable DOM and accessibility evidence on the exact unified dashboard. Expiry, ownership, authorization and security failures still stop immediately. Login-only records changes in allowlisted routes and failed predicates. If the browser stays on the landing route, the result records a readiness timeout and omits dashboard pixels. Whether the live tenant advances from that landing within the window remains unverified.
+
+The focused suite passed 94 tests, including headed Chromium with a coherent same-tab landing-to-dashboard transition. A broader Login check reproduced a pre-existing `mcp_mode` NameError in the isolated WhatsApp v2 gate fixture. This work used local fixtures and no runtime provider requests.
+
 ## Final Phase 1 integration, 1 December 2026
 
 Login-only run `0a910955be0a42c292b410820d9a3c75` retained one submission and `APPLICATION_READY_AUTH_UNVERIFIED` with a navigation landmark. The autonomous verifier sampled the coherent dashboard 136 ms after the submit tool returned and stopped on all seven legacy predicates. Its single sample cannot distinguish later rendering from a markup mismatch. Four earlier sanitized Campaigns diagnostics on the exact dashboard route recorded a Campaigns link, a Campaign name column and ten visible rows after an initial sample without those landmarks. They also recorded no recognized Campaigns heading. The new verifier polls for the observed list indicators and corroborating accessibility evidence while repeatedly checking the owned exact tenant document and security negatives. Login-only saves sanitized predicate and route evidence and requests a redacted screenshot through the existing privacy checks. The live accessibility shape and new Login receipt remain unverified.
