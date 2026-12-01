@@ -1625,6 +1625,44 @@ def generic_campaign_evidence(events, input_cap):
     return [item['row'] for item in rows], omissions
 
 
+def correction_request(packet, proposal, error, location):
+    """A stateless correction: the rejected answer, the exact failure, the permitted citations
+    (a one-line index of each supplied event) and the parent strategy needed for inherited items."""
+    index = [{key: row[key] for key in ('E', 'kind', 'tool', 'field', 'code', 'ok', 'dispatch_status',
+                                        'field_verified', 'approach_label', 'action_part') if row.get(key) is not None}
+             for row in packet['chronological_events']]
+    return {'task': 'Correct the rejected answer below so it passes validation. Return the complete answer '
+                    '(diagnosis, findings and the complete revision), changing only what the error requires.',
+            'validation': {'error': error, 'location': location, 'rules': (
+                'New or changed procedures and new notes cite E aliases from evidence_index; a procedure cites '
+                'at least one event about its field. Unchanged procedures and notes may keep their existing '
+                'references. An uncited sentence must restate a parent note of the same section or the fixed '
+                'contract; otherwise cite evidence or remove it. '
+                'verified_successes cite Observer readbacks. No refs like e12/a447, selectors, URLs or '
+                'unregistered tools.')},
+            'objective': packet['objective'], 'failure': packet['failure'],
+            'registered_tools_by_stage': packet['registered_tool_contracts']['stages'],
+            'parent_strategy': packet['parent_strategy'], 'evidence_index': index,
+            'rejected_answer': proposal}
+
+
+def redact_values(trace, value):
+    """Redact string values only. Strategy documents use 'content' as a stage name, which key-based
+    redaction would erase."""
+    if isinstance(value, dict):
+        return {key: redact_values(trace, item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_values(trace, item) for item in value]
+    return trace.redact_agent(value)
+
+
+def teacher_request_tokens(request, *, schema_tokens, image):
+    """Local estimate of the provider boundary measure: user message, system prompt, strict schema,
+    image allowance and the boundary margin."""
+    return (tokens(canonical(request)) + tokens(GENERIC_TEACHER_PROMPT) + schema_tokens
+            + (1024 if image else 0) + 512 + 600)
+
+
 def _citations(value, resolve):
     if isinstance(value, dict):
         return {key: ([resolve(ref) for ref in item] if key == 'evidence_refs' else _citations(item, resolve))
@@ -1727,16 +1765,26 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
         agent, _ = create_teacher(model, trace, budget, schema=learning.GenericStrategyReview,
                                   prompt_override=GENERIC_TEACHER_PROMPT)
         for number in range(min(3, budget.max_requests - budget.requests)):
-            request = packet if not revisions else {**packet, 'correction': {
-                'error': revisions[-1]['error'], 'valid_aliases': list(aliases),
-                'instruction': 'Revise the structured answer so it passes validation. Keep unsupported guidance out.',
-                'previous_proposal': proposal}}
+            request = (packet if not revisions else correction_request(
+                packet, revisions[-1]['proposal'], revisions[-1]['error'], revisions[-1]['location']))
+            with_image = bool(image_url) and not revisions  # the image was analyzed in round one
+            estimate = teacher_request_tokens(request, schema_tokens=schema_tokens, image=with_image)
+            if revisions and estimate > settings.teacher_input:
+                request = {**request, 'parent_strategy': {key: value for key, value in request['parent_strategy'].items()
+                                                          if key != 'document'}}
+                estimate = teacher_request_tokens(request, schema_tokens=schema_tokens, image=False)
             trace.agent_event('sms_teacher_packet_size', role='teacher', round=number + 1,
-                              packet_tokens=tokens(canonical(request)), image_available=bool(image))
+                              packet_tokens=tokens(canonical(request)), estimated_input_bound=estimate,
+                              input_limit=settings.teacher_input, correction=bool(revisions),
+                              image_available=with_image)
+            if estimate > settings.teacher_input:
+                assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': 'TEACHER_REQUEST_EXCEEDS_INPUT_LIMIT',
+                              'teacher_integration_failure': True}
+                break
             content = [{'type': 'text', 'text': canonical(request)}]
-            if image_url:
+            if with_image:
                 content.append({'type': 'image_url', 'image_url': {'url': image_url, 'detail': 'low'}})
-            proposal = None
+            proposal, location = None, None
             try:
                 with tracing_context(enabled=False):
                     async with asyncio.timeout(90):
@@ -1751,11 +1799,14 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
             except ValidationError as error:
                 detail = [{'location': issue['loc'], 'type': issue['type']} for issue in error.errors(include_input=False)]
             except EvidenceError as error:
-                assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': str(error), 'classification': 'CODE_FIX_REQUIRED'}
+                # A Teacher request/boundary failure is a Teacher integration failure. It is not a
+                # classification of the campaign attempt and says nothing about browser safety.
+                assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': str(error), 'teacher_integration_failure': True}
                 break
             except ValueError as error:
                 code = str(error)
                 detail = code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,100}', code) else type(error).__name__
+                location = getattr(error, 'location', None)
             else:
                 statuses = learning.merge_statuses(parent_document, parent_statuses, exercises,
                                                    document or parent_document)
@@ -1778,27 +1829,45 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                         print(f'[STRATEGY] New working version {update["version"]} {update["content_sha256"]}',
                               flush=True)
                 break
-            revisions.append({'round': number + 1, 'error': detail,
-                              'rejected_structured_response': trace.redact_agent(proposal)})
+            revisions.append({'round': number + 1, 'error': detail, 'location': location, 'proposal': proposal,
+                              'rejected_structured_response': redact_values(trace, proposal)})
             trace.agent_event('sms_teacher_correction', role='teacher', status='VALIDATION_REJECTED',
-                              round=number + 1, error=detail)
-            print(f'[TEACHER] Validation round {number + 1} rejected | {detail}', flush=True)
+                              round=number + 1, error=detail, location=location)
+            print(f'[TEACHER] Validation round {number + 1} rejected | {detail} | {location}', flush=True)
         else:
             assessment = {'status': 'ANALYSIS_REJECTED' if revisions else 'ANALYSIS_UNAVAILABLE',
-                          'error': revisions[-1]['error'] if revisions else 'TEACHER_BUDGET_UNAVAILABLE'}
+                          'error': revisions[-1]['error'] if revisions else 'TEACHER_BUDGET_UNAVAILABLE',
+                          'teacher_integration_failure': not revisions}
     except Exception as error:
         diagnostic = next((row for row in reversed(trace.model_diagnostics) if row.get('role') == 'teacher'), {})
         assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': type(error).__name__,
-                      'code': (diagnostic.get('failure') or {}).get('code')}
+                      'code': (diagnostic.get('failure') or {}).get('code'), 'teacher_integration_failure': True}
+    if not assessment.get('working_strategy'):
+        # Independent exercise outcomes are Observer evidence, not Teacher guidance. Keep them even
+        # when the Teacher answer is unavailable or rejected, as a status-only version of the parent.
+        statuses = learning.merge_statuses(parent_document, parent_statuses, exercises, parent_document)
+        try:
+            update = learning.save_revision(
+                trace, task_digest, parent_document, parent=strategy, statuses=statuses, review_sha256=None,
+                evidence_refs=[ref for row in exercises for ref in (*row['action_refs'], row['readback_ref']) if ref],
+                retired=[], source='OBSERVER_STATUS_UPDATE')
+        except (ValueError, OSError) as error:
+            assessment['status_update'] = str(error) if isinstance(error, ValueError) else type(error).__name__
+        else:
+            if update:
+                assessment.update(working_strategy=update, working_strategy_status='OBSERVER_STATUS_UPDATE')
+                print(f'[STRATEGY] Observer status update {update["version"]} {update["content_sha256"]}', flush=True)
     dispatches = [{'invocation_id': row.get('invocation_id'), 'image_count': row['teacher_image_inputs']}
                   for row in trace.boundary_diagnostics[boundary_start:]
                   if row.get('role') == 'teacher' and row.get('teacher_image_inputs', 0) > 0]
+    revisions = [{key: value for key, value in row.items() if key != 'proposal'} for row in revisions]
     assessment.update(corrections=revisions, procedure_exercises=exercises, evidence_omissions=omissions,
                       screenshot_status=visual['status'], visual_checkpoints=list(captured['crops'].values()),
                       attempt_sha256=captured['attempt_sha256'], provider_image_dispatches=dispatches,
                       teacher_image_provider_requests=len(dispatches),
                       parent_strategy={'version': strategy.metadata['version'], 'sha256': strategy.digest})
-    assessment = trace.redact_agent(assessment)
+    corrections = assessment.pop('corrections')  # already value-redacted; keys such as 'content' are stage names
+    assessment = {**trace.redact_agent(assessment), 'corrections': corrections}
     _atomic_write(directory / 'sms-teacher-review.json', (json.dumps(assessment, indent=2) + '\n').encode('utf-8'))
     trace.teacher_result = assessment['status']
     trace.agent_event('sms_teacher_result', role='teacher', **assessment)

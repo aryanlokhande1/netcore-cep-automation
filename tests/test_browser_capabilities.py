@@ -218,7 +218,7 @@ async def chromium_executor(browser, *, custom_tag=False):
     sms.before_first_write = lambda: claims.append(sms.mutation_count)
     sms.capabilities = BrowserCapabilities(browser, sms)
 
-    async def readback():  # the same Observer surface, read directly without a nested MCP step
+    async def readback(**_settle):  # the same Observer surface, read directly without a nested MCP step
         proof = await sms.readback()
         sms.last_readbacks[sms.stage] = proof
         return {name: ok is True for name, ok in proof['fields'].items()}
@@ -398,4 +398,66 @@ async def test_owned_targets_explain_live_tag_refusal_in_chromium(local_browser)
               if row.get('agent_execution', {}).get('kind') == 'browser_capability']
     refusal = next(event for event in events if event.get('code') == 'SMS_TARGET_NOT_OWNED_BY_PAYLOAD_FIELD')
     assert refusal['owned_targets'] and any(event.get('sample') for event in events)
+    assert claims == [0]
+
+
+AUDIENCE = r'''(wanted => {
+  document.querySelector('[data-action=advance]').click();
+  const main = document.querySelector('main');
+  main.innerHTML = `<h1>Audience</h1><form style="display:grid;gap:8px;justify-items:start">
+    <label><input type="radio" name="mode" checked>Segments/Lists</label>
+    <div><span id="aud-label">Select Lists/Segments</span><span id="aud-value"></span>
+      <div role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="aud-label aud-value"
+        tabindex="0" data-aud="open" style="width:240px;height:30px;border:1px solid"><span
+        class="mat-mdc-select-value"></span></div></div>
+    <button type="button" data-action="advance">Next Step</button></form>
+    <form><label><input type="radio" name="exclude">Exclude</label></form>`;
+  window.audiencePicks = 0;
+  document.addEventListener('click', event => {
+    const action = event.target.closest('[data-aud]')?.dataset.aud;
+    const trigger = document.querySelector('[data-aud=open]');
+    if (action === 'open' && trigger.getAttribute('aria-expanded') === 'false') {
+      trigger.setAttribute('aria-controls', 'aud-list'); trigger.setAttribute('aria-expanded', 'true');
+      document.body.insertAdjacentHTML('beforeend', `<div id="aud-list" role="listbox" class="cdk-overlay-container"
+        style="position:fixed;left:20px;top:220px;width:260px;background:white;z-index:1000;display:grid">
+        <input type="search" placeholder="Search"><mat-option role="option" data-aud="pick" style="height:30px">${wanted}</mat-option>
+        <mat-option role="option" style="height:30px">other_list</mat-option></div>`);
+    }
+    if (action === 'pick') {  // like Material: the value replaces the placeholder cue; the popup stays open
+      window.audiencePicks++;
+      document.querySelector('#aud-value').textContent = wanted;
+      trigger.querySelector('.mat-mdc-select-value').textContent = wanted;
+      event.target.closest('mat-option').setAttribute('aria-selected', 'true');
+    }
+  }, true);
+})'''
+
+
+@pytest.mark.asyncio
+async def test_generic_audience_selection_keeps_the_observer_bound_trigger_in_chromium(local_browser):
+    """Live 8f38db73: after the exact option click the Observer lost the trigger (CONTROL_UNRECOGNIZED)."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(AUDIENCE + '(' + json.dumps(PAYLOAD.include_audience) + ')')
+    sms.stage = 'audience'
+    tools = sms.capabilities
+    seen = await tools.observe()
+    mode = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'audience_type')
+    assert (await tools.click(mode, field='audience_type'))['field_verified'] is True
+    seen = await tools.observe()
+    widget = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'include_audience')
+    opened = await tools.click(widget, field='include_audience', approach='audience-mode-and-include')
+    assert opened['ok'] and not opened['field_verified']
+    seen = await tools.observe()
+    search = next(row['ref'] for row in seen['owned_targets'] if row['part'] == 'search')
+    assert (await tools.type_text(search, PAYLOAD.include_audience, field='include_audience'))['entered_text'] == 'exact_approved'
+    seen = await tools.observe()
+    commit = next(row['ref'] for row in seen['owned_targets'] if row['part'] == 'commit')
+    selected = await tools.click(commit, field='include_audience', approach='audience-mode-and-include')
+    assert selected['field_verified'] is True and selected['field_status']['include_audience'] == 'VERIFIED'
+    assert await browser.page.evaluate('window.audiencePicks') == 1 and not sms.terminal
+    # Root cause: without the retained Observer-bound trigger, the selected picker is no longer recognized.
+    sms.audience_readback_target = None
+    facts, _ = await sms.snapshot()
+    assert not facts['fields']['include_audience'].get('selector')
     assert claims == [0]

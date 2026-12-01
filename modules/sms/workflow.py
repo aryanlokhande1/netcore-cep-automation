@@ -1176,6 +1176,12 @@ def campaign_login_authorized(attempt):
             and attempt.get('authentication_verified') is True)
 
 
+def teacher_guidance(teacher):
+    """A validated Teacher-authored strategy version (an Observer status-only update is not guidance)."""
+    update = teacher.get('working_strategy') or {}
+    return update.get('status') == 'VALIDATED_FOR_USE' and update.get('source') != 'OBSERVER_STATUS_UPDATE'
+
+
 async def run_learning_iterations(run_iteration, max_iterations, *, independent_batch=False, repeatability=False):
     limit = 5 if independent_batch else 3
     if type(max_iterations) is not int or not 1 <= max_iterations <= limit:
@@ -1203,7 +1209,7 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
             preceding_strategy = (prior.get('loaded_strategy') or {}).get('sha256')
             unchanged_blocker = (failure.get('category') == 'STUCK' and fingerprint and
                                  fingerprint == previous_fingerprint and strategy and strategy == preceding_strategy
-                                 and (teacher.get('working_strategy') or {}).get('status') != 'VALIDATED_FOR_USE')
+                                 and not teacher_guidance(teacher))
             conditions = {
                 'ITERATION_LIMIT_REACHED': len(attempts) + 1 >= max_iterations,
                 'REPEATED_UNCHANGED_BLOCKER': not repeatability and bool(unchanged_blocker),
@@ -1240,11 +1246,13 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
                 'CODE_FIX_REQUIRED': not preview and (failure.get('category') == 'CODE_FIX_REQUIRED'
                     or teacher.get('classification') == 'CODE_FIX_REQUIRED'),
                 'FAILURE_OWNER_NOT_ELIGIBLE': not preview and failure.get('owner') not in {'model', 'recognition', 'observer'},
-                'NO_VALIDATED_WORKING_STRATEGY': (not preview and
-                    (teacher.get('working_strategy') or {}).get('status') != 'VALIDATED_FOR_USE'),
+                'NO_VALIDATED_WORKING_STRATEGY': not preview and not teacher_guidance(teacher),
             }
             blockers = [reason for reason, failed in conditions.items() if failed]
-        last['iteration_retry'] = {'eligible': not blockers, 'blockers': blockers}
+        # A Teacher request or validation failure is reported on its own; it is neither a code-fix
+        # classification of the attempt nor evidence about browser mutation safety.
+        last['iteration_retry'] = {'eligible': not blockers, 'blockers': blockers,
+                                   'teacher_integration_failure': teacher.get('teacher_integration_failure') is True}
         return {'attempts': [*attempts, last]}
 
     def next_step(state):

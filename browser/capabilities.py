@@ -1008,17 +1008,29 @@ class BrowserCapabilities:
         failed_approach = False
         if field is not None:
             fields = await self.channel.capability_readback()
+            settled = False
+            commit = writes and check['part'] == 'commit' and key not in {'Tab', 'Shift+Tab', 'Escape'}
+            if commit and fields.get(field) is not True and changed:
+                # Bounded read-only settling: re-read the independent Observer until the field verifies
+                # or the window ends. Nothing is re-dispatched.
+                fields = await self.channel.capability_readback(settle_field=field)
+                settled = True
             result.update(field=field, field_verified=fields.get(field) is True, verified_fields=fields)
             status = self.field_status()
             if status:
                 result['field_status'] = status
             if fields.get(field) is True:
                 self.ledger.pop((self.channel.stage, field), None)
-            elif writes and check['part'] == 'commit' and key not in {'Tab', 'Shift+Tab', 'Escape'}:
+            elif commit:
                 if changed or field not in fields:
+                    # Still uncertain: stop. The predicate says whether the Observer recognized the
+                    # control and saw another value, or could no longer recognize the control at all.
+                    unrecognized = (status or {}).get(field) == 'CONTROL_UNRECOGNIZED'
                     self.event(tool, ok=False, dispatch_status='OUTCOME_UNVERIFIED', field=field,
-                               approach=method, effective_target=effective)
-                    raise V2Stop(self.code('WRITE_READBACK_MISMATCH'), owner='observer', unsafe=True)
+                               approach=method, effective_target=effective, field_status=status,
+                               settled_readback=settled)
+                    raise V2Stop(self.code('WRITE_READBACK_CONTROL_UNRECOGNIZED' if unrecognized
+                                           else 'WRITE_READBACK_MISMATCH'), owner='observer', unsafe=True)
                 self.begin_attempt(field, method)
                 self.record_attempt(field, method, {'tool': tool, 'target': effective})
                 failed_approach = True

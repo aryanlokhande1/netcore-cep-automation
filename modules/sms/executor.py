@@ -3004,6 +3004,8 @@ class SMSExecutor:
         widget = state.get('widget')
         targets = {}
         pending = []
+        # The Observer-bound control behind this write; see capability_dispatch.
+        self.capability_bound_controls = {**getattr(self, 'capability_bound_controls', {}), field: state.get('selector')}
 
         def add(binding, part='widget', values=None):
             selector = binding.get('selector') if isinstance(binding, dict) else binding
@@ -3101,6 +3103,12 @@ class SMSExecutor:
         """Claim-guarded generic dispatch; the protected document and route are rechecked afterwards."""
         document = await self.protect()
         operation = await prepare()
+        trigger = getattr(self, 'capability_bound_controls', {}).get(field) if field == 'include_audience' else None
+        if trigger:
+            # A selection replaces the picker's placeholder cue with the chosen value. Retain the exact
+            # Observer-bound trigger (selector, document, node identity) so independent readback still
+            # binds it afterwards, exactly as the composed audience selection does.
+            self.audience_readback_target = (trigger, document, await observed_node(self.browser, trigger))
         self.generic_dispatch = {'field': field, 'action': tool, 'sub_operation': interaction,
                                  'dispatch_status': 'OUTCOME_UNVERIFIED'}
         await self.write(operation, interaction=interaction)
@@ -3115,10 +3123,10 @@ class SMSExecutor:
         self.generic_dispatch = None
         self.last_blocker = None
 
-    async def capability_readback(self):
+    async def capability_readback(self, *, settle_field=None):
         from modules.sms.workflow import record_campaign_readback
 
-        proof = await record_campaign_readback(self)
+        proof = await record_campaign_readback(self, settle_field=settle_field)
         return ({name: ok is True for name, ok in proof['fields'].items()}
                 if proof['stage'] == self.stage and proof.get('stage_visible') is True else {})
 

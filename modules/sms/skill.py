@@ -304,7 +304,7 @@ def record_strategy_loaded(strategy, trace, *, root=STRATEGY_ROOT):
     from learning.skill_storage.registry import SkillStore
 
     if strategy.metadata['version'] == 'baseline' or strategy.metadata.get('source') in {
-            'GENERIC_CATALOG_BASELINE', 'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'}:
+            'GENERIC_CATALOG_BASELINE', 'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE'}:
         return
     store = SkillStore(root)
     row = {'state': 'LOADED', 'run_id': trace.run_id, 'strategy_sha256': strategy.digest}
@@ -505,7 +505,9 @@ def graduation_summary(attempt, *, root=STRATEGY_ROOT):
     version = strategy.get('version')
     if not version or version == 'baseline':
         return {'state': 'NO_CANDIDATE', 'required': 3, 'verified_runs': 0}
-    generic = strategy.get('source') in {'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'}
+    from modules.sms.learning import SOURCES as GENERIC_SOURCES
+
+    generic = strategy.get('source') in GENERIC_SOURCES
     if generic:
         from modules.sms.learning import generic_root, receipt_folder
 

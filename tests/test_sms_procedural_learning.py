@@ -208,6 +208,11 @@ def test_teacher_evidence_from_the_live_run_keeps_the_causal_refusal_under_a_tig
     assert omissions['context_events_removed'] > 0 and omissions['causal_events_retained'] >= 8
 
 
+def rows_of(packet):
+    # A first request carries the evidence; a correction carries its compact one-line index.
+    return packet.get('chronological_events') or packet['evidence_index']
+
+
 def fake_teacher(monkeypatch, responses):
     from modules.sms import review
 
@@ -232,7 +237,7 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
     strategy = learning.load_generic_strategy(root=tmp_path)
 
     def alias_of(packet, ref):
-        return next(row['E'] for row in packet['chronological_events'] if row.get('E') and row.get('code') == ref)
+        return next(row['E'] for row in rows_of(packet) if row.get('E') and row.get('code') == ref)
 
     def invalid(packet):  # cites an expired ref: rejected, corrected in round two
         document = packet['parent_strategy']['document']
@@ -250,7 +255,7 @@ def test_generic_teacher_produces_a_validated_revision_the_next_doer_loads(tmp_p
             'steps': [{'tool': 'browser_inspect', 'instruction': 'Inspect the combobox and compare its text with the approved tag.'},
                       {'tool': 'browser_click', 'instruction': 'Click the commit ref listed in the refusal owned_targets with field=tag.'}],
             'verify': 'field_verified true for tag.', 'evidence_refs': [refusal]})
-        readback = next(row['E'] for row in packet['chronological_events'] if row.get('kind') == 'sms_stage_readback')
+        readback = next(row['E'] for row in rows_of(packet) if row.get('kind') == 'sms_stage_readback')
         return {'diagnosis': 'The Doer clicked an unowned accessibility option.', 'classification': 'MODEL_STRATEGY',
                 'evidence_refs': [refusal], 'verified_successes': [{'summary': 'Campaign name verified.',
                                                                     'evidence_refs': [readback]}],
@@ -285,7 +290,7 @@ def test_generic_teacher_rejects_success_claims_without_observer_readback(tmp_pa
     strategy = learning.load_generic_strategy(root=tmp_path)
 
     def claim(packet):
-        refusal = next(row['E'] for row in packet['chronological_events'] if row.get('ok') is False)
+        refusal = next(row['E'] for row in rows_of(packet) if row.get('ok') is False)
         return {'diagnosis': 'x', 'classification': 'MODEL_STRATEGY', 'evidence_refs': [refusal],
                 'verified_successes': [{'summary': 'Tag selected.', 'evidence_refs': [refusal]}],
                 'observed_failures': [], 'capability_defects': [], 'revision': None, 'retired': []}
@@ -312,3 +317,136 @@ def test_generic_graduation_counts_only_live_preview_receipts(tmp_path):
                    'loaded_skill': {'sha256': 's'}, 'guidance_application': {'exercises': []}}}
     summary = graduation_summary(attempt, root=tmp_path)
     assert summary['state'] == 'PENDING_LIVE_EVIDENCE' and summary['verified_runs'] == 0
+
+
+RUN2 = '8f38db7323be4e3fa00ba9672d290ba4'
+LIVE2 = Path('outputs/human-assisted') / f'login-whatsapp-{RUN2}'
+
+
+def live2():
+    if not (LIVE2 / 'sms-attempt-evidence.json').exists():
+        pytest.skip('retained live evidence is not present in this checkout')
+    events = [json.loads(line) for line in (LIVE2 / 'terminal-events.jsonl').read_text(encoding='utf-8').splitlines()]
+    result = json.loads((LIVE2 / 'sms-result.json').read_text(encoding='utf-8'))
+    sealed = json.loads((LIVE2 / 'sms-attempt-evidence.json').read_text(encoding='utf-8'))
+    return events, result, sealed
+
+
+def test_live_rejected_note_was_inherited_guidance_and_only_a_true_addition_still_needs_evidence():
+    from modules.sms import review
+
+    events, result, _ = live2()
+    aliases = next(e for e in events if e.get('kind') == 'sms_teacher_evidence_prepared')['evidence_alias_map']
+    rows = [row for row in review.generic_campaign_evidence(events, 10 ** 6)[0] if row['id'] in set(aliases.values())]
+    proposal = json.loads((LIVE2 / 'sms-teacher-review.json').read_text())['corrections'][0]['rejected_structured_response']
+    seed = json.loads(learning.SEED_PATH.read_bytes())
+    # Key-based redaction erased this stage's notes in the stored copy (now stored value-redacted).
+    proposal['revision']['stage_notes']['content'] = seed['document']['stage_notes']['content']
+    arguments = dict(parent_document=learning.validate_document(seed['document']),
+                     parent_statuses=seed['procedure_status'], catalog_names=None, approved=('agent_test',),
+                     exercises=result['dashboard_handoff_evidence']['guidance_application']['exercises'],
+                     failure=result['failure'])
+    with pytest.raises(ValueError, match='NOTE_EVIDENCE_MISSING') as error:
+        review.validate_generic_review(learning.GenericStrategyReview.model_validate(proposal), aliases, rows, **arguments)
+    # The paraphrased Audience stage note and the restated contract boundary no longer fail; the
+    # remaining failure is an appended uncited sentence.
+    assert error.value.location == 'expected_observations[0]'
+    observation = proposal['revision']['expected_observations'][0]
+    observation['text'] = observation['text'].split(' Re-discover')[0]
+    data, classification, document = review.validate_generic_review(
+        learning.GenericStrategyReview.model_validate(proposal), aliases, rows, **arguments)
+    assert classification == proposal['classification'] == 'UI_EVIDENCE_GAP'
+    assert 'setup-tag-owned-option' in {p['id'] for p in document['procedures']}
+
+
+def test_uncited_new_guidance_is_still_rejected():
+    parent = seed_document()
+    document = copy.deepcopy(parent)
+    document['dos'].append({'text': 'Press Enter twice in the audience search to select faster.', 'evidence_refs': []})
+    with pytest.raises(ValueError, match='NOTE_EVIDENCE_MISSING'):
+        learning.validate_revision(document, parent, {}, [], exercises=[], events_by_id={})
+
+
+def test_teacher_correction_is_compact_bounded_and_still_activates_a_complete_strategy(tmp_path, monkeypatch):
+    from modules.sms import review
+
+    events, result, sealed = live2()
+    monkeypatch.setattr(learning, 'STRATEGY_ROOT', tmp_path)
+    strategy = learning.load_generic_strategy(root=tmp_path)
+    catalogs = {row['stage']: row['tools'] for row in sealed['model_tool_catalogs']}
+    exercises = result['dashboard_handoff_evidence']['guidance_application']['exercises']
+
+    def answer(packet, cite):
+        document = copy.deepcopy(packet['parent_strategy'].get('document') or seed_document())
+        refusal = next(row['E'] for row in rows_of(packet) if row.get('field') == 'include_audience'
+                       and row.get('ok') is False)
+        document['recovery'].append({'text': 'After an outcome-unverified audience click, gather fresh evidence and stop.',
+                                     'evidence_refs': [refusal] if cite else []})
+        return {'diagnosis': 'Audience readback lost the trigger.', 'classification': 'CODE_FIX_REQUIRED',
+                'evidence_refs': [refusal], 'verified_successes': [], 'observed_failures': [
+                    {'summary': 'Outcome unverified.', 'evidence_refs': [refusal]}],
+                'capability_defects': [{'summary': 'Observer lost the trigger after selection.',
+                                        'evidence_refs': [refusal]}], 'revision': document, 'retired': []}
+
+    calls = fake_teacher(monkeypatch, [lambda packet: answer(packet, False), lambda packet: answer(packet, True)])
+    value = trace()
+    captured = {'events': events, 'observations': sealed['observer'], 'catalogs': catalogs, 'payload': {},
+                'exercises': exercises, 'crops': {}, 'stage': 'audience', 'attempt_sha256': 'x' * 64}
+    assessment = asyncio.run(review.review_generic_campaign(
+        value, SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest='t', strategy=strategy,
+        failure=result['failure'], captured=captured))
+    sizes = [row['agent_execution'] for row in value.events
+             if row.get('agent_execution', {}).get('kind') == 'sms_teacher_packet_size']
+    assert len(calls) == 2 and 'evidence_index' in calls[1] and 'chronological_events' not in calls[1]
+    assert calls[1]['validation']['location'] == 'recovery[2]'
+    assert all(size['estimated_input_bound'] <= 24000 for size in sizes)
+    assert sizes[1]['packet_tokens'] < sizes[0]['packet_tokens']
+    assert assessment['working_strategy_status'] == 'VALIDATED_FOR_USE'
+    following = learning.load_generic_strategy(root=tmp_path)
+    statuses = {row['id']: row['status'] for row in following.metadata['procedures']}
+    assert statuses['setup-tag-owned-option'] == 'verified' and statuses['audience-mode-and-include'] == 'failed'
+    stored = json.loads((tmp_path / 'sms-teacher-review.json').read_text())
+    assert stored['corrections'][0]['rejected_structured_response']['revision']['stage_notes']['content']
+
+
+def test_teacher_failure_keeps_observer_verified_procedures_and_is_not_a_code_fix(tmp_path, monkeypatch):
+    from deep_agents.review_contract import EvidenceError
+    from modules.sms import review
+    from modules.sms.workflow import run_learning_iterations
+
+    events, result, sealed = live2()
+    monkeypatch.setattr(learning, 'STRATEGY_ROOT', tmp_path)
+    strategy = learning.load_generic_strategy(root=tmp_path)
+
+    def boundary(_packet):
+        raise EvidenceError('TEACHER_INPUT_BOUND_EXCEEDS_CAP')
+
+    fake_teacher(monkeypatch, [boundary])
+    captured = {'events': events, 'observations': sealed['observer'], 'catalogs': {}, 'payload': {},
+                'exercises': result['dashboard_handoff_evidence']['guidance_application']['exercises'],
+                'crops': {}, 'stage': 'audience', 'attempt_sha256': 'x' * 64}
+    assessment = asyncio.run(review.review_generic_campaign(
+        trace(), SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest='t', strategy=strategy,
+        failure=result['failure'], captured=captured))
+    assert assessment['teacher_integration_failure'] is True and 'classification' not in assessment
+    assert assessment['working_strategy']['source'] == 'OBSERVER_STATUS_UPDATE'
+    following = learning.load_generic_strategy(root=tmp_path)
+    statuses = {row['id']: row['status'] for row in following.metadata['procedures']}
+    assert statuses['setup-campaign-name-fill'] == statuses['setup-tag-owned-option'] == 'verified'
+    assert following.metadata['source'] == 'OBSERVER_STATUS_UPDATE'
+
+    # Retry decision: the isolated observer stop with a preserved claim stays eligible; the Teacher
+    # integration failure is reported separately instead of becoming a CODE_FIX_REQUIRED blocker.
+    first = copy.deepcopy(result)
+    first['dashboard_handoff_evidence']['teacher_review'] = assessment
+    runs = []
+
+    async def iteration(number):
+        runs.append(number)
+        return first if number == 1 else {'status': 'SMS_PREVIEW_VERIFIED', 'dashboard_handoff_evidence': {}}
+
+    attempts = asyncio.run(run_learning_iterations(iteration, 2, independent_batch=True))
+    assert runs == [1, 2] and attempts[0]['iteration_retry'] == {
+        'eligible': True, 'blockers': [], 'teacher_integration_failure': True}

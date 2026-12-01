@@ -1,5 +1,23 @@
 # Implementation status
 
+## Live Audience and Teacher integration correction, 1 December 2026
+
+Status: implemented and locally verified, including actual local Chromium. There has been no live retest and no paid inference. The evidence is live run `8f38db7323be4e3fa00ba9672d290ba4` (Setup verified; Audience type verified; stopped on `include_audience`).
+
+Root causes established from the retained evidence:
+1. **Audience selection was an Observer recognition loss after a correct interaction.** Before the click, the Observer bound the picker trigger (`trigger_bound`, `search_exact`, exact owned option). The click went to that owned commit option. The readback 300 ms later no longer bound the trigger (`checked_form_exact_list_count` went from 1 to 0, `bound_controls` dropped `include_audience`). The trigger is bound by its "Lists/Segments" placeholder cue, which a selection replaces. The composed audience path retains the Observer-bound trigger before selection (`audience_readback_target`); generic dispatch did not.
+2. **The Teacher note rejection came from the validator.** The rejected note was `stage_notes.audience[0]`, an uncited paraphrase (similarity 0.88) of an uncited seed note. The proposal also restated the fixed contract boundary in `donts`. Only exact text counted as inherited. One further note appended a genuinely uncited sentence (`expected_observations[0]`), which still requires evidence. The stored proposal had also lost its `content` stage notes, because key-based redaction treats `content` as a secret key.
+3. **The correction round exceeded the input cap.** Round two re-sent the full 17,576-token packet plus the full rejected proposal: 20,626 tokens, and 24,539 at the model boundary against a 24,000 cap.
+4. **The retry gate treated a Teacher failure as a code defect.** The boundary failure was recorded as `classification: CODE_FIX_REQUIRED`, which blocked the batch. Exercise outcomes (tag verified) were kept only in the seed journal.
+
+Changes:
+- **Generic dispatch.** Generic `include_audience` dispatch retains the Observer-bound trigger, using the existing mechanism.
+- **Readback after a commit.** An unverified commit gets one bounded, read-only, settled Observer readback; nothing is re-dispatched. If it is still unverified, the attempt stops with `SMS_WRITE_READBACK_CONTROL_UNRECOGNIZED` or `SMS_WRITE_READBACK_MISMATCH`.
+- **Note validation.** An uncited note is accepted only when it restates inherited guidance of the same section or the fixed rendered contract. Errors name the exact location. Proposals are stored with value-only redaction.
+- **Teacher corrections.** Corrections are compact and stateless: the rejected answer, error and location, a one-line evidence index, the parent strategy and the stage tool names. Every request is estimated against the input limit before it is sent.
+- **Teacher integration failures.** These are reported as `teacher_integration_failure` and never as a campaign classification.
+- **Status continuity.** Observer-established procedure statuses are saved as an `OBSERVER_STATUS_UPDATE` version when no Teacher revision is activated. That version does not count as Teacher guidance for retries.
+
 ## Observer and Teacher procedural learning loop, 1 December 2026
 
 Status: implemented and locally verified. There has been no live retest and no paid inference. The evidence is live run `921fef8af27a4641831c54f76976c943`.

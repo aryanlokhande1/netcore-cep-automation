@@ -31,7 +31,8 @@ SEED_PATH = SKILL_PATH.with_name('strategy.generic.json')
 SEED_RENDERED_PATH = SKILL_PATH.with_name('strategy.generic.md')
 SEED_VERSION = 'generic-seed-v2'
 SEED_SHA256 = 'e6b2ffc8c2348631ca0a8eb6d3ae1fd2ab3dc4058a468dcc80af6c0a5df39a6a'
-SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION'})
+SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE'})
+REVISION_SOURCES = SOURCES - {'GENERIC_SEED'}
 STAGE_NAMES = ('setup', 'audience', 'content', 'schedule', 'preview')
 CHANNEL_TOOLS = frozenset({'open_sms_campaign', 'observe_sms_stage', 'advance_sms_stage'})
 MAX_STRATEGY_BYTES = 24000
@@ -272,6 +273,10 @@ def validate_revision(document, parent_document, parent_statuses, retired, *, ex
     evidence concerns their field); unchanged items may keep historical references.
     """
     document = validate_document(document, catalog_names=catalog_names, approved=approved)
+    historical = set(historical) | {ref for procedure in (parent_document or {}).get('procedures', ())
+                                    for ref in procedure['evidence_refs']}
+    historical |= {ref for _section, _location, item in _located_notes(parent_document or {})
+                   for ref in item['evidence_refs']}
     statuses = merge_statuses(parent_document, parent_statuses, exercises, {'procedures': (
         parent_document or {}).get('procedures', [])})
     current = {procedure['id']: procedure for procedure in document['procedures']}
@@ -287,26 +292,102 @@ def validate_revision(document, parent_document, parent_statuses, retired, *, ex
         if not row or not any(event.get('approach_label') == procedure['id'] and (
                 event.get('ok') is False or event.get('failed_approach') or event.get('field_verified') is False)
                 for event in exercised):
-            raise ValueError('SMS_STRATEGY_VERIFIED_PROCEDURE_DROPPED_WITHOUT_FAILURE_EVIDENCE')
+            raise StrategyValidationError('SMS_STRATEGY_VERIFIED_PROCEDURE_DROPPED_WITHOUT_FAILURE_EVIDENCE',
+                                          'procedures ' + procedure['id'])
     prior = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
-    for procedure in document['procedures']:
+    for index, procedure in enumerate(document['procedures']):
         if prior.get(procedure['id']) == _identity(procedure):
             continue
+        location = f'procedures[{index}] {procedure["id"]}'
         if any(ref not in events_by_id and ref not in historical for ref in procedure['evidence_refs']):
-            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING')
+            raise StrategyValidationError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING', location)
         cited = [events_by_id[ref] for ref in procedure['evidence_refs'] if ref in events_by_id]
         if not cited:
-            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING')
+            raise StrategyValidationError('SMS_STRATEGY_PROCEDURE_EVIDENCE_MISSING', location)
         if procedure['field'] and not any(procedure['field'] in json.dumps(event) for event in cited):
-            raise ValueError('SMS_STRATEGY_PROCEDURE_EVIDENCE_UNRELATED_TO_FIELD')
-    old_notes = {item['text'] for value in _notes(parent_document or {}) for item in value}
-    for value in _notes(document):
-        for item in value:
-            if item['text'] not in old_notes and not (
-                    item['evidence_refs'] and all(ref in events_by_id or ref in historical
-                                                  for ref in item['evidence_refs'])):
-                raise ValueError('SMS_STRATEGY_NOTE_EVIDENCE_MISSING')
+            raise StrategyValidationError('SMS_STRATEGY_PROCEDURE_EVIDENCE_UNRELATED_TO_FIELD', location)
+    parent_sections = {}
+    for section, _location, item in _located_notes(parent_document or {}):
+        parent_sections.setdefault(section, []).append(item['text'])
+    for section, location, item in _located_notes(document):
+        inherited = parent_sections.get(section, ())
+        if item['text'] in inherited:
+            continue  # unchanged inherited guidance keeps its existing references
+        cited = bool(item['evidence_refs']) and all(ref in events_by_id or ref in historical
+                                                    for ref in item['evidence_refs'])
+        if item['evidence_refs'] and not cited:
+            raise StrategyValidationError('SMS_STRATEGY_NOTE_EVIDENCE_INVALID', location)
+        if not cited and not supported_without_citation(item['text'], inherited):
+            raise StrategyValidationError('SMS_STRATEGY_NOTE_EVIDENCE_MISSING', location)
     return document
+
+
+class StrategyValidationError(ValueError):
+    """A validation code (``str(error)``) with the exact location of the offending item."""
+
+    def __init__(self, code, location=None):
+        super().__init__(code)
+        self.location = location
+
+
+_IDENTIFIER = re.compile(r'\b[a-z]+_[a-z_]+\b')
+
+
+def restates(text, inherited):
+    """An uncited note may reword inherited guidance of the same section, adding no new identifiers.
+
+    New learned guidance still needs citations; this only stops a faithful paraphrase of an existing
+    (often contract-derived) note from being rejected as unsupported.
+    """
+    import difflib
+
+    a, b = text.casefold(), inherited.casefold()
+    return (difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+            and set(_IDENTIFIER.findall(a)) <= set(_IDENTIFIER.findall(b)))
+
+
+def _sentences(text):
+    return [part for part in re.split(r'(?<=[.;])\s+', text.strip()) if part]
+
+
+_CONTRACT = []
+
+
+def contract_sentences():
+    """Sentences of the fixed, Python-rendered sections (contract, tools, verification, boundary)."""
+    if not _CONTRACT:
+        empty = {'stage_notes': {stage: [] for stage in STAGE_NAMES}, 'field_guidance': [],
+                 'expected_observations': [], 'procedures': [], 'recovery': [], 'dos': [], 'donts': []}
+        for line in render(empty, version='contract').splitlines():
+            if line.startswith('- '):
+                text = re.sub(r"^- (?:Do: |Don't: )?", '', line)
+                _CONTRACT.extend(_sentences(text))
+    return _CONTRACT
+
+
+def supported_without_citation(text, inherited):
+    """Every sentence restates inherited guidance of the same section or the fixed contract.
+
+    Genuinely new learned guidance still needs current or historical evidence.
+    """
+    if any(restates(text, value) for value in inherited):
+        return True
+    pool = [sentence for value in inherited for sentence in _sentences(value)] + contract_sentences()
+    return all(any(restates(sentence, known) for known in pool) for sentence in _sentences(text))
+
+
+def _located_notes(document):
+    if not document:
+        return
+    for stage in STAGE_NAMES:
+        for index, item in enumerate(document.get('stage_notes', {}).get(stage, ())):
+            yield f'stage_notes.{stage}', f'stage_notes.{stage}[{index}]', item
+    for row_index, row in enumerate(document.get('field_guidance', ())):
+        for index, item in enumerate(row['notes']):
+            yield f'field_guidance.{row["field"]}', f'field_guidance[{row_index}].notes[{index}]', item
+    for key in ('expected_observations', 'recovery', 'dos', 'donts'):
+        for index, item in enumerate(document.get(key, ())):
+            yield key, f'{key}[{index}]', item
 
 
 def _notes(document):
@@ -472,14 +553,14 @@ def load_generic_strategy(*, root=None):
             states = [row['state'] for row in _journal(folder / 'journal.jsonl')]
             document = validate_document(meta['document'])
             if (meta['version'] != version or meta['content_sha256'] != digest
-                    or hashlib.sha256(raw).hexdigest() != digest or meta['source'] != 'TEACHER_GENERIC_REVISION'
+                    or hashlib.sha256(raw).hexdigest() != digest or meta['source'] not in REVISION_SOURCES
                     or meta['approved'] is not False or states[:2] != ['PROPOSED', 'VALIDATED_FOR_USE']
                     or raw.decode('utf-8') != render(document, version=version, parent=meta['parent_version'],
                                                      statuses=meta['procedure_status'])):
                 raise ValueError('provenance')
             if 'ROLLED_BACK' not in states:
                 return SkillSnapshot(raw.decode('utf-8'), digest, _metadata(
-                    version, 'TEACHER_GENERIC_REVISION', document, meta['procedure_status'],
+                    version, meta['source'], document, meta['procedure_status'],
                     parent_version=meta['parent_version'], parent_sha256=meta['parent_sha256'],
                     source_run=meta['source_run']), False)
             version, digest = meta['parent_version'], meta['parent_sha256']
@@ -521,7 +602,7 @@ def _append(strategy, rows, root):
 
 
 def save_revision(trace, task_digest, document, *, parent, statuses, review_sha256, evidence_refs, retired,
-                  root=None):
+                  root=None, source='TEACHER_GENERIC_REVISION'):
     """Publish a validated complete revision atomically and make it the active version."""
     from learning.skill_storage.registry import SkillStore
 
@@ -532,7 +613,8 @@ def save_revision(trace, task_digest, document, *, parent, statuses, review_sha2
         if latest.digest != parent.digest or latest.metadata['version'] != parent.metadata['version']:
             raise ValueError('SMS_WORKING_STRATEGY_PARENT_CHANGED')
         parent_document, parent_statuses = strategy_document(parent, root=root)
-        if document == parent_document and statuses == {key: parent_statuses.get(key) for key in statuses}:
+        untested = {'status': 'untested', 'evidence': []}
+        if document == parent_document and statuses == {key: parent_statuses.get(key, untested) for key in statuses}:
             return None
         body = json.dumps([document, statuses], sort_keys=True)
         version = hashlib.sha256((parent.digest + trace.run_id + body).encode()).hexdigest()
@@ -547,7 +629,9 @@ def save_revision(trace, task_digest, document, *, parent, statuses, review_sha2
         (folder / 'strategy.diff').write_text(''.join(difflib.unified_diff(
             parent.content.splitlines(keepends=True), content.splitlines(keepends=True),
             fromfile='parent/strategy.md', tofile='working/strategy.md')), encoding='utf-8')
-        provenance = {'version': version, 'source': 'TEACHER_GENERIC_REVISION', 'source_run': trace.run_id,
+        if source not in REVISION_SOURCES:
+            raise ValueError('SMS_WORKING_STRATEGY_SOURCE_INVALID')
+        provenance = {'version': version, 'source': source, 'source_run': trace.run_id,
                       'content_sha256': digest, 'parent_version': parent.metadata['version'],
                       'parent_sha256': parent.digest, 'task_sha256': task_digest, 'approved': False,
                       'validation': 'VALIDATED_FOR_USE', 'teacher_review_sha256': review_sha256,
@@ -561,10 +645,11 @@ def save_revision(trace, task_digest, document, *, parent, statuses, review_sha2
         _atomic_write(pointer, json.dumps({'version': version, 'sha256': digest,
                                            'versions': [*versions, version]}).encode('utf-8'))
     added = sorted(set(statuses) - {row['id'] for row in parent.metadata['procedures']})
-    trace.agent_event('sms_working_strategy_validated', role='teacher', version=version, strategy_sha256=digest,
+    trace.agent_event('sms_working_strategy_validated', role='teacher' if source == 'TEACHER_GENERIC_REVISION'
+                      else 'observer', source=source, version=version, strategy_sha256=digest,
                       parent_sha256=parent.digest, evidence_refs=evidence_refs, procedures_added=added,
                       procedures_retired=[row['id'] for row in retired])
-    return {'version': version, 'content_sha256': digest, 'parent_sha256': parent.digest,
+    return {'version': version, 'source': source, 'content_sha256': digest, 'parent_sha256': parent.digest,
             'parent_version': parent.metadata['version'], 'source_run': trace.run_id, 'evidence_refs': evidence_refs,
             'validation': 'VALIDATED_FOR_USE', 'status': 'VALIDATED_FOR_USE', 'procedures_added': added,
             'procedures_retired': [row['id'] for row in retired], 'diff': str(folder / 'strategy.diff')}
