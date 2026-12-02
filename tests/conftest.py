@@ -7,6 +7,9 @@ import pytest
 def isolated_generic_strategy_store(tmp_path_factory, monkeypatch):
     # A test never reads or writes the live procedural strategy store. modules/sms/learning.py also
     # refuses live-store writes under pytest, so a missed redirection fails instead of contaminating.
+    # Each channel keeps its own store; RCS is redirected separately.
+    from modules.rcs import learning as rcs_learning
     from modules.sms import learning
 
     monkeypatch.setattr(learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('strategy-store'))
+    monkeypatch.setattr(rcs_learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('rcs-strategy-store'))

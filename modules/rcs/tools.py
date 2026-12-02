@@ -19,6 +19,7 @@ from browser.observed_control import lost_observed_node, observed_node, stagehan
 from browser.shadow_inventory import shadow_inventory
 from browser.stagehand_client import BrowserBudgetExceeded
 from modules.rcs.calendar import Calendar
+from modules.rcs.capability_adapter import RCSCapabilityAdapter
 from modules.rcs.contract import FIELDS, ROUTE, STAGES, STAGE_FIELDS, approved_values, schedule_time
 from modules.rcs.observer import Observer
 from modules.rcs.schedule_recovery import ScheduleRecovery
@@ -135,7 +136,7 @@ class ObserverMCP:
                      'Inspect actual stage, applied field values, Summary and Preview predicates.')]
 
 
-class CampaignTools:
+class CampaignTools(RCSCapabilityAdapter):
     mcp_scope_stage = 'rcs_campaign'
     timeout_ms = 2500
 
@@ -223,6 +224,9 @@ class CampaignTools:
             recommendation = {'tool': 'advance_rcs', 'arguments': {}}
         elif self.stage == 'entry':
             recommendation = {'tool': 'open_rcs_campaign', 'arguments': {}}
+        elif remaining and current.get('visible') and not conflicts and self.capabilities is not None:
+            recommendation = {'field': remaining[0], 'method': 'browser_observe owned_targets and target_conditions '
+                              'for this field, act with field= set, and verify; set_rcs_field is an optional shortcut'}
         elif remaining and current.get('visible') and not conflicts:
             recommendation = {'tool': 'set_rcs_field', 'arguments': {'field': remaining[0]}}
             picker = picker_state.get(remaining[0], {})
@@ -383,6 +387,9 @@ class CampaignTools:
             verified_fields=verified, unresolved=[key for key, ok in facts.get('fields', {}).items() if not ok],
             summary_status=facts.get('summary_status', {}), preview_verified=facts.get('preview_verified'),
             status='VISIBLE' if facts.get('visible') else 'WAITING')
+        # Shared learning evidence: the independent per-field outcome of this stage.
+        self.browser.trace.agent_event('rcs_stage_readback', role='observer', stage=facts.get('stage'),
+                                       visible=bool(facts.get('visible')), fields=facts.get('fields', {}))
         return facts
 
     def require(self, predicate, code):
@@ -1084,6 +1091,8 @@ class CampaignTools:
             self.event('transition_uncertain', ok=False, code='RCS_TRANSITION_DISPATCH_NOT_CONFIRMED',
                        dispatch_status='UNCERTAIN')
             raise V2Stop('RCS_TRANSITION_DISPATCH_NOT_CONFIRMED', owner='uncertain_write', unsafe=True)
+        self.browser.trace.agent_event('rcs_transition_dispatched', role='doer', stage=self.stage,
+                                       destination=next_stage)
         self.event('transition_dispatch', destination=next_stage, dispatch_status='DISPATCHED_PENDING',
                    operation='save_and_preview_click' if next_stage == 'preview' else 'next_step_click',
                    dispatch_source=self.transition_dispatch_source)
@@ -1303,8 +1312,9 @@ class CampaignTools:
             ('advance_rcs', EmptyArguments, self.advance, 'Verify the current stage, then advance once and verify the destination.'),
             ('rcs_pointer', PointerArgs, self.pointer, 'Wheel in the current viewport. A fresh screenshot is required to move, hover, or click an approved picker opener or GA switch.'),
         )
-        return [tool(name, schema, handler, desc, self.call, visual=name == 'observe_rcs')
-                for name, schema, handler, desc in entries]
+        registered = [tool(name, schema, handler, desc, self.call, visual=name == 'observe_rcs')
+                      for name, schema, handler, desc in entries]
+        return registered + (self.capability_tools() if self.capabilities is not None else [])
 
     def observer_scope(self):
         owner = ObserverMCP(self)

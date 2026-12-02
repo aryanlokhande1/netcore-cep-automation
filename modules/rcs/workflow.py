@@ -36,6 +36,8 @@ from modules.rcs.contract import (
     FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
 )
 from modules.rcs.skill import BASELINE, RECOVERY, STAGE_TARGETS, export_preview_strategy, guidance_text, install, journal, load, sha
+from modules.rcs import learning as rcs_learning
+from modules.rcs.channel_contract import RCS_CONTRACT, contract_values
 from modules.rcs.tools import CampaignTools, PREDISPATCH_TRANSITION_FAILURES
 from modules.whatsapp.contract import V2Stop
 from modules.whatsapp.unattended import claim_write
@@ -344,7 +346,10 @@ class Attempt:
                 or browser.config.headless or not browser.config.incognito):
             raise V2Stop('RCS_LOGIN_SESSION_SCOPE_UNVERIFIED', owner='authorization', unsafe=True)
         schedule_time(self.payload)
-        self.skill, self.strategy = load()
+        # Stable SKILL.md from the historical RCS store; the working strategy from the shared engine's
+        # isolated RCS lineage (seeded with SMS-derived procedures that stay untested for RCS).
+        self.skill = load()[0]
+        self.strategy = rcs_learning.load_generic_strategy()
         if self.required_recovery_digest is not None and self.strategy.digest != self.required_recovery_digest:
             raise V2Stop('RCS_BLOCKER_RECOVERY_STRATEGY_CHANGED', owner='authorization')
         for name, snapshot in (('SKILL.md', self.skill), ('strategy.md', self.strategy)):
@@ -352,7 +357,7 @@ class Attempt:
         evidence['skill_sha256'] = self.skill.digest
         evidence['strategy_sha256'] = self.strategy.digest
         evidence['strategy_version'] = self.strategy.metadata['version']
-        journal(trace.run_id, 'LOADED', self.strategy, attempt_id=self.attempt_id)
+        rcs_learning.record_loaded(self.strategy, trace)
         await binding.require_current(browser)
         try:
             page, campaign_binding = await create_protected_tab(browser, explicit_context=True)
@@ -362,6 +367,9 @@ class Attempt:
             raise V2Stop('RCS_CONFIRMED_DASHBOARD_UNAVAILABLE', owner='browser', unsafe=True)
         browser.page = page
         self.tools = tools = CampaignTools(browser, campaign_binding, self.payload, self.claim, dashboard=binding)
+        from browser.capabilities import BrowserCapabilities
+
+        tools.capabilities = BrowserCapabilities(browser, tools)
         tools.autonomous_mode = grant is not None
         tools.launch_grant = grant
         tools.loaded_strategy = self.strategy.metadata
@@ -369,7 +377,7 @@ class Attempt:
             tools.learned_bot_strategy = evidence['strategy_version']
         evidence['tab_binding'] = {'same_context': True, 'dashboard_retained': True, 'active_campaign_tab': True}
         trace.strategy_version = self.strategy.digest
-        evidence_path = str(BASELINE / 'strategy.md')
+        evidence_path = str(rcs_learning.generic_root() / 'active.json')
         trace.agent_event('rcs_strategy_loaded', role='doer', version=evidence['strategy_version'],
                           sha256=self.strategy.digest, path=evidence_path)
         operations = frozenset(tool.name for tool in tools.registered_tools())
@@ -381,29 +389,41 @@ class Attempt:
         restrict_harness(model)
         config = {'configurable': {'thread_id': trace.run_id + '-rcs'}, 'recursion_limit': 600}
         prompt = (
-            'Execute the approved RCS campaign through independently verified Preview using the supplied MCP tools. '
-            'Start with open_rcs_campaign once. Prefer set_rcs_field for each remaining field so its composed browser '
-            'procedure can open, search, select and independently verify in one tool call. '
-            'Use individual recovery operations only on a genuine unresolved predicate. '
-            'When the authoritative state marks a page ready, invoke advance_rcs immediately. '
-            'Use at most two genuinely distinct safe approaches to a blocker and stop at any terminal result. '
-            'The Observer determines success. Once verified Preview is returned, end. '
-            'The operator reports a Setup popup may cover Next Step. The browser procedure checks its owned dismiss action '
-            'and verifies closure before dispatching a transition. Never blindly repeat Next Step. '
-            'For an unresolved picker use rcs_picker inspect to read its real overlay state. '
-            'If the exact combo is still closed after an opener click, try keyboard_open once. '
-            'If it is expanded, search an owned popup or dismiss it with Escape when focus proves ownership. '
-            'Use the GA tracking field procedure to expand an identified Advanced section or verify an already-Off switch. '
-            'If the GA control is still unbound, use one scoped wheel scroll toward the lower Setup controls and then inspect. '
-            'Wheel supports viewport coordinates without an image. Use screenshot-backed clicks only on exact bound targets. '
-            'Keep an independently verified tag chip selected. Missing tag Summary evidence alone is not a reason to reselect it. '
-            'The approved payload is ' + json.dumps(self.payload) + '\n\n' + self.skill.content
-            + '\n\nWorking strategy\n' + self.strategy.content
+            'You are the autonomous RCS Campaign Doer. One continuous session takes the approved campaign from the '
+            'verified Netcore dashboard to the independently verified Preview screen. The payload defines WHAT to '
+            'achieve; you decide HOW using the browser tools. An independent Observer verifies results.\n\n'
+            + RCS_CONTRACT.render(contract_values(self.payload)) + '\n\n'
+            'Working method:\n'
+            '- Start with open_rcs_campaign once. observe_rcs reports the stage and which payload fields currently '
+            'verify. Work on the earliest unverified field whose prerequisites are verified.\n'
+            '- Discover the real page with browser_observe (mode=dom for rendered controls, overlays, dropdown panels, '
+            'chips, menus and calendars; mode=accessibility for the AX tree; query=<text>; within=<ref>). owned_targets '
+            'list the refs a field write may target now and target_conditions name what its other parts await. Use '
+            'browser_inspect on a ref for subtree, options, chips, entered text, errors and obstruction. For visual '
+            'evidence use observe_rcs approach=visual; rcs_pointer acts on its pixels.\n'
+            '- Interact with browser_click, browser_type (fill replaces; type sends keystrokes), browser_select, '
+            'browser_hover, browser_key, browser_scroll and browser_wait. Typed text must be an approved value or part '
+            'of one. Pass field=<payload field> and approach=<procedure id or short label> on every action aimed at a '
+            'field: the result carries the Observer readback. A click or typed search text is not a selected value.\n'
+            '- Optional proven shortcuts: set_rcs_field and rcs_picker. Use one when it fits; if it fails, continue '
+            'with the generic tools instead of repeating it unchanged.\n'
+            '- TTL is never written: the Observer reads the retained default. When every field of a stage verifies, '
+            'close any open popup and call advance_rcs; it is the only way to press Next Step or Save and Preview and '
+            'it stops at verified Preview.\n\n'
+            'Recovery: after a failed or ineffective action, read fresh DOM, accessibility or visual evidence and '
+            'choose a genuinely different method (another control or part of the widget, keyboard instead of pointer, '
+            'search-then-select, scroll an overlay). Never repeat an identical operation that had no effect. Two '
+            'distinct dispatched approaches that fail on the same field end the attempt as STUCK with evidence. Stop on '
+            'any terminal result and on uncertain writes.\n'
+            '\nApproved payload: ' + json.dumps(self.payload) + '\n\nRCS SKILL.md:\n' + self.skill.content
+            + '\n\nWorking strategy.md (apply eligible matching procedures):\n' + self.strategy.content
         )
         if getattr(self, 'previous_blocker', None):
             prompt += '\nPrevious independent attempt blocker: ' + json.dumps(self.previous_blocker)
             prompt += '. Use a different supported recovery if that blocker recurs.'
         doer_started = monotonic()
+        trace.agent_event('rcs_campaign_doer_invoked', role='controller', strategy_sha256=self.strategy.digest,
+                          strategy_version=evidence['strategy_version'])
         try:
             async with tools.observer_scope() as observer:
                 tools.observer_client = observer
@@ -462,6 +482,10 @@ class Attempt:
                         progression=[{'stage': event['stage'], 'destination': event['destination'],
                                       'source': event['dispatch_source']} for event in tools.events
                                      if event['action'] == 'transition_dispatch'])
+        try:
+            evidence['guidance_application'] = rcs_learning.record_application(self.strategy, trace)
+        except (OSError, ValueError) as error:
+            evidence['guidance_application'] = {'error': type(error).__name__}
         try:
             self.seal()
         except (OSError, TypeError, ValueError) as error:
@@ -572,6 +596,62 @@ class Attempt:
         return packet, causal
 
     async def review(self):
+        """Shared procedural Teacher: diagnose the sealed attempt and activate a validated RCS revision.
+
+        Verified Preview needs no Teacher inference: the Observer's exercise outcomes are recorded as a
+        status-only version. Browser-, authentication- and authorization-owned stops are not taught.
+        """
+        from dataclasses import replace as replace_settings
+
+        from modules.sms.review import review_generic_campaign
+
+        if not getattr(self, 'sealed', None):
+            return {'status': 'SEALED_EVIDENCE_UNAVAILABLE'}
+        raw = (self.directory / 'rcs-attempt-evidence.json').read_bytes()
+        if raw != self.sealed:
+            return {'status': 'SEALED_EVIDENCE_CHANGED'}
+        sealed = json.loads(raw)
+        failure = sealed.get('failure') or {}
+        exercises = (sealed.get('guidance_application') or {}).get('exercises', [])
+        start = len(self.trace.model_diagnostics)
+        if sealed.get('status') == 'RCS_PREVIEW_VERIFIED' or failure.get('owner') in {
+                'authentication', 'authorization', 'browser'}:
+            document, statuses = rcs_learning.strategy_document(self.strategy)
+            statuses = rcs_learning.merge_statuses(document, statuses, exercises, document)
+            update = rcs_learning.save_revision(
+                self.trace, self.digest, document, parent=self.strategy, statuses=statuses, review_sha256=None,
+                evidence_refs=[ref for row in exercises for ref in (*row['action_refs'], row['readback_ref']) if ref],
+                retired=[], source='OBSERVER_STATUS_UPDATE') if exercises else None
+            result = {'status': 'NOT_RUN_PREVIEW_VERIFIED' if not failure else 'NOT_RUN_' + failure['owner'].upper(),
+                      'procedure_exercises': exercises, 'usage': request_usage(self.trace, start, role='teacher')}
+        else:
+            settings = replace_settings(self.settings, teacher_input=self.settings.sms_teacher_input)
+            requests = settings.teacher_requests
+            budget = InferenceBudget(max_requests=requests, role_limits={'doer': 0, 'teacher': requests, 'observer': 0},
+                                     max_input_tokens=requests * settings.teacher_input,
+                                     max_output_tokens=requests * max(settings.teacher_output,
+                                                                      settings.sms_teacher_output),
+                                     reconcile_reported_usage=True)
+            stage = (sealed.get('field_readback') or {}).get('stage') or self.tools.stage
+            captured = {
+                'events': [row['agent_execution'] for row in self.trace.events if 'agent_execution' in row],
+                'observations': {'terminal': None, 'capture_gaps': ['RCS_TERMINAL_IMAGE_NOT_SUPPLIED'],
+                                 stage: sealed.get('field_readback')},
+                'catalogs': {name: sealed.get('catalog') or {} for name in STAGES},
+                'payload': {key: value for key, value in contract_values(self.payload).items() if key != 'ttl'},
+                'exercises': exercises, 'crops': {}, 'stage': stage, 'attempt_sha256': sha(raw)}
+            result = await review_generic_campaign(
+                self.trace, settings, budget, self.directory, task_digest=self.digest, strategy=self.strategy,
+                failure=failure, captured=captured, learning=rcs_learning,
+                objective=RCS_CONTRACT.render(contract_values(self.payload)))
+            update = result.get('working_strategy')
+            result['usage'] = request_usage(self.trace, start, role='teacher')
+        if update:
+            result['strategy'] = {'version': update['version'], 'sha256': update['content_sha256']}
+        return result
+
+    async def legacy_review(self):
+        """Historical fixed-approach Teacher (superseded by review(); kept for evidence replay)."""
         if not getattr(self, 'sealed', None):
             return {'status': 'SEALED_EVIDENCE_UNAVAILABLE'}
         start = len(self.trace.model_diagnostics)
@@ -865,6 +945,22 @@ class Attempt:
 USAGE_FIELDS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens', 'reasoning_tokens')
 
 
+def record_preview_receipt(attempt, report):
+    """Append a live verified-Preview receipt for the exact loaded strategy (graduation evidence only)."""
+    from modules.sms.skill import _atomic_write
+
+    folder = rcs_learning.receipt_folder(attempt.strategy.metadata['version'])
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / 'live-preview-receipts.json'
+    rows = json.loads(path.read_bytes()) if path.exists() else []
+    row = {'run_id': attempt.trace.run_id, 'independent_attempt_id': attempt.attempt_id,
+           'strategy_sha256': attempt.strategy.digest, 'skill_sha256': attempt.skill.digest,
+           'evidence_sha256': report.get('attempt_evidence_sha256'), 'cleanup': report.get('cleanup')}
+    if row not in rows:
+        _atomic_write(path, json.dumps([*rows, row], indent=2).encode('utf-8'))
+    return path
+
+
 def usage_rows(report):
     zero = dict.fromkeys(USAGE_FIELDS, 0)
     roles = (
@@ -1101,10 +1197,10 @@ async def run(args):
             if state['attempts']:
                 previous = state['attempts'][-1]
                 if (previous.get('failure') or {}).get('code') in LEARNING_RETRY_STOPS:
-                    expected = previous['teacher_review']['strategy']['sha256']
+                    expected = (previous['teacher_review'].get('strategy') or {}).get('sha256')
                     try:
-                        active = load()[1].digest
-                    except (OSError, ValueError) as error:
+                        active = rcs_learning.load_generic_strategy().digest
+                    except (OSError, ValueError, V2Stop) as error:
                         raise ConfigurationError('Active RCS strategy could not be revalidated') from error
                     if active != expected:
                         raise ConfigurationError('Validated RCS blocker recovery is no longer the active strategy')
@@ -1144,8 +1240,6 @@ async def run(args):
         if result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED' and attempt.tools:
             try:
                 review = await asyncio.wait_for(attempt.review(), 135)
-                journal(attempt.trace.run_id, 'VERIFIED' if report['status'] == 'RCS_PREVIEW_VERIFIED' else 'TESTED',
-                        attempt.strategy, status=report['status'], cleanup=result['cleanup'], attempt_id=attempt.attempt_id)
             except Exception as error:
                 if review['status'] == 'NOT_RUN':
                     review = {'status': 'RCS_TEACHER_INTERRUPTED', 'validation': attempt.teacher_validation,
@@ -1159,9 +1253,9 @@ async def run(args):
         review['strategy_after'] = (review.get('strategy') or {}).get('version', review['strategy_before'])
         if report['status'] == 'RCS_PREVIEW_VERIFIED' and result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED':
             try:
-                path = export_preview_strategy(attempt.trace.run_id, attempt.strategy)
-                review['strategy_export'] = str(path)
-                print(f'[LEARNING] Strategy version export {path}', flush=True)
+                path = record_preview_receipt(attempt, report)
+                review['preview_receipt'] = str(path)
+                print(f'[LEARNING] Live Preview receipt {path}', flush=True)
             except (OSError, ValueError) as error:
                 review['strategy_export_error'] = type(error).__name__
         report['teacher_review'] = review

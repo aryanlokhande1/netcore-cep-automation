@@ -77,3 +77,5 @@ for _name in ('apply_revision', '_stage_fields', 'allowed_tools', 'check_text', 
     globals()[_name] = functools.wraps(getattr(_engine, _name))(
         functools.partial(getattr(_engine, _name), channel=SMS))
 del _name
+
+CHANNEL = SMS

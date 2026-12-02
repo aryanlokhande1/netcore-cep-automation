@@ -1569,10 +1569,22 @@ def _compact_generic(event):
     return row
 
 
-def generic_campaign_evidence(events, input_cap):
+def evidence_kinds(channel=None):
+    """(causal, context, start, readback, tool-result) event kinds of a channel's Doer; SMS by default."""
+    if channel is None:
+        return GENERIC_CAUSAL, GENERIC_CONTEXT, 'sms_campaign_doer_invoked', 'sms_stage_readback', 'sms_mcp_result'
+    prefix = channel.event
+    return (frozenset({'browser_approaches_exhausted', channel.readback_kind, channel.transition_kind,
+                       f'{prefix}_working_strategy_application', f'{prefix}_doer_executable_defect'}),
+            frozenset({'browser_capability', 'model_result', f'{prefix}_tool_finished'}),
+            f'{prefix}_campaign_doer_invoked', channel.readback_kind, f'{prefix}_tool_finished')
+
+
+def generic_campaign_evidence(events, input_cap, *, channel=None):
     """Bounded Teacher evidence. Causal actions, refusals, readbacks and stops are never dropped;
     context is reduced first and every reduction is counted in the returned omissions."""
-    start = next((index for index, event in enumerate(events) if event.get('kind') == 'sms_campaign_doer_invoked'), 0)
+    causal_kinds, context_kinds, start_kind, readback_kind, result_kind = evidence_kinds(channel)
+    start = next((index for index, event in enumerate(events) if event.get('kind') == start_kind), 0)
     rows, pending = [], {}
     for event in events[start:]:
         kind = event.get('kind')
@@ -1582,17 +1594,17 @@ def generic_campaign_evidence(events, input_cap):
             continue
         if kind == 'model_result' and event.get('status') != 'FAILED':
             continue
-        if (kind == 'sms_mcp_result' and str(event.get('tool', '')).startswith('browser_')
+        if (kind == result_kind and str(event.get('tool', '')).startswith('browser_')
                 and event.get('ok') is not False):
             continue  # the browser_capability event records the same call
-        if kind not in GENERIC_CAUSAL | GENERIC_CONTEXT:
+        if kind not in causal_kinds | context_kinds:
             continue
         row = _compact_generic(event)
-        if kind in {'browser_capability', 'sms_mcp_result'} and row.get('tool') in pending:
+        if kind in {'browser_capability', result_kind} and row.get('tool') in pending:
             row['arguments'] = pending.pop(row['tool'])
-        causal = (kind in GENERIC_CAUSAL or kind == 'model_result'
+        causal = (kind in causal_kinds or kind == 'model_result'
                   or kind == 'browser_capability' and bool(row.get('dispatch_status') or row.get('ok') is False)
-                  or kind == 'sms_mcp_result' and row.get('ok') is False)
+                  or kind == result_kind and row.get('ok') is False)
         rows.append({'causal': causal, 'row': row})
     omissions = {'observation_samples_removed': 0, 'context_events_removed': 0, 'lists_trimmed': 0,
                  'duplicate_readbacks_removed': 0}
@@ -1601,7 +1613,7 @@ def generic_campaign_evidence(events, input_cap):
     previous = {}
     for item in list(rows):
         row = item['row']
-        if row.get('kind') != 'sms_stage_readback':
+        if row.get('kind') != readback_kind:
             continue
         key = json.dumps({name: value for name, value in row.items() if name not in {'id', 'timestamp'}},
                          sort_keys=True, default=str)
@@ -1727,8 +1739,9 @@ def _citations(value, resolve):
 
 
 def validate_generic_review(wire, aliases, rows, *, parent_document, parent_statuses, exercises, catalog_names,
-                            approved, failure):
-    from modules.sms import learning
+                            approved, failure, learning=None, readback_kind='sms_stage_readback'):
+    if learning is None:
+        from modules.sms import learning
 
     historical = {ref for procedure in parent_document['procedures'] for ref in procedure['evidence_refs']}
     historical.update(ref for notes in learning._notes(parent_document) for note in notes for ref in note['evidence_refs'])
@@ -1744,7 +1757,7 @@ def validate_generic_review(wire, aliases, rows, *, parent_document, parent_stat
     by_id = {row['id']: row for row in rows}
     for index, finding in enumerate(data['verified_successes']):
         if not any(by_id.get(ref, {}).get('field_verified') is True or (
-                by_id.get(ref, {}).get('kind') == 'sms_stage_readback'
+                by_id.get(ref, {}).get('kind') == readback_kind
                 and by_id[ref].get('role', 'observer') == 'observer' and any((by_id[ref].get('fields') or {}).values()))
                 for ref in finding['evidence_refs']):
             raise learning.StrategyValidationError(
@@ -1775,11 +1788,27 @@ def validate_generic_review(wire, aliases, rows, *, parent_document, parent_stat
     return data, classification, document
 
 
-async def review_generic_campaign(trace, settings, budget, directory, *, task_digest, strategy, failure, captured):
-    """Procedural learning: diagnose the sealed attempt and activate a validated complete revision."""
-    from modules.sms import learning
-    from modules.sms.channel_contract import SMS_CONTRACT
+async def review_generic_campaign(trace, settings, budget, directory, *, task_digest, strategy, failure, captured,
+                                  learning=None, objective=None):
+    """Procedural learning: diagnose the sealed attempt and activate a validated complete revision.
+
+    ``learning`` is a channel binding of the shared engine (default SMS); its CHANNEL names the
+    channel's evidence kinds, trace events and review file. ``objective`` is the rendered contract.
+    """
     from modules.sms.skill import _atomic_write
+
+    if learning is None:
+        from modules.sms import learning
+    channel = getattr(learning, 'CHANNEL', None)
+    channel = None if channel is None or channel.name == 'SMS' else channel
+    prefix = 'sms' if channel is None else channel.event
+    readback_kind = 'sms_stage_readback' if channel is None else channel.readback_kind
+    prompt = (GENERIC_TEACHER_PROMPT if channel is None else GENERIC_TEACHER_PROMPT.replace(
+        'You are the SMS procedural Teacher', f'You are the {channel.name} procedural Teacher'))
+    if objective is None:
+        from modules.sms.channel_contract import SMS_CONTRACT
+
+        objective = SMS_CONTRACT.render(captured['payload'])
 
     trace.agent_phase = 'teacher'
     payload = captured['payload']
@@ -1795,7 +1824,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                'images': [captured['crops'][key] for key in checkpoints]} if image
               else {'status': 'UNAVAILABLE', 'reason': visual_gap})
     observations = captured['observations']
-    fixed = {'objective': SMS_CONTRACT.render(payload), 'approved_payload': payload, 'failure': failure,
+    fixed = {'objective': objective, 'approved_payload': payload, 'failure': failure,
              'parent_strategy': {'version': strategy.metadata['version'], 'sha256': strategy.digest,
                                  'document': learning.teacher_view(parent_document, parent_statuses)},
              'doer_tool_usage': doer_tool_usage(captured['events'], stages),
@@ -1810,7 +1839,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                     - (1024 if image else 0) - 2500)
 
     def build(cap):
-        rows, omissions = generic_campaign_evidence(captured['events'], cap)
+        rows, omissions = generic_campaign_evidence(captured['events'], cap, channel=channel)
         aliases = {f'E{index}': row['id'] for index, row in enumerate(rows, 1)}
         reverse = {ref: name for name, ref in aliases.items()}
 
@@ -1824,7 +1853,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
         packet = {**fixed, 'procedure_exercises': alias(exercises), 'evidence_omissions': omissions,
                   'chronological_events': [{'E': reverse[row['id']], **alias({key: value for key, value in row.items()
                                                                                if key != 'id'})} for row in rows]}
-        trace.agent_event('sms_teacher_evidence_prepared', role='teacher', stage=captured['stage'],
+        trace.agent_event(f'{prefix}_teacher_evidence_prepared', role='teacher', stage=captured['stage'],
                           mode='GENERIC_PROCEDURAL', evidence_alias_map=aliases, image_available=bool(image),
                           omissions=omissions, attempt_sha256=captured['attempt_sha256'], evidence_cap=cap)
         return rows, omissions, aliases, packet
@@ -1841,7 +1870,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
         model = openai_model('teacher', settings, trace, budget, max_output_tokens=settings.sms_teacher_output)
         image_url = model.allow_captured_teacher_image(image) if image else None
         agent, _ = create_teacher(model, trace, budget, schema=learning.GenericStrategyReview,
-                                  prompt_override=GENERIC_TEACHER_PROMPT)
+                                  prompt_override=prompt)
         for number in range(min(3, budget.max_requests - budget.requests)):
             request = (packet if not revisions else correction_request(
                 packet, revisions[-1]['proposal'], revisions[-1]['error'], revisions[-1]['location']))
@@ -1851,7 +1880,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 request = {**request, 'parent_strategy': {key: value for key, value in request['parent_strategy'].items()
                                                           if key != 'document'}}
                 estimate = teacher_request_tokens(request, schema_tokens=schema_tokens, image=False)
-            trace.agent_event('sms_teacher_packet_size', role='teacher', round=number + 1,
+            trace.agent_event(f'{prefix}_teacher_packet_size', role='teacher', round=number + 1,
                               packet_tokens=tokens(canonical(request)), estimated_input_bound=estimate,
                               input_limit=settings.teacher_input, correction=bool(revisions),
                               image_available=with_image)
@@ -1867,13 +1896,14 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 with tracing_context(enabled=False):
                     async with asyncio.timeout(90):
                         result = await agent.ainvoke({'messages': [{'role': 'user', 'content': content}]},
-                            {'configurable': {'thread_id': f'{trace.run_id}-sms-generic-teacher-{number + 1}'},
+                            {'configurable': {'thread_id': f'{trace.run_id}-{prefix}-generic-teacher-{number + 1}'},
                              'recursion_limit': 6})
                 wire = learning.GenericStrategyReview.model_validate(result.get('structured_response'))
                 proposal = wire.model_dump()
                 data, classification, document = validate_generic_review(
                     wire, aliases, rows, parent_document=parent_document, parent_statuses=parent_statuses,
-                    exercises=exercises, catalog_names=set(contracts) or None, approved=approved, failure=failure)
+                    exercises=exercises, catalog_names=set(contracts) or None, approved=approved, failure=failure,
+                    learning=learning, readback_kind=readback_kind)
             except ValidationError as error:
                 detail = [{'location': issue['loc'], 'type': issue['type']} for issue in error.errors(include_input=False)]
             except EvidenceError as error:
@@ -1883,7 +1913,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                     shrunk = True
                     evidence_cap = int(evidence_cap * 0.7)
                     rows, omissions, aliases, packet = build(evidence_cap)
-                    trace.agent_event('sms_teacher_packet_rebuilt', role='teacher', reason=str(error),
+                    trace.agent_event(f'{prefix}_teacher_packet_rebuilt', role='teacher', reason=str(error),
                                       evidence_cap=evidence_cap)
                     continue
                 # A Teacher request/boundary failure is a Teacher integration failure. It is not a
@@ -1918,7 +1948,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 break
             revisions.append({'round': number + 1, 'error': detail, 'location': location, 'proposal': proposal,
                               'rejected_structured_response': redact_values(trace, proposal)})
-            trace.agent_event('sms_teacher_correction', role='teacher', status='VALIDATION_REJECTED',
+            trace.agent_event(f'{prefix}_teacher_correction', role='teacher', status='VALIDATION_REJECTED',
                               round=number + 1, error=detail, location=location)
             print(f'[TEACHER] Validation round {number + 1} rejected | {detail} | {location}', flush=True)
         else:
@@ -1955,9 +1985,9 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                       parent_strategy={'version': strategy.metadata['version'], 'sha256': strategy.digest})
     corrections = assessment.pop('corrections')  # already value-redacted; keys such as 'content' are stage names
     assessment = {**trace.redact_agent(assessment), 'corrections': corrections}
-    _atomic_write(directory / 'sms-teacher-review.json', (json.dumps(assessment, indent=2) + '\n').encode('utf-8'))
+    _atomic_write(directory / f'{prefix}-teacher-review.json', (json.dumps(assessment, indent=2) + '\n').encode('utf-8'))
     trace.teacher_result = assessment['status']
-    trace.agent_event('sms_teacher_result', role='teacher', **assessment)
+    trace.agent_event(f'{prefix}_teacher_result', role='teacher', **assessment)
     print(f'[TEACHER] {assessment["status"]} | {assessment.get("classification", assessment.get("error"))} | '
           f'strategy {assessment.get("working_strategy_status")}', flush=True)
     return assessment
