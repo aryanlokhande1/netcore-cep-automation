@@ -1,5 +1,9 @@
 # Implementation status
 
+## SMS claimed-history identity and mutation checks, 2 December 2026
+
+Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
+
 ## Post-search gallery and Schedule state guidance; Teacher readback validation, 2 December 2026
 
 In live `c5e9faee3fa649a6ba978627e5f3892c`, search worked:

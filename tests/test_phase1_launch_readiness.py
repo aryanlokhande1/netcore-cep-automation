@@ -148,8 +148,8 @@ async def test_rcs_autonomous_exhaustion_retry_safety_follows_dispatch(pending):
 IDENTITY = {'tenant': 'bajajfinservmarket', 'campaign_name': '25nov_sms_final_testing', 'create_url': 'approved'}
 
 
-def history(tmp_path, *, failure, status, stage='setup', execution=(), claimed=True):
-    attempt = str(uuid4())
+def history(tmp_path, *, failure, status, stage='setup', execution=(), claimed=True, attempt=None):
+    attempt = attempt or str(uuid4())
     claim = {'status': 'PREVIEW_ATTEMPT_CLAIMED', 'action': 'Campaign mutation', 'run_id': 'a' * 32,
              'payload_sha256': 'b' * 64, 'independent_attempt_id': attempt}
     reservation = {'independent_attempt_id': attempt, 'payload_sha256': 'b' * 64, **IDENTITY}
@@ -198,6 +198,36 @@ def test_sms_settled_safe_stop_supports_later_independent_attempt(tmp_path):
     failure = {'code': 'SMS_CAMPAIGN_STOPPED_BEFORE_PREVIEW', 'owner': 'recognition', 'unsafe': False,
                'category': 'UNRESOLVED_CONTROL', 'stage': 'content'}
     assert link(history(tmp_path, failure=failure, status=failure['code']), tmp_path)['reconciled'] is False
+
+
+@pytest.mark.parametrize('change', [None, 'redacted_identity', 'mutation_count', 'security'])
+def test_sms_claimed_stop_uses_sealed_mutations_and_redacted_uuid(tmp_path, change):
+    attempt = '06174198-112f-4a2b-8ea1-1cb0bdf734df'
+    code = 'SMS_NEW_SAFE_TERMINAL_STOP'
+    failure = {'code': code, 'owner': 'controller', 'unsafe': False,
+               'category': 'SECURITY_OR_AUTHORIZATION' if change == 'security' else 'NEW_TERMINAL_CATEGORY'}
+    path = history(tmp_path, failure=failure, status=code, attempt=attempt,
+                   execution=[{'kind': 'sms_campaign_mutation_dispatched'}])
+    directory = tmp_path / 'outputs/human-assisted' / ('login-whatsapp-' + 'a' * 32)
+    seal_path, result_path = (directory / name for name in ('sms-attempt-evidence.json', 'sms-result.json'))
+    seal, result = (json.loads(file.read_bytes()) for file in (seal_path, result_path))
+    redacted = '[private]' + attempt[8:]
+    seal.update(independent_attempt_id=redacted, possible_persistence=True)
+    raw = json.dumps(seal).encode()
+    seal_path.write_bytes(raw)
+    evidence = result['dashboard_handoff_evidence']
+    evidence['payload_approval']['independent_attempt_id'] = redacted + ('0' if change == 'redacted_identity' else '')
+    evidence['attempt_evidence']['sha256'] = sha256(raw).hexdigest()
+    evidence.update(possible_persistence=True, preview_dispatched=False,
+                    campaign_mutations_dispatched=2 if change == 'mutation_count' else 1)
+    result_path.write_text(json.dumps(result))
+    if change is None:
+        with pytest.raises(ConfigurationError):
+            link(path, tmp_path)
+        assert link(path, tmp_path, accept_test_drafts=True)['reconciled'] is False
+    else:
+        with pytest.raises(ConfigurationError):
+            link(path, tmp_path, accept_test_drafts=True)
 
 
 @pytest.mark.parametrize('owner,category,code', [

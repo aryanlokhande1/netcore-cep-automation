@@ -8,6 +8,7 @@ import json
 from uuid import UUID
 
 from app.config import ConfigurationError, PRIVATE_STATE, ROOT
+from app.trace import Trace
 from modules.sms.contract import load_sms_payload
 from modules.sms.preflight import verify_future_schedule
 
@@ -30,13 +31,22 @@ SAFE_RUNTIME_STOP_CATEGORIES = {
 }
 
 
-def _safe_terminal_stop(failure, *, allow_runtime_stop):
+def _legacy_safe_terminal_stop(failure, *, allow_runtime_stop):
     if not failure or failure.get('unsafe') is not False:
         return False
     owner, category = failure.get('owner'), failure.get('category')
     if owner in {'model', 'recognition', 'observer'}:
         return category in SAFE_CAMPAIGN_STOP_CATEGORIES
     return allow_runtime_stop and category in SAFE_RUNTIME_STOP_CATEGORIES.get(owner, ())
+
+
+def _sealed_attempt_matches(approval, seal, attempt):
+    # The durable reservation, claim and outcome have already bound the full UUID.
+    # Sanitized copies must agree with that UUID or its exact standard redaction.
+    approval_id = approval['independent_attempt_id']
+    sealed_id = seal.get('independent_attempt_id', attempt if approval_id == attempt else None)
+    forms = {attempt, Trace().redact_agent(attempt)}
+    return approval_id in forms and sealed_id in forms
 
 
 def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity,
@@ -67,7 +77,8 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                 or approval['payload_sha256'] != expected_digest
                 or seal['payload_sha256'] != expected_digest
                 or outcome['run_id'] != run_id or seal['run_id'] != run_id
-                or any(record['independent_attempt_id'] != attempt for record in (claim, reserved, outcome, approval))
+                or any(record['independent_attempt_id'] != attempt for record in (claim, reserved, outcome))
+                or not _sealed_attempt_matches(approval, seal, attempt)
                 or any(reserved[key] != value for key, value in expected_identity.items())
                 or any(approval[key] != expected_identity[key] for key in ('tenant', 'campaign_name'))
                 or approval['accepted'] is not True or approval.get('duplicate_uncertainty_accepted') is not True
@@ -77,6 +88,17 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                 or cleanup['state'] != 'CONFIRMED'
                 or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
             raise ValueError
+        # Older seals lack mutation counters. Where supplied, reconcile the count
+        # with the sealed dispatches and keep the claim's possible persistence.
+        has_mutation_summary = ('campaign_mutations_dispatched' in evidence or 'possible_persistence' in seal)
+        if has_mutation_summary:
+            count = evidence['campaign_mutations_dispatched']
+            if (type(count) is not int or not isinstance(seal['execution'], list)
+                    or count != sum(row.get('kind') == 'sms_campaign_mutation_dispatched' for row in seal['execution'])
+                    or evidence.get('possible_persistence') is not True or seal.get('possible_persistence') is not True
+                    or type(evidence.get('preview_dispatched')) is not bool
+                    or evidence['preview_dispatched'] and count == 0):
+                raise ValueError
         # Preserve original observer-stop isolation and the authorized fresh draft
         # after a sealed safe Setup tag binding miss. Neither reconciles claims.
         failure = outcome['failure']
@@ -126,14 +148,18 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                 row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True)
                 for row in seal.get('execution', ())))
         # Verified Preview and sealed safe stops can precede a fresh attempt.
-        # A runtime stop after a claim needs explicit acceptance of another draft.
+        # A stop with mutation evidence requires acceptance of another draft.
         preview_verified = (
             outcome.get('status') == evidence.get('status') == 'SMS_PREVIEW_VERIFIED'
             and outcome.get('failure') is None and evidence.get('failure') is None
             and 'failure' in seal and seal['failure'] is None and seal.get('stage') == 'preview')
         settled_safe_stop = (
-            failure == seal['failure'] == evidence.get('failure')
-            and _safe_terminal_stop(failure, allow_runtime_stop=accept_test_drafts is True)
+            failure is not None and failure == seal['failure'] == evidence.get('failure')
+            and failure.get('unsafe') is False and not uncertain
+            and failure.get('owner') not in {None, 'authentication', 'authorization', 'security', 'uncertain_write'}
+            and failure.get('category') != 'SECURITY_OR_AUTHORIZATION'
+            and (accept_test_drafts is True if has_mutation_summary else
+                 _legacy_safe_terminal_stop(failure, allow_runtime_stop=accept_test_drafts is True))
             and outcome.get('status') == evidence.get('status') == failure['code']
             and isinstance(seal.get('execution'), list)
             and not any(row.get('unsafe') is True for row in seal['execution']))
@@ -220,8 +246,8 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
             digest = sha256(seal_raw).hexdigest()
             failure = outcome['failure']
             if (seal['payload_sha256'] != expected_digest or approval['payload_sha256'] != expected_digest
-                    or approval['independent_attempt_id'] != attempt
-                    or seal['run_id'] != run_id or seal.get('independent_attempt_id') != attempt
+                    or not _sealed_attempt_matches(approval, seal, attempt) or 'independent_attempt_id' not in seal
+                    or seal['run_id'] != run_id
                     or evidence['attempt_evidence']['file'] != seal_path.name
                     or digest != evidence['attempt_evidence']['sha256']
                     or type(evidence.get('campaign_mutations_dispatched')) is not int
