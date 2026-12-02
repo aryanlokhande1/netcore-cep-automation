@@ -1,0 +1,50 @@
+{
+  "source_run": "b685a35b452b4473b73b8b3073bca39a",
+  "basis": "Live b685a35b observation 13 listed an owned template browse region with two icon candidates (icon_hint search) in the viewport; the Doer scrolled, inspected and took screenshots but never clicked them. The operator's DevTools screenshots show the search glyph i.nxticon-search::before (no accessible name, generic role) inside a bordered clickable container beside Category, and a hover-painted Angular Material card menu button (span.mat-mdc-button-touch-target) at the card's top right.",
+  "operator_evidence": [
+    {"file": "Screenshot 2026-12-01 182508.png", "sha256": "e38ceabb61d455920052264010c3867cdf2d2a386bcfaa5cda90204434ea21c6",
+     "shows": "gallery search glyph beside Category: generic role, no accessible name"},
+    {"file": "Screenshot 2026-12-01 182538.png", "sha256": "fccba42692ee7f3f3510c9ac7e61aff095475bd4fca1b94ffeaaae240ef1d6c7",
+     "shows": "card menu touch target at the card's top right, painted on hover"}
+  ],
+  "retired": [],
+  "revision": {
+    "add_procedures": [
+      {
+        "id": "content-template-gallery-search",
+        "kind": "primary",
+        "stage": "content",
+        "field": "template",
+        "when": "Channel, sender ID and custom domain are verified, the approved template card is not visible, and an owned template browse region lists an icon candidate with icon_hint search.",
+        "steps": [
+          {"tool": "browser_observe", "instruction": "mode=dom; in owned_targets for template take the browse region whose icon_candidates include icon_hint search. If that candidate is outside the viewport, bring it into view with browser_scroll first."},
+          {"tool": "browser_click", "instruction": "Click that search icon candidate with field=template. The glyph has no handler of its own; the click reaches its clickable parent container. Use browser_inspect event_handlers only if the click changed nothing."},
+          {"tool": "browser_observe", "instruction": "mode=dom; find the newly shown search input inside the template browse region."},
+          {"tool": "browser_type", "instruction": "mode=fill the complete approved template name into that search input with field=template."},
+          {"tool": "browser_observe", "instruction": "query the approved template name; confirm exactly one card whose text shows the approved name and, in the same card, the approved template ID."},
+          {"tool": "browser_hover", "instruction": "Hover that card's name text; its menu button is concealed until the card is hovered."},
+          {"tool": "browser_click", "instruction": "Observe again and click the card menu, now an owned template target with part widget, with field=template."},
+          {"tool": "browser_observe", "instruction": "mode=dom; find the owned template commit target, the Use action of that card's menu."},
+          {"tool": "browser_click", "instruction": "Click the owned Use commit target with field=template."},
+          {"tool": "observe_sms_stage", "instruction": "Confirm the Content readback verifies template with the approved name and ID before advancing."}
+        ],
+        "verify": "field_verified true for template: the selected template summary shows the approved name and Template ID.",
+        "evidence_refs": ["b685a35b452b4473b73b8b3073bca39a:4556", "b685a35b452b4473b73b8b3073bca39a:8896"]
+      }
+    ],
+    "replace_procedures": [],
+    "add_notes": [],
+    "replace_notes": [
+      {"handle": "stage_notes.content#3",
+       "text": "When no exact owned template selection target is listed, use content-template-gallery-search first: the gallery search icon is an icon_candidate of the owned template browse region, and clicking it is permitted browsing.",
+       "evidence_refs": ["b685a35b452b4473b73b8b3073bca39a:4556"]},
+      {"handle": "donts#5",
+       "text": "Do not infer that a template is selectable from rendered ID labels; select it only through the exact card's owned Use action.",
+       "evidence_refs": ["b685a35b452b4473b73b8b3073bca39a:8896"]}
+    ],
+    "remove_notes": [
+      {"handle": "field_guidance.template#1", "reason": "Restates one terminal readback; not actionable."},
+      {"handle": "expected_observations#4", "reason": "Restates one run's readback; not actionable."}
+    ]
+  }
+}

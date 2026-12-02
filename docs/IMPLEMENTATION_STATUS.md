@@ -1,5 +1,25 @@
 # Implementation status
 
+## Operator-evidenced template gallery procedure, 2 December 2026
+
+Live `b685a35b452b4473b73b8b3073bca39a` verified Login, Setup, Audience, Channel, Sender ID and Custom domain, then stopped at `SMS_STUCK_NO_MEANINGFUL_PROGRESS` on the template.
+
+Cause:
+- **Targets and authorization were not the problem.** From Content observation 13 (`:4556`), the template browse region was owned and listed two `icon_hint: search` icon candidates in the viewport. A browse-region click on them would have been authorized.
+- **Guidance and Doer choices were the problem.** The active strategy `780d78c6…` taught only scroll, observe, inspect, screenshot and stop, and it said not to repeat clicks on unrecognized template elements. The Doer scrolled 6 times, took 5 screenshots and inspected the region containers, but never clicked, typed, hovered or used the pointer.
+
+Correction:
+- The operator's gallery procedure is stored through the existing strategy mechanism as `content-template-gallery-search` (primary, untested). Its steps: locate the search icon candidate, click it (its clickable parent handles the click), fill the approved name, confirm the exact name and ID in one card, hover the card, open its menu, click the owned Use, and verify independently.
+- The patch is `skills/sms/operator/gallery-search-2026-12-02.json`, applied by `python -m modules.sms.operator_strategy`. It passes the same patch validation as a Teacher revision and cites `b685…:4556` and `:8896`.
+- Provenance uses the new source `OPERATOR_EVIDENCE_REVISION` and records the SHA-256 digests of the operator's two DevTools screenshots.
+- The patch replaces the discouraging Don't and the Content discovery note, and removes two restatements.
+- The active version is now `28441301cbc896d84a1f7ea89cadb42d3edb247253eaced3e294aa3f3a8e5019` (SHA-256 `78e92da6…`), with parent `780d78c6…`. A backup of the store before the change is at `.runtime-state/skill_history/sms/generic-backup-before-operator-20261202`.
+
+Schedule and Preview:
+- **Schedule:** the Observer owns `send_type` (Send later) and the calendar date, month, hour, minute and Apply targets. The strategy's Schedule procedure assumes Send later is already selected, and Schedule has never been reached live, so no procedure is added without live evidence.
+- **Preview:** read-only.
+- **Payload:** the schedule `2026-12-02T16:00+05:30` is valid only until 16:00 IST today; a later run needs a payload renewal.
+
 ## Independent SMS eligibility follow-up, 1 December 2026
 
 Run `c4bde459f39549d09fb852b2a0023d79` had a matching reservation, claim, outcome and evidence seal, plus confirmed cleanup. The controller stopped at the Schedule and Preview request reserve with `unsafe=false`. Eligibility excluded controller-owned stops despite the matching evidence. Claimed controller and provider stops in the supported safe categories now require explicit acceptance of another test draft. An unclaimed stop still requires sealed proof of zero mutations. Historical claims, possible persistence and reconciliation records are retained. Autonomous check-only passed against the retained history with a fresh UUID.

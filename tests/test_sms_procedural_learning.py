@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -647,3 +648,53 @@ def test_live_tool_usage_shows_the_doer_never_scrolled_hovered_or_screenshotted(
     content = usage['content']
     assert {'browser_scroll', 'browser_hover', 'browser_screenshot', 'browser_pointer'} <= set(content['never_called'])
     assert content['calls']['browser_observe'] > content['calls'].get('browser_click', 0)
+
+
+OPERATOR_PATCH = Path('skills/sms/operator/gallery-search-2026-12-02.json')
+LIVE_STORE = Path('.runtime-state/skill_history/sms')
+
+
+def test_operator_gallery_procedure_applies_to_the_live_lineage_as_untested_knowledge(tmp_path):
+    """Live b685a35b: the browse region listed search icon candidates but the active strategy only taught
+    scroll/inspect/stop. The operator's procedure is stored through the strategy mechanism, untested."""
+    import shutil
+
+    from modules.sms import operator_strategy
+
+    if not (LIVE_STORE / 'generic' / 'active.json').exists() or not (
+            operator_strategy.RUNS / 'login-whatsapp-b685a35b452b4473b73b8b3073bca39a').exists():
+        pytest.skip('retained live store or evidence is not present in this checkout')
+    shutil.copytree(LIVE_STORE / 'generic', tmp_path / 'generic')  # a copy: the live store is never written
+    # Replay onto the version the operator patched (the live store may already carry the patch).
+    pointer = tmp_path / 'generic' / 'active.json'
+    active = json.loads(pointer.read_bytes())
+    base = '780d78c61ee3aa97f50dcffcc3fe1f505637e2b04c1854fac11db2be1a93599b'
+    if base not in active['versions']:
+        pytest.skip('the patched parent version is not in this store')
+    raw = (tmp_path / 'generic' / 'versions' / base / 'strategy.md').read_bytes()
+    pointer.write_text(json.dumps({'version': base, 'sha256': hashlib.sha256(raw).hexdigest(),
+                                   'versions': active['versions'][:active['versions'].index(base) + 1]}))
+    for later in active['versions'][active['versions'].index(base) + 1:]:
+        shutil.rmtree(tmp_path / 'generic' / 'versions' / later)
+    parent = learning.load_generic_strategy(root=tmp_path)
+    patch = json.loads(OPERATOR_PATCH.read_bytes())
+    update = operator_strategy.revise(patch, root=tmp_path)
+    following = learning.load_generic_strategy(root=tmp_path)
+    assert following.metadata['version'] == update['version'] and update['source'] == 'OPERATOR_EVIDENCE_REVISION'
+    assert update['parent_version'] == parent.metadata['version']
+    statuses = {row['id']: row['status'] for row in following.metadata['procedures']}
+    assert statuses['content-template-gallery-search'] == 'untested'
+    assert all(statuses[row['id']] == row['status'] for row in parent.metadata['procedures'])  # nothing else changed status
+    assert 'content-template-gallery-search' in following.content and 'icon_candidate' in following.content
+    assert 'do not repeat ineffective clicks on unrecognized template elements' not in following.content
+    provenance = json.loads((learning.generic_root(tmp_path) / 'versions' / update['version'] / 'provenance.json').read_bytes())
+    assert provenance['operator_evidence'][0]['sha256'] and provenance['source_run'] == patch['source_run']
+    # An uncited or fabricated citation is rejected with the patch location.
+    forged = copy.deepcopy(patch)
+    forged['revision']['add_procedures'][0]['id'] = 'content-template-gallery-search-2'
+    forged['revision']['add_procedures'][0]['steps'] = forged['revision']['add_procedures'][0]['steps'][:3]
+    forged['revision']['add_procedures'][0]['evidence_refs'] = ['b685a35b452b4473b73b8b3073bca39a:999999']
+    forged['revision']['replace_notes'] = forged['revision']['remove_notes'] = []
+    with pytest.raises(learning.StrategyValidationError) as error:
+        operator_strategy.revise(forged, root=tmp_path)
+    assert error.value.location.startswith('revision.add_procedures[0]')

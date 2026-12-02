@@ -31,7 +31,9 @@ SEED_PATH = SKILL_PATH.with_name('strategy.generic.json')
 SEED_RENDERED_PATH = SKILL_PATH.with_name('strategy.generic.md')
 SEED_VERSION = 'generic-seed-v2'
 SEED_SHA256 = 'e6b2ffc8c2348631ca0a8eb6d3ae1fd2ab3dc4058a468dcc80af6c0a5df39a6a'
-SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE'})
+# OPERATOR_EVIDENCE_REVISION: procedural knowledge the operator supplied with live evidence, applied as a
+# patch and validated by the same rules as a Teacher revision (procedures start untested).
+SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE', 'OPERATOR_EVIDENCE_REVISION'})
 REVISION_SOURCES = SOURCES - {'GENERIC_SEED'}
 STAGE_NAMES = ('setup', 'audience', 'content', 'schedule', 'preview')
 CHANNEL_TOOLS = frozenset({'open_sms_campaign', 'observe_sms_stage', 'advance_sms_stage'})

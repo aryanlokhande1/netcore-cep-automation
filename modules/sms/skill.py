@@ -304,7 +304,8 @@ def record_strategy_loaded(strategy, trace, *, root=STRATEGY_ROOT):
     from learning.skill_storage.registry import SkillStore
 
     if strategy.metadata['version'] == 'baseline' or strategy.metadata.get('source') in {
-            'GENERIC_CATALOG_BASELINE', 'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE'}:
+            'GENERIC_CATALOG_BASELINE', 'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATUS_UPDATE',
+            'OPERATOR_EVIDENCE_REVISION'}:
         return
     store = SkillStore(root)
     row = {'state': 'LOADED', 'run_id': trace.run_id, 'strategy_sha256': strategy.digest}
