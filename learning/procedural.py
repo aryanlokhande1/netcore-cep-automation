@@ -81,10 +81,14 @@ class LearningChannel:
     sealed_evidence: str            # sealed attempt evidence file name
     result_file: str                # terminal result file name
     load_skill: Callable | None = None     # stable SKILL.md loader for explicit graduation
+    # Further channel tools the Doer registers (optional shortcuts). Loading re-validates every stored
+    # version against this static set, so it must equal the registered catalog (live c009388e: a
+    # Teacher note naming set_rcs_field validated against the live catalog, then failed to load).
+    shortcut_tools: frozenset = frozenset()
 
     @property
     def channel_tools(self):
-        return frozenset({self.entry_tool, self.observe_tool, self.advance_tool})
+        return frozenset({self.entry_tool, self.observe_tool, self.advance_tool}) | self.shortcut_tools
 
     @property
     def read_only_tools(self):

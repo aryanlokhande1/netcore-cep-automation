@@ -64,6 +64,7 @@ RCS = LearningChannel(
     stage_fields=_stages, prerequisites=_prerequisites, contract=_contract,
     readback_kind='rcs_stage_readback', transition_kind='rcs_transition_dispatched',
     sealed_evidence='rcs-attempt-evidence.json', result_file='rcs-result.json', load_skill=_load_skill,
+    shortcut_tools=frozenset({'set_rcs_field', 'rcs_picker', 'rcs_pointer'}),
 )
 
 for _name in ('apply_revision', '_stage_fields', 'allowed_tools', 'check_text', 'validate_document',

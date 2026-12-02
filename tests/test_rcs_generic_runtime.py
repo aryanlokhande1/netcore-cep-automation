@@ -82,7 +82,7 @@ def test_exercise_needs_rcs_observer_readback():
 
 
 def test_teacher_evidence_kinds_are_per_channel():
-    causal, _context, start, readback, _result = evidence_kinds(rcs_learning.CHANNEL)
+    causal, _context, start, readback, _result, operation = evidence_kinds(rcs_learning.CHANNEL)
     assert readback == 'rcs_stage_readback' and start == 'rcs_campaign_doer_invoked' and readback in causal
     assert evidence_kinds()[3] == 'sms_stage_readback'
     events = [{'id': 'r:0', 'kind': 'rcs_campaign_doer_invoked'},

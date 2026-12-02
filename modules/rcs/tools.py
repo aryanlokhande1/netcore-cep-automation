@@ -29,7 +29,21 @@ from modules.whatsapp.browser_baseline import BaselineStop
 from modules.whatsapp.contract import SetupStop, V2Stop
 from modules.whatsapp.tools import V2BrowserTools
 
-PREDISPATCH_TRANSITION_FAILURES = frozenset(('RCS_TRANSITION_TARGET_STALE', 'RCS_TRANSITION_TARGET_UNBOUND'))
+PREDISPATCH_TRANSITION_FAILURES = frozenset(('RCS_TRANSITION_TARGET_STALE', 'RCS_TRANSITION_TARGET_UNBOUND',
+                                             'RCS_NEXT_STEP_OBSTRUCTED'))
+# Live c009388e: a fixed, opaque-origin notification iframe (top 100 px) covered the header Next Step for
+# about 15 s. A covered, undispatched transition waits passively (no click, no hit-test bypass) for the
+# cover to go, then rebinds and retries; a cover that stays is returned to the Doer as recoverable.
+OBSTRUCTION_WAIT_SECONDS = 20
+OBSTRUCTION_WAITS_PER_ADVANCE = 2
+TRANSITION_HIT_CLEAR = r'''(selector => {
+  const control = selector && document.querySelector(selector);
+  if (!control) return false;
+  const r = control.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !!hit && control.contains(hit);
+})'''
 FIELD_NAMES = Literal.__getitem__(tuple(key for key, spec in FIELDS.items() if spec.kind != 'read'))
 FOCUS_NAMES = Literal.__getitem__(tuple(FIELDS))
 PICKER_NAMES = Literal.__getitem__(tuple(key for key, spec in FIELDS.items() if spec.kind in ('picker', 'tag')))
@@ -1003,6 +1017,26 @@ class CampaignTools(RCSCapabilityAdapter):
             if monitor is not None:
                 await monitor.close()
 
+    async def await_obstruction_clear(self, original):
+        """Read-only bounded wait for a covered, undispatched transition control to become hittable."""
+        started = monotonic()
+        self.event('transition_obstruction_wait', dispatch_status='NOT_DISPATCHED',
+                   bound_seconds=OBSTRUCTION_WAIT_SECONDS, obstruction=self.transition_obstruction)
+        while monotonic() - started < OBSTRUCTION_WAIT_SECONDS and not self.stop:
+            await asyncio.sleep(.5)
+            facts, document = await self.observer.sample()
+            if document != original:
+                raise V2Stop('RCS_TRANSITION_SOURCE_DOCUMENT_CHANGED', owner='authorization', unsafe=True)
+            if facts['visible_stage'] and await self.browser.page.evaluate(
+                    TRANSITION_HIT_CLEAR + '(' + json.dumps(facts['advance']) + ')'):
+                self.event('transition_obstruction_cleared', ok=True, dispatch_status='NOT_DISPATCHED',
+                           waited_seconds=round(monotonic() - started, 2))
+                self.transition_obstruction = None
+                return True
+        self.event('transition_obstruction_persisted', ok=False, dispatch_status='NOT_DISPATCHED',
+                   waited_seconds=round(monotonic() - started, 2))
+        return False
+
     async def handoff_obstruction(self, original, expected_fields):
         if getattr(self, 'autonomous_mode', False):
             self.event('transition_autonomous_stop', dispatch_status='OUTCOME_UNVERIFIED' if self.pending else 'NOT_DISPATCHED',
@@ -1049,6 +1083,7 @@ class CampaignTools(RCSCapabilityAdapter):
         original = await self.protect()
         popup_closed = False
         fresh_retry = False
+        obstruction_waits = 0
         while True:
             check = await self.read()
             required = STAGE_FIELDS[source_stage]
@@ -1076,11 +1111,21 @@ class CampaignTools(RCSCapabilityAdapter):
                                 'action_binding_changed', 'action_hit_blocked'):
                 code = 'RCS_TRANSITION_TARGET_UNBOUND' if dispatched == 'binding_failed' else 'RCS_TRANSITION_TARGET_STALE'
                 if dispatched == 'action_hit_blocked':
+                    frame = (self.transition_obstruction or {}).get('iframe') or {}
+                    if frame.get('security_title'):
+                        # Authentication or challenge frames are never waited out or dismissed.
+                        raise V2Stop('RCS_SECURITY_FRAME_OVER_TRANSITION', owner='security', unsafe=True)
+                    if obstruction_waits < OBSTRUCTION_WAITS_PER_ADVANCE:
+                        obstruction_waits += 1
+                        if await self.await_obstruction_clear(original):
+                            continue  # rebind from a fresh sample and retry the undispatched transition
                     # Expose the actual blocker through the existing AX inspection.
                     await self.observe('accessibility', None)
-                    if await self.handoff_obstruction(original, fields):
+                    if not getattr(self, 'autonomous_mode', False) and await self.handoff_obstruction(original, fields):
                         continue
-                    raise V2Stop(code, owner='recognition')
+                    # Retry-safe: nothing was dispatched. The Doer gets the obstruction in its state and may
+                    # inspect it, dismiss a legitimate application cover with the generic tools, then advance again.
+                    raise V2Stop('RCS_NEXT_STEP_OBSTRUCTED', owner='recognition')
                 if fresh_retry:
                     raise V2Stop(code, owner='recognition')
                 fresh_retry = True

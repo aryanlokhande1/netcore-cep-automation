@@ -1570,20 +1570,28 @@ def _compact_generic(event):
 
 
 def evidence_kinds(channel=None):
-    """(causal, context, start, readback, tool-result) event kinds of a channel's Doer; SMS by default."""
+    """(causal, context, start, readback, tool-result, channel-operation) event kinds; SMS by default."""
     if channel is None:
-        return GENERIC_CAUSAL, GENERIC_CONTEXT, 'sms_campaign_doer_invoked', 'sms_stage_readback', 'sms_mcp_result'
+        return (GENERIC_CAUSAL, GENERIC_CONTEXT, 'sms_campaign_doer_invoked', 'sms_stage_readback', 'sms_mcp_result',
+                None)
     prefix = channel.event
+    operation = f'{prefix}_browser_operation'
     return (frozenset({'browser_approaches_exhausted', channel.readback_kind, channel.transition_kind,
                        f'{prefix}_working_strategy_application', f'{prefix}_doer_executable_defect'}),
-            frozenset({'browser_capability', 'model_result', f'{prefix}_tool_finished'}),
-            f'{prefix}_campaign_doer_invoked', channel.readback_kind, f'{prefix}_tool_finished')
+            frozenset({'browser_capability', 'model_result', f'{prefix}_tool_finished', operation}),
+            f'{prefix}_campaign_doer_invoked', channel.readback_kind, f'{prefix}_tool_finished', operation)
+
+
+# Channel tool internals carried as context only when they record an outcome (live c009388e: the RCS
+# transition obstruction, its stale-target predicate and the stop were invisible to the Teacher).
+_OPERATION_NOISE = frozenset({'readback', 'accessibility', 'browser_dom', 'tool_started', 'browser_bind',
+                              'browser_wait', 'browser_navigation'})
 
 
 def generic_campaign_evidence(events, input_cap, *, channel=None):
     """Bounded Teacher evidence. Causal actions, refusals, readbacks and stops are never dropped;
     context is reduced first and every reduction is counted in the returned omissions."""
-    causal_kinds, context_kinds, start_kind, readback_kind, result_kind = evidence_kinds(channel)
+    causal_kinds, context_kinds, start_kind, readback_kind, result_kind, operation_kind = evidence_kinds(channel)
     start = next((index for index, event in enumerate(events) if event.get('kind') == start_kind), 0)
     rows, pending = [], {}
     for event in events[start:]:
@@ -1599,11 +1607,14 @@ def generic_campaign_evidence(events, input_cap, *, channel=None):
             continue  # the browser_capability event records the same call
         if kind not in causal_kinds | context_kinds:
             continue
+        if kind == operation_kind and (event.get('action') in _OPERATION_NOISE or not (
+                event.get('ok') is False or event.get('dispatch_status') or event.get('code'))):
+            continue
         row = _compact_generic(event)
         if kind in {'browser_capability', result_kind} and row.get('tool') in pending:
             row['arguments'] = pending.pop(row['tool'])
         causal = (kind in causal_kinds or kind == 'model_result'
-                  or kind == 'browser_capability' and bool(row.get('dispatch_status') or row.get('ok') is False)
+                  or kind in {'browser_capability', operation_kind} and bool(row.get('dispatch_status') or row.get('ok') is False)
                   or kind == result_kind and row.get('ok') is False)
         rows.append({'causal': causal, 'row': row})
     omissions = {'observation_samples_removed': 0, 'context_events_removed': 0, 'lists_trimmed': 0,

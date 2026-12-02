@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from time import monotonic
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from langchain_core.tools import StructuredTool
 from pydantic import StrictFloat, StrictStr, create_model
@@ -995,6 +995,38 @@ class SMSExecutor:
     @property
     def mcp_scope_stage(self):
         return 'sms_campaign' if self.continuous else self.stage
+
+    async def capture_unrecognized_destination(self):
+        """Read-only, privacy-filtered structure of a destination the Observer could not recognize.
+
+        Live a84c4bf8: after the single Preview dispatch the admitted .../sms_campaign/preview?... page had zero
+        recognized landmarks, forms or stage anchors, and nothing else was retained to correct recognition. This
+        records the path shape (digits masked), query keys (no values) and the shared DOM and accessibility
+        inventories with the Doer's public-text masking. It never acts and never blocks the stop.
+        """
+        try:
+            route = urlsplit(await self.browser.page.url())
+            capture = {'path_template': re.sub(r'\d+', '{n}', route.path),
+                       'query_keys': sorted({key for key, _ in parse_qsl(route.query, keep_blank_values=True)}),
+                       'fragment_present': bool(route.fragment)}
+        except Exception as error:  # diagnostics only
+            capture = {'route_error': type(error).__name__}
+        for mode in ('dom', 'accessibility'):
+            try:
+                seen = await self.capabilities.observe(mode=mode) if self.capabilities is not None else None
+            except Exception as error:  # diagnostics only; the stop below stands either way
+                capture[mode] = {'error': type(error).__name__}
+                continue
+            if not isinstance(seen, dict):
+                capture[mode] = {'error': 'OBSERVATION_UNAVAILABLE'}
+                continue
+            capture[mode] = {'ok': seen.get('ok'), 'code': seen.get('code'), 'element_count': len(seen.get('elements') or ()),
+                             'elements': [{key: row.get(key) for key in ('tag', 'role', 'name', 'kind', 'label', 'context',
+                                                                        'state', 'icon_hint') if row.get(key) is not None}
+                                          for row in (seen.get('elements') or ())[:150]]}
+        self.browser.trace.agent_event('sms_unrecognized_destination_capture', role='observer', stage=self.stage,
+                                       **capture)
+        return capture
 
     def observed_preview_destination(self, current, document):
         if self.stage != 'preview' or not self.preview_dispatched or self.transition_source_document is None:
@@ -3178,6 +3210,10 @@ class SMSExecutor:
             'change template', 'load more', 'show more templates', 'next page', 'previous page',
             'publish', 'reports', 'settings', 'finish later', 'save & publish', 'activate', 'send',
             'previous month', 'next month', 'hour', 'minute', 'setup', 'audience', 'content', 'schedule',
+            # Generic Preview/summary vocabulary, so an unrecognized destination is diagnosable (live a84c4bf8).
+            'preview', 'summary', 'campaign summary', 'campaign details', 'details', 'back', 'edit', 'send test',
+            'test', 'message', 'sender id', 'channel', 'template', 'audience', 'tags', 'campaign name',
+            'scheduled', 'timezone', 'custom domain', 'segments/lists',
             *(name.lower() for name in (*calendar.month_abbr[1:], *calendar.month_name[1:])),
             *(str(value) for value in range(1, 32)),
             *(f'{value:02d}' for value in range(60)),
@@ -3661,6 +3697,7 @@ class SMSExecutor:
                     'supported_operations': self.stage_operations()}
         arrived = await record_campaign_readback(self, settle=True)
         if not arrived['stage_visible']:
+            await self.capture_unrecognized_destination()
             raise V2Stop('SMS_DESTINATION_STAGE_UNVERIFIED', owner='observer', unsafe=True)
         if self.stage == 'preview':
             if not verified_stage(arrived):

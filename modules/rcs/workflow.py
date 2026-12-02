@@ -156,34 +156,37 @@ def historical_login_receipt(record):
 LEARNING_RETRY_STOPS = {'RCS_SCHEDULE_REPEATED_REJECTED_CALL', 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED'}
 
 
-def can_repeat_iteration(report, *, autonomous, independent):
-    if report.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED':
-        return False
-    if report.get('status') == 'RCS_PREVIEW_VERIFIED':
-        return True
-    failure = report.get('failure') or {}
-    if (not iteration_login_verified(report, autonomous=autonomous) or not report.get('task_doer_invoked')
-            or report.get('dispatch_uncertain') is not False or failure.get('retry_safe') is not True
-            or failure.get('owner') in {'authorization', 'authentication', 'security', 'uncertain_write', 'executor'}
-            or (not independent and report.get('persistence_claim'))):
-        return False
-    if failure.get('code') not in LEARNING_RETRY_STOPS:
-        return True
+def iteration_retry_blockers(report, *, autonomous, independent):
+    """Why another fresh iteration may not follow (empty: eligible). SMS learning-loop semantics:
+    a retry needs a safe, cleaned-up, verified-Login stop and a validated Teacher-authored revision of
+    the exact strategy this attempt loaded; verified Preview may repeat for graduation evidence."""
+    from modules.sms.workflow import teacher_guidance
 
-    # Safe dispatch status is necessary. Use another fresh slot only when the
-    # validated child introduces an untried recovery for this attempt's blocker.
-    blocked = report.get('last_recoverable_failure') or {}
-    stage = blocked.get('stage')
-    field = (blocked.get('arguments') or {}).get('field')
+    if report.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED':
+        return ['OWNED_BROWSER_CLEANUP_UNCONFIRMED']
+    if report.get('status') == 'RCS_PREVIEW_VERIFIED':
+        return []
+    failure = report.get('failure') or {}
     review = report.get('teacher_review') or {}
-    update = review.get('strategy') or {}
-    targets = {f'stage:{stage}', field} - {None}
-    return bool(stage in STAGES and report.get('strategy_sha256')
-                and review.get('status') == 'WORKING_STRATEGY_UPDATED'
-                and update.get('state') == 'VALIDATED' and update.get('evidence_kind') == 'failed_approach'
-                and update.get('field') in targets
-                and update.get('parent_sha256') == report['strategy_sha256']
-                and update.get('sha256') and update['sha256'] != report['strategy_sha256'])
+    update = review.get('working_strategy') or {}
+    conditions = {
+        'LOGIN_NOT_VERIFIED_OR_CONFIRMED': not iteration_login_verified(report, autonomous=autonomous),
+        'TASK_DOER_NOT_INVOKED': not report.get('task_doer_invoked'),
+        'RETRY_SAFETY_UNESTABLISHED': report.get('dispatch_uncertain') is not False
+            or failure.get('retry_safe') is not True,
+        'FAILURE_OWNER_NOT_ELIGIBLE': failure.get('owner') in {
+            'authorization', 'authentication', 'security', 'uncertain_write', 'executor', 'application'},
+        'PERSISTENCE_CLAIM_REQUIRES_INDEPENDENT_ATTEMPTS': not independent and bool(report.get('persistence_claim')),
+        'CODE_FIX_REQUIRED': failure.get('code') == 'CODE_FIX_REQUIRED'
+            or review.get('classification') == 'CODE_FIX_REQUIRED',
+        'NO_VALIDATED_WORKING_STRATEGY': not teacher_guidance(review)
+            or not report.get('strategy_sha256') or update.get('parent_sha256') != report.get('strategy_sha256'),
+    }
+    return [reason for reason, failed in conditions.items() if failed]
+
+
+def can_repeat_iteration(report, *, autonomous, independent):
+    return not iteration_retry_blockers(report, autonomous=autonomous, independent=independent)
 
 
 def recorded_budget_stop(record):
@@ -409,7 +412,11 @@ class Attempt:
             'with the generic tools instead of repeating it unchanged.\n'
             '- TTL is never written: the Observer reads the retained default. When every field of a stage verifies, '
             'close any open popup and call advance_rcs; it is the only way to press Next Step or Save and Preview and '
-            'it stops at verified Preview.\n\n'
+            'it stops at verified Preview. advance_rcs already waits a bounded time for a covering application '
+            'overlay to go. If it still returns RCS_NEXT_STEP_OBSTRUCTED (nothing was dispatched), read '
+            'transition_obstruction, inspect the cover with browser_observe, dismiss an ordinary application popup '
+            'with its own close control or browser_key Escape, or browser_wait, then call advance_rcs again. Never '
+            'interact with authentication or security frames.\n\n'
             'Recovery: after a failed or ineffective action, read fresh DOM, accessibility or visual evidence and '
             'choose a genuinely different method (another control or part of the widget, keyboard instead of pointer, '
             'search-then-select, scroll an overlay). Never repeat an identical operation that had no effect. Two '
@@ -945,6 +952,25 @@ class Attempt:
 USAGE_FIELDS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens', 'reasoning_tokens')
 
 
+def write_result_artifact(report):
+    """rcs-result.json beside the sealed rcs-attempt-evidence.json: the terminal outcome the shared
+    learning engine reads for live exercises and graduation accounting. Written once."""
+    directory = report.get('artifact_directory')
+    if not directory:
+        return None
+    path = Path(directory) / 'rcs-result.json'
+    sealed = Path(directory) / 'rcs-attempt-evidence.json'
+    record = {key: report.get(key) for key in (
+        'run_id', 'workflow', 'status', 'failure', 'cleanup', 'iteration', 'attempt_id', 'payload_sha256',
+        'login_verification', 'authentication_verified', 'strategy_version', 'strategy_sha256', 'skill_sha256',
+        'dispatch_uncertain', 'persistence_claim', 'elapsed_seconds', 'campaign_doer_seconds', 'iteration_retry')}
+    record['attempt_evidence'] = {'file': sealed.name, 'sha256': report.get('attempt_evidence_sha256')}
+    record['teacher'] = {key: (report.get('teacher_review') or {}).get(key)
+                         for key in ('status', 'classification', 'strategy')}
+    claim_write(path, record, 'RCS_RESULT_ALREADY_RECORDED')
+    return path
+
+
 def record_preview_receipt(attempt, report):
     """Append a live verified-Preview receipt for the exact loaded strategy (graduation evidence only)."""
     from modules.sms.skill import _atomic_write
@@ -1197,8 +1223,9 @@ async def run(args):
             schedule_time(payload)
             if state['attempts']:
                 previous = state['attempts'][-1]
-                if (previous.get('failure') or {}).get('code') in LEARNING_RETRY_STOPS:
-                    expected = (previous['teacher_review'].get('strategy') or {}).get('sha256')
+                expected = ((previous.get('teacher_review') or {}).get('working_strategy') or {}).get('content_sha256')
+                if previous.get('status') != 'RCS_PREVIEW_VERIFIED' and expected:
+                    # The next fresh Doer must load exactly the revision the Teacher validated for this blocker.
                     try:
                         active = rcs_learning.load_generic_strategy().digest
                     except (OSError, ValueError, V2Stop) as error:
@@ -1261,6 +1288,12 @@ async def run(args):
                 review['strategy_export_error'] = type(error).__name__
         report['teacher_review'] = review
         report['teacher_usage'] = review.get('usage')
+        blockers = iteration_retry_blockers(report, autonomous=autonomous, independent=independent)
+        report['iteration_retry'] = {'eligible': not blockers, 'blockers': blockers}
+        try:
+            write_result_artifact(report)
+        except (OSError, TypeError, ValueError) as error:
+            report['reporting_error'] = type(error).__name__
         if getattr(attempt, 'trace', None) and hasattr(attempt, 'doer_usage_start'):
             report['login_doer_usage'] = request_usage(
                 attempt.trace, stop=attempt.doer_usage_start, role='doer')
@@ -1278,6 +1311,7 @@ async def run(args):
         print(f'[LEARNING] {review["status"]} | {review["strategy_before"] or "unavailable"} -> '
               f'{review["strategy_after"] or "unavailable"}', flush=True)
         print(f'[EVIDENCE] {report["artifact_directory"]}', flush=True)
+        print(f'[ITERATION] Retry {"eligible" if not blockers else "blocked: " + ", ".join(blockers)}', flush=True)
         rows = usage_rows(report)
         print_token_table([*rows, sum_usage(rows)], title=f'Iteration {number} provider usage')
         return {'attempts': [*state['attempts'], report]}
