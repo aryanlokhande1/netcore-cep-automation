@@ -829,6 +829,85 @@ async def test_generic_schedule_send_later_calendar_apply_and_readback_in_chromi
     assert await browser.page.evaluate('window.publishClicks') == 0 and claims == [0]
 
 
+SMS_SCHEDULE_SHAPE = r'''(() => {
+  // Live 9a86e946 shape: a Material radio group (Send now / Send later), one date/time text input in a form
+  // field, no timezone control, and picker controls present but hidden until the field is clicked.
+  document.body.innerHTML = `<main id="schedule"><h2>Schedule</h2><form>
+    <mat-radio-group><mat-radio-button><label><input type="radio" name="send"> Send now</label></mat-radio-button>
+      <mat-radio-button><label><input type="radio" name="send"> Send later</label></mat-radio-button></mat-radio-group>
+    <div><label>Select date &amp; time</label><mat-form-field><input type="text" id="when" required></mat-form-field></div>
+  </form>
+  <div id="picker" style="opacity:0"><span id="month">December 2026</span><button aria-label="Next month">&gt;</button>
+    <button class="day">1</button><button class="day">2</button><button class="day">3</button>
+    <input id="hh" value="00"> : <input id="mm" value="00"><button id="cancel">Cancel</button><button id="set">Set</button></div>
+  <button id="publish">Save &amp; Publish</button></main>`;
+  location.hash = 'schedule';
+  const picker = document.querySelector('#picker');
+  let day = null;
+  document.querySelector('#when').onclick = () => { picker.style.opacity = '1'; };
+  for (const b of picker.querySelectorAll('.day')) b.onclick = () => { day = b.textContent; b.setAttribute('aria-selected', 'true'); };
+  document.querySelector('#set').onclick = () => {
+    const hh = document.querySelector('#hh').value.padStart(2, '0'), mm = document.querySelector('#mm').value.padStart(2, '0');
+    const h12 = String(((Number(hh) + 11) % 12) + 1).padStart(2, '0');
+    document.querySelector('#when').value = `Dec ${String(day).padStart(2, '0')}, 2026 ${h12}:${mm} ${Number(hh) >= 12 ? 'PM' : 'AM'}`;
+    picker.style.opacity = '0';
+  };
+  window.publishClicks = 0; document.querySelector('#publish').onclick = () => window.publishClicks++;
+})()'''
+
+
+@pytest.mark.asyncio
+async def test_live_9a86e946_sms_schedule_without_timezone_control_reaches_apply_in_chromium(local_browser):
+    """Live 9a86e946: after Send later verified, every date/time target was withheld because discovery required a
+    timezone control the SMS Schedule does not show (target_gaps SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED), and the
+    Doer saw zero owned targets. The field, the opened picker and its confirm action are now owned; the readback
+    verifies the displayed date and time and defers the timezone to Preview."""
+    from modules.sms.workflow import verified_stage
+
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(SMS_SCHEDULE_SHAPE)
+    sms.stage = 'schedule'
+    tools = sms.capabilities
+
+    def target(seen, purpose):
+        rows = [row for row in seen['owned_targets'] if row.get('purpose', '').startswith(purpose)]
+        assert len(rows) == 1, (purpose, seen['owned_targets'], seen.get('target_conditions'), seen.get('target_gaps'))
+        return rows[0]['ref']
+
+    seen = await tools.observe()
+    assert (await tools.click(target(seen, 'Send later option'), field='send_type'))['field_verified'] is True
+    seen = await tools.observe()
+    assert not seen.get('target_gaps') and seen['target_conditions']['schedule_datetime'] == ['OPEN_THE_SCHEDULE_DATE_FIELD']
+    assert (await tools.click(target(seen, 'date and time field'), field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['PICKER_OPEN_SET_APPROVED_DAY_HOUR_MINUTE_THEN_CONFIRM']
+    picker = target(seen, 'open date/time picker')
+    inside = (await tools.observe(within=picker))['elements']
+    two = next(row['ref'] for row in inside if row.get('name') == '2')
+    hour, minute = [row['ref'] for row in inside if row.get('tag') == 'input']
+    assert (await tools.click(two, field='schedule_datetime'))['ok']
+    assert (await tools.type_text(hour, '16', field='schedule_datetime'))['ok']
+    assert (await tools.type_text(minute, '00', field='schedule_datetime'))['ok']
+    refused = await tools.type_text(hour, '17', field='schedule_datetime')  # only approved values
+    assert refused['ok'] is False and refused['dispatched'] is False
+    seen = await tools.observe()
+    confirmed = await tools.click(target(seen, 'confirm the picked date and time'), field='schedule_datetime')
+    assert confirmed['field_verified'] is True, confirmed
+    proof = sms.last_readbacks['schedule']
+    assert proof['fields'] == {'send_type': True, 'schedule_datetime': True}
+    assert proof['timezone']['matched'] is False and proof['timezone']['deferred_to_preview'] is True
+    assert await browser.page.evaluate('window.publishClicks') == 0 and claims == [0]
+    # The deferred timezone must then be displayed and matched at Preview.
+    preview = {'stage': 'preview', 'stage_visible': True, 'prior_verified_fields': {
+        name: True for name in ('campaign_name', 'tag', 'audience_type', 'include_audience', 'channel', 'sender_id',
+                                'custom_domain', 'template', 'template_id', 'send_type', 'schedule_datetime')}}
+    shown = {'campaign_name': {'displayed': True, 'matched': True}}
+    assert not verified_stage({**preview, 'preview': shown})
+    assert verified_stage({**preview, 'preview': {**shown, 'timezone': {'displayed': True, 'matched': True}}})
+    assert not verified_stage({**preview, 'preview': {**shown, 'timezone': {'displayed': True, 'matched': False}}})
+
+
 @pytest.mark.asyncio
 async def test_live_shaped_gallery_icon_search_text_cards_and_hover_menu_in_chromium(local_browser):
     """Live 5b28d3a1/d81978dd: the browse region was never offered (the gallery's common container also held

@@ -811,6 +811,48 @@ GALLERY_SEARCH_INPUTS = r"""(parts => {
 })"""
 
 
+# Live 9a86e946: the SMS Schedule form holds the Send now / Send later radio group and one Material text input
+# (the date/time field, with a click handler); no timezone control is shown. Its picker's controls are in the
+# page but hidden until opened, with a Cancel button. Shape-based, no tenant text beyond fixed control names.
+SMS_SCHEDULE_FORM = r"""(() => {
+ const transparent = n => { for (let el = n; el; el = el.parentElement) if (Number(getComputedStyle(el).opacity) === 0) return true;
+   return false; };  // opacity is not inherited: a hidden picker's controls report their own opacity 1
+ const shown = n => !!n && !!n.getClientRects().length && getComputedStyle(n).visibility === 'visible' && !transparent(n);
+ const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+ const path = n => { const out = []; for (let el = n; el && el !== document.body; el = el.parentElement) {
+     if (!el.parentElement) return null; const sib = [...el.parentElement.children].filter(x => x.localName === el.localName);
+     out.unshift(CSS.escape(el.localName) + ':nth-of-type(' + (sib.indexOf(el) + 1) + ')'); }
+   return 'body > ' + out.join(' > '); };
+ const labelOf = r => norm(r.closest('mat-radio-button,label')?.innerText || [...(r.labels || [])].map(l => l.innerText).join(' '));
+ const radios = [...document.querySelectorAll('input[type=radio]')].filter(r => /^send later$/i.test(labelOf(r)));
+ if (radios.length !== 1) return {code: 'SEND_LATER_UNBOUND'};
+ const later = radios[0];
+ const group = later.closest('mat-radio-group,[role=radiogroup]') || later.closest('label') || later;
+ let form = null, input = null;
+ for (let n = group.parentElement, depth = 0; n && n !== document.body && depth < 6; n = n.parentElement, depth++) {
+   const inputs = [...n.querySelectorAll('input:not([type]),input[type=text],input[type=date],input[type=datetime-local]')]
+     .filter(i => shown(i) && !group.contains(i));
+   if (inputs.length > 1) break;
+   if (inputs.length === 1) { form = n; input = inputs[0]; break; }
+ }
+ const name = b => norm(b.innerText || b.getAttribute('aria-label') || b.value);
+ const buttons = [...document.querySelectorAll('button,[role=button]')].filter(b => shown(b) && !(form && form.contains(b)));
+ const cancels = buttons.filter(b => /^cancel$/i.test(name(b)));
+ let picker = null, commit = null;
+ if (cancels.length === 1) {
+   for (let n = cancels[0].parentElement, depth = 0; n && n !== document.body && depth < 8; n = n.parentElement, depth++) {
+     if (form && n.contains(form)) break;
+     const confirms = buttons.filter(b => n.contains(b) && /^(apply|set|ok|done|confirm)$/i.test(name(b)));
+     if (confirms.length > 1) break;
+     if (confirms.length === 1 && [...n.querySelectorAll('button,[role=button],[role=gridcell],td,input')].filter(shown).length >= 4) {
+       picker = n; commit = confirms[0]; break; }
+   }
+ }
+ return {send_later: later.checked, date: input ? {selector: path(input), value: input.value} : null,
+   picker: picker && path(picker), commit: commit && path(commit), picker_open: !!picker};
+})()"""
+
+
 BROWSE_PARTS = r"""(c => {
  const region = document.querySelector(c.region); if (!region) return [];
  const others = c.others.map(q => document.querySelector(q)).filter(Boolean);
@@ -1012,23 +1054,33 @@ class SMSExecutor:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
         if not observed or observed.get('code'):
             return
+        form = await self.browser.page.evaluate(SMS_SCHEDULE_FORM) or {}
+        if await self.protect() != document:
+            raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
         zone = observed['timezone']
         zone_matches = len(zone) == 1 and zone[0] in {self.payload.timezone, 'Asia/Calcutta'}
+        # No timezone control on this Schedule (live 9a86e946): the timezone is then verified at Preview, which
+        # requires it (prior_verified_fields carries no Schedule timezone proof).
+        zone_deferred = not zone
         schedule.update(zone_matches=zone_matches, zone_name=zone[0] if len(zone)==1 else None,
-                        zone_control_count=len(zone))
+                        zone_control_count=len(zone), zone_deferred=zone_deferred)
         wall_time = when.replace(tzinfo=None)
-        exact = _parse_display(observed['date_value']) == wall_time
-        summary_matches = _summary_matches(observed['summary'], wall_time, self.payload.timezone)
-        if observed['send_later'] and not observed['popup_count'] and zone_matches and exact and summary_matches:
+        displayed = observed.get('date_value') or (form.get('date') or {}).get('value')
+        exact = _parse_display(displayed) == wall_time
+        # A displayed schedule summary must agree; the field's own value is the readback when none is shown.
+        summary_matches = (_summary_matches(observed['summary'], wall_time, self.payload.timezone)
+                           if observed['summary'] else True)
+        closed = not observed['popup_count'] and not form.get('picker_open')
+        if observed['send_later'] and closed and (zone_matches or zone_deferred) and exact and summary_matches:
             facts['fields']['send_type']['matched'] = True
-            schedule.update(matched=True, zone_matches=True, zone_name=zone[0], zone_control_count=1,
-                            date_matches=True, time_matches=True, summary_matches=True)
+            schedule.update(matched=True, date_matches=True, time_matches=True, summary_matches=True)
 
     async def readback(self):
         facts, document = await self.snapshot(settling_setup=True, settling_transition=True)
         schedule = facts['fields'].get('schedule_datetime', {})
         timezone = ({'matched': schedule.get('zone_matches') is True, 'displayed_iana': schedule.get('zone_name'),
-                    'labeled_control_count': schedule.get('zone_control_count', 0), 'source': 'LIVE_SCHEDULE_UI'}
+                    'labeled_control_count': schedule.get('zone_control_count', 0), 'source': 'LIVE_SCHEDULE_UI',
+                    'deferred_to_preview': schedule.get('zone_deferred') is True}
                     if self.stage == 'schedule' else None)
         if (timezone and timezone['matched'] and facts['stage_visible']
                 and facts['fields'].get('send_type', {}).get('matched') is True):
@@ -3126,14 +3178,22 @@ class SMSExecutor:
                 add((view or {}).get('send_later_label'), 'commit', purpose='Send later option')
                 pending.append('SEND_LATER_NOT_SELECTED_CLICK_SEND_LATER_TARGET')
             else:
-                zones = (view or {}).get('timezone', [])
-                if not (state.get('zone_matches') is True or len(zones) == 1 and
-                        zones[0] in {self.payload.timezone, 'Asia/Calcutta'}):
-                    raise Recoverable('SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED', field=field)
+                # Live 9a86e946: the SMS Schedule shows no timezone control, and requiring one here withheld every
+                # date/time target. The timezone is verified by the readback (or at Preview when the Schedule shows
+                # none), not used to hide the controls.
+                form = await self.browser.page.evaluate(SMS_SCHEDULE_FORM) or {}
                 date, clock = when.strftime('%Y-%m-%d'), when.strftime('%H:%M')
                 add(state.get('date'), values=[date], purpose=f'schedule date input (type {date})')
                 add(state.get('time'), values=[clock], purpose=f'schedule time input (type {clock})')
                 add((view or {}).get('date'), values=[date], purpose='calendar date field: click to open the calendar')
+                if not (view or {}).get('date'):
+                    add((form.get('date') or {}).get('selector'),
+                        purpose='date and time field: click it to open the date/time picker')
+                if form.get('picker'):
+                    add(form['picker'], 'browse', purpose='open date/time picker: choose the approved day, hour and '
+                                                          'minute inside it (navigate months if needed)')
+                    add(form.get('commit'), 'commit', purpose='confirm the picked date and time; click once, only after '
+                                                              'the approved day, hour and minute show in the picker')
                 calendar_view = (view or {}).get('widget') or {}
                 for name, purpose in (('next', 'calendar next month'), ('previous', 'calendar previous month'),
                                       ('hour_option', 'approved hour option'), ('minute_option', 'approved minute option')):
@@ -3157,6 +3217,7 @@ class SMSExecutor:
                     add(state.get('apply'), 'commit', purpose='Apply the approved date and time')
                     ready = True
                 pending.append('APPROVED_DATE_TIME_SET_CLICK_APPLY' if ready else
+                               'PICKER_OPEN_SET_APPROVED_DAY_HOUR_MINUTE_THEN_CONFIRM' if form.get('picker') else
                                'SET_APPROVED_DATE_AND_TIME' if calendar_view or (state.get('date') or {}).get('selector') else
                                'OPEN_THE_SCHEDULE_DATE_FIELD')
         if await self.protect() != document:

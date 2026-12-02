@@ -838,3 +838,25 @@ def test_live_c943cd34_unverified_commit_keeps_procedure_and_rejects_the_teacher
     # A revision that leaves the procedure alone still validates.
     assert learning.validate_revision(parent['document'], parent['document'], parent['procedure_status'], [],
                                       exercises=list(used.values()), events_by_id=by_id)
+
+
+def test_live_9a86e946_overlong_procedure_id_is_located_with_its_rule():
+    """Live 9a86e946: Teacher's first revision added schedule-datetime-visible-control-discovery (43 characters);
+    the validator allows 41 and rejected it as location "revision" with no rule, costing a second request."""
+    run = Path('outputs/human-assisted/login-whatsapp-9a86e94611884385bd553b76630a11e8')
+    versions = Path('.runtime-state/skill_history/sms/generic/versions')
+    parent_dir = versions / 'e288884be02cbfb2705d242964d741644c40c693049b874607a3059a5daae1d8'
+    if not run.exists() or not parent_dir.exists():
+        pytest.skip('retained live evidence not present')
+    review = json.loads((run / 'sms-teacher-review.json').read_bytes())
+    rejected = review['corrections'][0]['rejected_structured_response']['revision']
+    assert review['corrections'][0]['error'] == 'SMS_STRATEGY_PROCEDURE_ID_INVALID_OR_DUPLICATE'
+    parent = json.loads((parent_dir / 'provenance.json').read_bytes())
+    complete, origins = learning.apply_revision(parent['document'], rejected, [])
+    with pytest.raises(learning.StrategyValidationError) as error:
+        learning.validate_document(complete)
+    location = error.value.location
+    key = next(key for key in origins if location.startswith(key + ':'))
+    assert origins[key].startswith('revision.add_procedures[0]')
+    assert '43 characters' in location and '3-41' in location
+    assert '3 to 41' in learning.Procedure.model_fields['id'].description

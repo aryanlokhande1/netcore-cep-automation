@@ -75,7 +75,8 @@ class Step(BaseModel):
 
 class Procedure(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    id: str = Field(description='Stable slug, for example setup-tag-owned-option')
+    id: str = Field(description='Stable unique slug of 3 to 41 characters: lowercase letters, digits and hyphens, '
+                                'starting with a letter, for example schedule-datetime-picker')
     kind: Literal['primary', 'alternative', 'recovery', 'observation']
     stage: Literal['setup', 'audience', 'content', 'schedule', 'preview']
     field: str | None
@@ -409,9 +410,14 @@ def validate_document(document, *, catalog_names=None, approved=()):
             item['text'].strip().casefold() for item in document['donts']}:
         raise ValueError('SMS_STRATEGY_CONTRADICTORY_GUIDANCE')
     ids, identities = set(), set()
-    for procedure in document['procedures']:
+    for index, procedure in enumerate(document['procedures']):
         if not re.fullmatch(r'[a-z][a-z0-9-]{2,40}', procedure['id']) or procedure['id'] in ids:
-            raise ValueError('SMS_STRATEGY_PROCEDURE_ID_INVALID_OR_DUPLICATE')
+            # Live 9a86e946: a 44-character id was rejected as "revision" with no rule, so the correction could not
+            # say what to change. Name the procedure and the rule.
+            raise StrategyValidationError(
+                'SMS_STRATEGY_PROCEDURE_ID_INVALID_OR_DUPLICATE',
+                f'procedures[{index}] {procedure["id"]}: id must be unique, 3-41 lowercase letters, digits or hyphens '
+                f'starting with a letter (this one has {len(procedure["id"])} characters)')
         ids.add(procedure['id'])
         identity = _identity(procedure)
         if identity in identities:

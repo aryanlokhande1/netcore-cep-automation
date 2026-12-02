@@ -1,0 +1,53 @@
+{
+  "source_run": "9a86e94611884385bd553b76630a11e8",
+  "basis": "Live 9a86e946 verified Content and Send later (6801), then listed zero Schedule targets: discovery required a timezone control the SMS Schedule does not show (6919 target_gaps SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED). The form holds the Send now / Send later radio group and one date/time text input with a click handler (7031); picker controls with a Cancel button were present but hidden. The code now owns that field, the opened picker region and its single confirm action, verifies the displayed date and time, and defers the timezone to Preview when Schedule shows none. Teacher revision 3fbb1958 taught typing a datetime and confirming a displayed timezone, neither of which this UI offers; this replaces both procedures. Picker internals beyond the hidden controls are not yet observed live, so the steps name roles and purposes, not tenant details.",
+  "operator_evidence": [],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "schedule-send-later-and-time",
+        "kind": "primary",
+        "stage": "schedule",
+        "field": "schedule_datetime",
+        "when": "Schedule is visible; send_type is not verified, or Send later is verified and schedule_datetime is not.",
+        "steps": [
+          {"tool": "browser_click", "instruction": "If send_type is not verified, click the owned send_type target whose purpose is Send later option, with field=send_type."},
+          {"tool": "browser_click", "instruction": "Click the owned schedule_datetime target whose purpose is the date and time field, with field=schedule_datetime; it opens the date/time picker."},
+          {"tool": "browser_observe", "instruction": "mode=dom within the owned picker region (purpose open date/time picker): read its month header, day cells and hour and minute controls."},
+          {"tool": "browser_click", "instruction": "Inside the picker, with field=schedule_datetime: click next or previous month until the approved month shows, then click the approved day."},
+          {"tool": "browser_type", "instruction": "mode=fill the approved hour, then the approved minute, into the picker's hour and minute inputs, field=schedule_datetime. If they are lists, click the approved option instead."},
+          {"tool": "browser_observe", "instruction": "within the picker: confirm the approved day is selected and the hour and minute show the approved values before confirming."},
+          {"tool": "browser_click", "instruction": "Click the owned commit target whose purpose is confirm the picked date and time, once, with field=schedule_datetime. Never repeat it."},
+          {"tool": "observe_sms_stage", "instruction": "Confirm schedule_datetime is verified (timezone is checked at Preview when Schedule shows none), then call advance_sms_stage to reach Preview, observe it and stop."}
+        ],
+        "verify": "field_verified true for schedule_datetime: the date/time field shows the approved date and time with Send later selected and the picker closed.",
+        "evidence_refs": ["9a86e94611884385bd553b76630a11e8:6801", "9a86e94611884385bd553b76630a11e8:6919", "9a86e94611884385bd553b76630a11e8:7031"]
+      },
+      {
+        "id": "schedule-datetime-discover-and-apply",
+        "kind": "recovery",
+        "stage": "schedule",
+        "field": "schedule_datetime",
+        "when": "The owned picker region is listed but its day, hour or minute controls are not readable in DOM observations.",
+        "steps": [
+          {"tool": "browser_observe", "instruction": "mode=accessibility within the owned picker region; look for gridcells, spinbuttons, textboxes or options carrying the approved day, hour and minute."},
+          {"tool": "browser_screenshot", "instruction": "Capture the picker region when accessibility is also unreadable; use it to locate the approved day and the hour and minute controls."},
+          {"tool": "browser_pointer", "instruction": "Click the approved day, then the hour and minute controls, on that fresh screenshot, with field=schedule_datetime; type approved values with browser_type where an input receives focus."}
+        ],
+        "verify": "field_verified true for schedule_datetime after the owned confirm action; if the picker still cannot be read or set, stop with the evidence.",
+        "evidence_refs": ["9a86e94611884385bd553b76630a11e8:6919", "9a86e94611884385bd553b76630a11e8:7031"]
+      }
+    ],
+    "add_notes": [],
+    "replace_notes": [
+      {
+        "handle": "stage_notes.schedule#0",
+        "text": "Choose Send later before any date or time. The SMS Schedule shows no timezone control; the Observer verifies Asia/Kolkata at Preview. Date and time controls accept only the approved schedule.",
+        "evidence_refs": ["9a86e94611884385bd553b76630a11e8:6801", "9a86e94611884385bd553b76630a11e8:6919"]
+      }
+    ],
+    "remove_notes": []
+  }
+}

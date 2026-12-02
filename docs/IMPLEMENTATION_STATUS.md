@@ -21,6 +21,130 @@ RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Sc
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
 
+## SMS Schedule targets without a timezone control; located Teacher id errors, 2 December 2026
+
+### What happened in live `9a86e94611884385bd553b76630a11e8`
+Strategy `e288884b` verified every Content field, template included. The Doer then advanced to Schedule and verified Send later at 07:42:11 (event 6801).
+
+After that, every observation listed **zero owned targets** and no conditions. The gap was `target_gaps: {schedule_datetime: SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED}` (6919).
+
+What the page actually held:
+- **Form:** a Material radio group (Send now / Send later) and one date/time text input in a form field. The input had a click handler, was enabled and passed the hit test (7031).
+- **Picker:** its controls were present but hidden: four textboxes, Cancel and buttons.
+- **No timezone control.** Schedule readbacks report `labeled_control_count: 0`. No retained SMS run has ever shown one on Schedule.
+
+Why the Doer could not act:
+- **Discovery gate:** discovery inherited the WhatsApp/RCS rule (one timezone combobox with an exact label) and raised it before offering any target.
+- **Result:** the Doer had nothing it could act on. It observed, inspected, took screenshots and scrolled (37 Schedule calls, 12 of them `observe_sms_stage`) until `SMS_STUCK_NO_FIELD_PROGRESS`.
+- **Failure owner:** code, not Doer reasoning.
+
+### Correction
+- **Discovery:** the timezone no longer withholds targets. `SMS_SCHEDULE_FORM` (shape-based) recognizes the form's single date/time input (purpose "date and time field: click it to open the date/time picker").
+- **Picker:** the open picker becomes an owned browse region. Clicks and approved hour/minute text are allowed inside it.
+- **Confirm action:** the picker's single Apply/Set/OK/Done/Confirm action is the owned commit. A hidden picker counts as closed (ancestor opacity is checked).
+- **Conditions:** `OPEN_THE_SCHEDULE_DATE_FIELD` → `PICKER_OPEN_SET_APPROVED_DAY_HOUR_MINUTE_THEN_CONFIRM`.
+- **Readback:**
+  - Send later selected, picker closed, and the field's displayed value parses to the approved date and time.
+  - A displayed summary must agree.
+  - A displayed timezone must match. With no timezone control, `deferred_to_preview` is recorded, and Preview's existing `verified_stage` rule requires a displayed, matched timezone.
+- **Unchanged:** the WhatsApp/RCS-shaped calendar keeps its existing targets.
+
+### Teacher
+**The rejected first request** (`SMS_STRATEGY_PROCEDURE_ID_INVALID_OR_DUPLICATE`, location `revision`):
+- **Cause:** the id `schedule-datetime-visible-control-discovery` has 43 characters, but the validator allows 3 to 41. The schema said only "Stable slug", and the error carried no location or rule.
+- **Fix:** the schema states the rule. The error now names `revision.add_procedures[i] <id>`, the rule and the length.
+
+**Accepted revision `3fbb1958`:**
+- **Classification:** MODEL_STRATEGY, with no capability defect, although the packet held the target gap.
+- **What it taught:** a generic observe/inspect/type/select recovery that told the Doer to confirm a displayed Asia/Kolkata timezone, which this page does not have.
+- **Correct part:** the Observer status update that marked `content-template-gallery-search` verified, from live readback 5968.
+
+**Fixes:**
+- `target_gaps` is now a decisive fact in compacted rows.
+- The prompt says a target gap is a capability_defect, not something to teach exploration for.
+
+**Operator revision** `skills/sms/operator/schedule-picker-2026-12-02.json` → active `1ed50cf184683fcf7aa9da66b391141ec8f18fdc1197205f3d4a19781301a4f2` (backup `generic-backup-before-operator-schedule-20261202`):
+- Replaces both Schedule procedures: picker primary, plus an accessibility/screenshot/pointer recovery.
+- Replaces the Schedule timezone note.
+- Both procedures are untested.
+
+### Knowledge audit (SMS working strategy)
+**Verified by independent Observer readback in fresh live Doers:**
+- `setup-campaign-name-fill`
+- `setup-tag-owned-option`
+- `audience-mode-and-include`
+- `content-owned-picker`
+- `content-template-gallery-search`
+
+**Where the useful knowledge came from:**
+- **Template:** search, menu and Use came from operator revisions (`28441301`, `2dfa2419`, `f68e8f70`, `e288884b`) plus code (purposes and conditions).
+- **Schedule:** operator revision `1ed50cf1` plus code.
+- **Teacher revisions since `780d78c6`:** `231b0271`, `e0632ce5` and `3fbb1958` each misdiagnosed a code or recognition defect as strategy. The first two removed working steps.
+- **Still useful from the Teacher:** the early Setup and Audience procedures and status bookkeeping.
+
+**Remaining low-value items:**
+- `content-template-target-diagnosis` and `content-template-gallery-scroll-discovery` (observe/inspect/stop).
+- Recovery notes that repeat the stop rules.
+
+### Self-healing: available now vs planned
+**Available now:**
+- Doer refusals carry `owned_targets` and `target_conditions`.
+- Two distinct failed approaches end STUCK.
+- The Teacher compares with procedure statuses, must classify, and cites events.
+- Validation rejects:
+  - unsupported tools;
+  - unlocated or duplicate items;
+  - dropped verified procedures;
+  - rewrites of procedures whose commit awaits a readback fix.
+- Revisions activate automatically, every version keeps a rollback path, and exercises are recorded per procedure.
+
+**Planned, after all three channels work:**
+- The Teacher compares each failure with the last verified trajectory of the same procedure to name the changed step.
+- A structured code-repair recommendation, proposed only, never applied.
+- Automatic rollback when a revision's first exercise fails and the parent was verified.
+
+### Cross-channel knowledge (plan; storage already exists)
+| Layer | Where |
+|---|---|
+| General browser patterns | `learning.py` field guidance and expected observations |
+| Netcore-wide navigation | contract-derived notes |
+| Shared campaign procedures | tag chip, audience picker, stage transition, calendar (WhatsApp/RCS calendar recognition is already reused by SMS) |
+| Channel procedures | per-channel working strategy |
+| Payload | never in strategy |
+
+Next step: a per-channel strategy store under `.runtime-state/skill_history/<channel>/generic`. Shared candidates are imported as `untested` with provenance `inherited_from: sms@<version>`, so another channel's verified status is never copied or overwritten.
+
+### Token evidence (`9a86e946`, failed run)
+| Role | Requests | Input | Cached | Uncached | Output |
+|---|---|---|---|---|---|
+| Login Doer | 4 | 11,702 | 8,544 | 3,158 | 185 |
+| Campaign Doer | 88 | 791,656 | 589,723 | 201,933 | 4,466 (1,730 reasoning) |
+| Teacher | 2 | 25,612 | 1,801 | 23,811 | 1,983 |
+
+- **Doer input per request:** 5,739 at first, mean 8,996, max 12,935.
+- **Strategy size:** about 22 kB is resent with every request (cached).
+- **Calls per stage:** Setup 10, Audience 16, Content 24, Schedule 37 (all wasted on the code defect above).
+- **Cost:** unavailable; no model pricing is configured.
+
+Optimization plan, ordered by evidence:
+1. Load only the current stage's procedures and notes.
+2. Return only the changes since the last observation.
+3. Drop `observe_sms_stage` repeats when the last readback of the same document is unchanged (12 in Schedule).
+4. Summarize completed stages.
+5. Advance immediately (the `next_action` hint already exists).
+
+Compare successful runs only.
+
+### Graduation
+Graduation is unchanged: three fresh-login live iterations of one candidate strategy through independently verified Preview. Strategy validation, live success, demonstrated recovery, graduation and efficiency are tracked separately.
+
+### Validation
+- **Local Chromium, SMS shape:** the live-shaped form passes the whole chain: Send later, date field, picker, day, hour, minute, confirm, readback with a deferred timezone. An unapproved hour is refused. Preview needs a displayed, matched timezone.
+- **Local Chromium, shared calendar:** still passes.
+- **Teacher replay:** the actual rejected Teacher revision is located with its rule.
+- **Suites:** 41 known failures (unchanged) and 291 passed.
+- **Live:** not run. The SMS picker's internals and its displayed date format have not been observed live.
+
 ## Post-selection template readback; Teacher keeps procedures with unresolved readback, 2 December 2026
 
 What happened in live `c943cd34988a4e36868ec8b6f0311c04` (strategy `f68e8f70`):

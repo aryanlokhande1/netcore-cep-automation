@@ -1526,7 +1526,10 @@ GENERIC_TEACHER_PROMPT = (
     'perform, or a deterministic tool fault; these need a code fix and are never compensated with text). '
     'A write whose outcome stayed unverified (OUTCOME_UNVERIFIED; procedure_exercises outcome '
     'READBACK_UNRESOLVED) reached its commit: whether the Observer can read the result is a capability_defect, '
-    'and the procedure that reached it stays unchanged; earlier steps that changed the page as intended succeeded.\n'
+    'and the procedure that reached it stays unchanged; earlier steps that changed the page as intended succeeded. '
+    'target_gaps name a field whose owned targets the system could not compute (live 9a86e946: '
+    'SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED left zero Schedule targets): the Doer cannot act on that field, so '
+    'report a capability_defect with the gap code instead of teaching observe, inspect or screenshot steps.\n'
     '2. Teach executable procedures. Prefer concrete step sequences of registered tools with the observable '
     'condition that selects them, for example scoped scrolling of a container, hover to reveal concealed card '
     'actions, an icon-only search or filter control, pagination, reading card text with query or within, a '
@@ -1650,7 +1653,7 @@ def generic_campaign_evidence(events, input_cap):
     # complete events stay on disk.
     decisive = {'id', 'kind', 'role', 'stage', 'tool', 'arguments', 'ok', 'code', 'dispatch_status', 'field', 'approach',
                 'approach_label', 'action_part', 'page_changed', 'page_state_revisited', 'field_verified',
-                'entered_text', 'target_conditions', 'fields', 'status', 'unsafe', 'owner', 'dispatch_kind',
+                'entered_text', 'target_conditions', 'target_gaps', 'fields', 'status', 'unsafe', 'owner', 'dispatch_kind',
                 'mutation_count', 'unchanged', 'moved', 'scrolled_element', 'remaining_down'}
     omissions.setdefault('causal_rows_slimmed', 0)
     for item in rows[:-8]:
@@ -1762,7 +1765,11 @@ def validate_generic_review(wire, aliases, rows, *, parent_document, parent_stat
                 complete, parent_document, parent_statuses, data['retired'], exercises=exercises,
                 events_by_id=by_id, catalog_names=catalog_names, approved=approved, historical=historical)
         except learning.StrategyValidationError as error:
-            raise learning.StrategyValidationError(str(error), origins.get(error.location, error.location)) from None
+            location = str(error.location or '')
+            # Map the complete-document location to the Teacher's patch item, keeping any rule after it.
+            key = next((key for key in origins if location == key or location.startswith(key + ':')), None)
+            raise learning.StrategyValidationError(
+                str(error), origins[key] + location[len(key):] if key else location) from None
         except ValueError as error:
             raise learning.StrategyValidationError(str(error), 'revision') from None
     return data, classification, document
