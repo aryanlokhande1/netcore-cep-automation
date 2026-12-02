@@ -1,5 +1,9 @@
 # Implementation status
 
+## SMS zero-mutation reservation history, 2 December 2026
+
+Run `393c714df9d349ae929ee1687fbfeeb3` stopped in Login navigation before credential submission or campaign entry and confirmed owned-browser cleanup. Its reservation was unclaimed, and the campaign handoff and seal never existed. Eligibility now validates the manifest-bound workflow trace and cleanup for pre-campaign stops. Attempts that reached campaign execution still require a matching campaign seal that proves zero mutations. Both paths retain the original reservation and prevent UUID reuse. The SMS launcher generates one fresh UUID when `-AttemptId` is omitted.
+
 ## Gallery search input, Enter, hover menu and Teacher packet, 2 December 2026
 
 Live `9e7ddaaa13dd4fab944628bd07124fa8` loaded `28441301…` and ran `content-template-gallery-search`. It stopped at `SMS_SCHEDULE_PREVIEW_REQUEST_RESERVE` after 84 Doer requests. The Teacher made no request (`TEACHER_INPUT_BOUND_EXCEEDS_CAP`), so `822c2be4…` is only an Observer status update.

@@ -149,10 +149,36 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': reconciled}
 
 
+def _pre_campaign_trace(directory, outcome, summary):
+    """Verify the retained workflow ended before the graph entered either campaign route."""
+    run_id, status = outcome['run_id'], outcome['status']
+    manifest = json.loads((directory / 'evidence-manifest.json').read_bytes())
+    raw = (directory / 'agent-trace.json').read_bytes()
+    digest = sha256(raw).hexdigest()
+    events = json.loads(raw)['events']
+    terminal = [row for row in events if row['kind'] == 'workflow_finished']
+    if (manifest['run_id'] != run_id or summary['run_id'] != run_id
+            or manifest['outcome'] != status or summary['final_outcome'] != status
+            or summary['cleanup_result'] != outcome['cleanup']
+            or manifest['artifacts']['agent-trace.json'] != {'sha256': digest, 'bytes': len(raw)}
+            or not events or events[0]['kind'] != 'graph_started'
+            or events[0].get('workflow') != 'HUMAN_ASSISTED_LOGIN_WHATSAPP'
+            or any(row['run_id'] != run_id or row['phase'] not in {'login_doer', 'operator_login'}
+                   or (row['kind'] in {'graph_node_started', 'graph_node_finished'}
+                       and row['node'] not in {'login', 'blocked', 'finish'})
+                   or row['kind'] in {'sms_campaign_doer_invoked', 'sms_campaign_mutation_dispatched'}
+                   for row in events)
+            or len(terminal) != 1 or terminal[0]['status'] != status
+            or terminal[0]['cleanup'] != outcome['cleanup']
+            or terminal[0]['login_submissions'] != outcome['login_submissions']
+            or terminal[0]['authentication_verified'] != outcome['authentication_verified']
+            or (outcome.get('task_doer_usage') or {}).get('requests', 0) != 0):
+        raise ValueError
+    return {'execution_trace_sha256': digest}
+
+
 def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, expected_identity):
-    """A reserved independent attempt that never claimed: its own sealed outcome must prove that no
-    campaign mutation was dispatched and nothing may have persisted, with a settled retry-safe stop and
-    confirmed cleanup. A missing or disagreeing outcome stays unverified (fail closed)."""
+    """Require confirmed cleanup and evidence that this reservation dispatched no campaign mutation."""
     try:
         reserved_raw = reserved_path.read_bytes()
         reserved = json.loads(reserved_raw)
@@ -160,52 +186,61 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
         matches = []
         for result in (root / 'outputs/human-assisted').glob('login-whatsapp-*/sms-result.json'):
             try:
-                outcome = json.loads(result.read_bytes())
+                raw = result.read_bytes()
+                outcome = json.loads(raw)
             except (OSError, ValueError):
                 continue
             if outcome.get('independent_attempt_id') == attempt:
-                matches.append((result, outcome))
+                matches.append((result, raw, outcome))
         if len(matches) != 1:
             raise ValueError
-        result, outcome = matches[0]
-        outcome_raw = result.read_bytes()
+        result, outcome_raw, outcome = matches[0]
         run_id = outcome['run_id']
         if len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id) or result.parent.name != 'login-whatsapp-' + run_id:
             raise ValueError
-        evidence = outcome['dashboard_handoff_evidence']
-        approval = evidence['payload_approval']
-        seal_raw = (result.parent / 'sms-attempt-evidence.json').read_bytes()
-        seal = json.loads(seal_raw)
         cleanup_raw = (root / 'outputs' / (run_id + '-summary.json')).read_bytes()
-        cleanup = json.loads(cleanup_raw)['cleanup_diagnostic']
-        failure = outcome['failure']
-        # Earlier read-only browser stops could carry unsafe=True. Zero sealed
-        # dispatch is still mandatory before accepting that browser category here.
-        unclaimed_browser_stop = (failure is not None and failure.get('owner') == 'browser'
-                                  and failure.get('category') in {None, 'BROWSER_TRANSPORT'})
+        summary = json.loads(cleanup_raw)
+        cleanup = summary['cleanup_diagnostic']
         if (reserved['status'] != 'SMS_INDEPENDENT_ATTEMPT_RESERVED' or reserved['independent_attempt_id'] != attempt
                 or reserved['payload_sha256'] != expected_digest
                 or any(reserved[key] != value for key, value in expected_identity.items())
-                or outcome['payload_sha256'] != expected_digest or seal['payload_sha256'] != expected_digest
-                or approval['payload_sha256'] != expected_digest or approval['independent_attempt_id'] != attempt
-                or seal['run_id'] != run_id or seal.get('independent_attempt_id') != attempt
-                or evidence['attempt_evidence']['file'] != 'sms-attempt-evidence.json'
-                or sha256(seal_raw).hexdigest() != evidence['attempt_evidence']['sha256']
-                or evidence.get('campaign_mutations_dispatched') != 0 or evidence.get('possible_persistence') is not False
-                or seal.get('possible_persistence') is not False or evidence.get('preview_dispatched') is not False
-                or any(row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True
-                       for row in seal['execution'])
-                or failure is None or failure != seal['failure'] or failure != evidence.get('failure')
-                or outcome.get('status') != failure['code'] or evidence.get('status') != failure['code']
-                or not (unclaimed_browser_stop or _safe_terminal_stop(failure, allow_runtime_stop=True))
+                or outcome['independent_attempt_id'] != attempt or outcome['payload_sha256'] != expected_digest
+                or reserved_path.with_suffix('.json').exists()
                 or outcome['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED' or cleanup['state'] != 'CONFIRMED'
                 or any(cleanup[key] is not True for key in ('process_exit_confirmed', 'profile_removed', 'transport_closed'))):
             raise ValueError
+        evidence = outcome['dashboard_handoff_evidence']
+        seal_path = result.parent / 'sms-attempt-evidence.json'
+        if evidence is None and not seal_path.exists():
+            proof = _pre_campaign_trace(result.parent, outcome, summary)
+        else:
+            approval = evidence['payload_approval']
+            seal_raw = seal_path.read_bytes()
+            seal = json.loads(seal_raw)
+            digest = sha256(seal_raw).hexdigest()
+            failure = outcome['failure']
+            if (seal['payload_sha256'] != expected_digest or approval['payload_sha256'] != expected_digest
+                    or approval['independent_attempt_id'] != attempt
+                    or seal['run_id'] != run_id or seal.get('independent_attempt_id') != attempt
+                    or evidence['attempt_evidence']['file'] != seal_path.name
+                    or digest != evidence['attempt_evidence']['sha256']
+                    or type(evidence.get('campaign_mutations_dispatched')) is not int
+                    or evidence['campaign_mutations_dispatched'] != 0 or evidence.get('possible_persistence') is not False
+                    or seal.get('possible_persistence') is not False or evidence.get('preview_dispatched') is not False
+                    or not isinstance(seal['execution'], list)
+                    or any(row.get('kind') == 'sms_campaign_mutation_dispatched' or row.get('unsafe') is True
+                           for row in seal['execution'])
+                    or failure is None or failure != seal['failure'] or failure != evidence.get('failure')
+                    or outcome.get('status') != failure['code'] or evidence.get('status') != failure['code']
+                    or failure.get('owner') == 'uncertain_write'
+                    or str(failure.get('category', '')).startswith('UNCERTAIN_')):
+                raise ValueError
+            proof = {'sealed_evidence_sha256': digest}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise ConfigurationError('SMS unclaimed reservation/outcome/sealed evidence/cleanup agreement unverified') from None
     return {'independent_attempt_id': attempt, 'run_id': run_id, 'payload_sha256': expected_digest, 'claimed': False,
             'reservation_sha256': sha256(reserved_raw).hexdigest(), 'outcome_sha256': sha256(outcome_raw).hexdigest(),
-            'sealed_evidence_sha256': sha256(seal_raw).hexdigest(), 'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest()}
+            'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), **proof}
 
 
 def prerequisites(path, digest, ids, *, now=None, owned_lock=None, accept_test_drafts=False):

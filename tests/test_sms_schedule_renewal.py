@@ -45,6 +45,57 @@ def test_check_preserves_history_and_does_not_reserve(historical_sms_predecessor
     assert not (PRIVATE_STATE / "sms-preview/independent-attempts" / (str(attempt)+".reserved")).exists()
 
 
+@pytest.mark.parametrize('change', [None, 'trace_hash', 'campaign_node', 'claim', 'cleanup'])
+def test_unclaimed_pre_campaign_termination_uses_retained_workflow_proof(tmp_path, change):
+    from app.config import PRIVATE_STATE
+    from modules.sms import eligibility
+
+    run = '393c714df9d349ae929ee1687fbfeeb3'
+    folder = Path('outputs/human-assisted') / ('login-whatsapp-' + run)
+    if not (ROOT / folder / 'sms-result.json').is_file():
+        pytest.skip('retained live workflow is not present in this checkout')
+    result = json.loads((ROOT / folder / 'sms-result.json').read_bytes())
+    name = result['independent_attempt_id'] + '.reserved'
+    reserved = tmp_path / name
+    reserved.write_bytes((PRIVATE_STATE / 'sms-preview/independent-attempts' / name).read_bytes())
+    retained = tmp_path / folder
+    retained.mkdir(parents=True)
+    for name in ('sms-result.json', 'evidence-manifest.json', 'agent-trace.json'):
+        (retained / name).write_bytes((ROOT / folder / name).read_bytes())
+    summary = Path('outputs') / (run + '-summary.json')
+    (tmp_path / summary).write_bytes((ROOT / summary).read_bytes())
+
+    trace = retained / 'agent-trace.json'
+    if change in {'trace_hash', 'campaign_node'}:
+        data = json.loads(trace.read_bytes())
+        next(row for row in data['events'] if row['kind'] == 'graph_node_started')['node'] = 'verified_doer'
+        trace.write_bytes(json.dumps(data).encode())
+        if change == 'campaign_node':
+            manifest = retained / 'evidence-manifest.json'
+            data = json.loads(manifest.read_bytes())
+            raw = trace.read_bytes()
+            data['artifacts'][trace.name] = {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
+            manifest.write_bytes(json.dumps(data).encode())
+    if change == 'claim':
+        reserved.with_suffix('.json').write_text('{}')
+    if change == 'cleanup':
+        data = json.loads((tmp_path / summary).read_bytes())
+        data['cleanup_diagnostic']['process_exit_confirmed'] = False
+        (tmp_path / summary).write_bytes(json.dumps(data).encode())
+
+    payload, digest = load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
+    identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    if change is None:
+        link = eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=digest,
+                                                       expected_identity=identity)
+        assert link['claimed'] is False and link['run_id'] == run
+        assert link['execution_trace_sha256'] == sha256(trace.read_bytes()).hexdigest()
+    else:
+        with pytest.raises(ConfigurationError, match='unclaimed reservation'):
+            eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=digest,
+                                                   expected_identity=identity)
+
+
 @pytest.mark.parametrize("change", [None, "digest", "run_id", "cleanup", "seal", "identity", "security",
                                    "uncertain", "reconciled", "independent", "independent_security",
                                    "independent_cleanup", "independent_seal"])

@@ -4,7 +4,7 @@ param(
     [switch]$Autonomous,
     [string]$GrantExpiresAt,
     [switch]$AcceptTestDrafts,
-    [Parameter(Mandatory = $true)][ValidateCount(1, 3)][Guid[]]$AttemptId,
+    [ValidateCount(1, 3)][Guid[]]$AttemptId = @([guid]::NewGuid()),
     [ValidateSet('Compact', 'Normal', 'Verbose')][string]$ConsoleVerbosity = 'Normal'
 )
 
