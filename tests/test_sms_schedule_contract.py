@@ -191,3 +191,120 @@ async def test_schedule_handoff_guard_preserves_unrelated_fields_in_actual_chrom
       n.dispatchEvent(new Event('change',{bubbles:true,cancelable:true}));
       return window.__netcoreSMSHandoff.changed&&window.__netcoreSMSHandoff.rejected.unapproved_schedule_value===1})()''')
     await browser.page.evaluate('window.__netcoreSMSHandoff.release()')
+
+
+async def test_preview_verifies_only_after_owned_same_document_path_change(local_browser, monkeypatch):
+    import json
+    from hashlib import sha256
+    from typing import get_args
+
+    from browser.protected_tabs import bind_confirmed_primary_tab
+    from modules.sms import executor as sms
+    from modules.sms.contract import SMSPreviewPayload
+    from modules.whatsapp.contract import V2Stop
+
+    browser = local_browser
+    browser_route = await browser.page.url()
+    path = '/bajajfinservmarket/admin/index.php/loopback-preview'
+    # The archive contains a path hash, not path text. Use a synthetic path with
+    # the same exact-path matching contract on the local Chromium fixture.
+    monkeypatch.setattr(sms, 'OBSERVED_PREVIEW_PATH_SHA256', sha256(path.encode()).hexdigest(), raising=False)
+    payload = SMSPreviewPayload.model_validate({
+        name: get_args(field.annotation)[0] for name, field in SMSPreviewPayload.model_fields.items()
+    })
+    task = sms.SMSExecutor(browser, bind_confirmed_primary_tab(browser), payload, route=browser_route)
+    task.stage = 'schedule'
+    source = await task.protect()
+    task.stage = 'preview'
+    task.transition_source_document = source
+    task.preview_dispatched = task.terminal = True
+    initial = await task.readback()
+    assert initial['stage_visible'] is False
+
+    async def render(markup, route=path):
+        await browser.page.evaluate(
+            '(([html,path])=>{history.replaceState(null,"",path);document.body.innerHTML=html})(' +
+            json.dumps([markup, route]) + ')'
+        )
+
+    prior = {key: True for key in [*sms.FIELDS, 'timezone', 'template_id']}
+    await render('<main><h2>Schedule</h2></main>')
+    assert not verified_stage(await task.readback())
+    assert task.preview_observation['shape']['ready_state'] in {'interactive', 'complete'}
+
+    overview = '<main><h2>Campaign Preview</h2><dl><dt>Campaign name</dt><dd>{}</dd></dl>{}</main>'
+    await render(overview.format(payload.campaign_name, ''))
+    good = await task.readback()
+    assert verified_stage({**good, 'prior_verified_fields': prior})
+    assert task.preview_route_sample['same_as_dispatch_document']
+
+    # A route change during a sample forces a fresh read in the same document.
+    from urllib.parse import urlsplit
+    await render('<main><h2>Schedule</h2></main>', urlsplit(browser_route).path)
+    protect = task.protect
+    async def change_after_first_sample(**options):
+        bound = await protect(**options)
+        if bound == source:
+            await render(overview.format(payload.campaign_name, ''))
+        return bound
+    with monkeypatch.context() as scope:
+        scope.setattr(task, 'protect', change_after_first_sample)
+        assert verified_stage({**(await task.readback()), 'prior_verified_fields': prior})
+    task.terminal = False
+    assert (await task.readback())['stage_visible']  # Retain scope for final read-only Observer calls.
+    await render(overview.format(payload.campaign_name, '<dl><dt>Send mode</dt><dd>Send now</dd></dl>'))
+    assert not verified_stage({**(await task.readback()), 'prior_verified_fields': prior})
+    await render(overview.format(payload.campaign_name, ''), path + '/other')
+    with pytest.raises(V2Stop, match='SMS_STAGE_ROUTE_UNVERIFIED'):
+        await task.readback()
+    await render(overview.format(payload.campaign_name, ''))
+    task.preview_dispatched = False
+    with pytest.raises(V2Stop, match='SMS_STAGE_ROUTE_UNVERIFIED'):
+        await task.readback()
+    task.preview_dispatched = True
+    task.transition_source_document = (*source[:3], source[3] + 1, *source[4:])
+    with pytest.raises(V2Stop, match='SMS_STAGE_ROUTE_UNVERIFIED'):
+        await task.readback()
+    assert task.mutation_count == 0
+
+
+async def test_dispatched_preview_seals_read_only_diagnosis_and_stops_batch(tmp_path):
+    import json
+    from unittest.mock import AsyncMock
+
+    from app.trace import Trace
+    from modules.sms.workflow import capture_campaign_evidence, run_learning_iterations
+
+    route = {'route_matches': False, 'same_as_dispatch_document': True}
+    page = {'stage_visible': False, 'still_at_source': True}
+    trace = Trace()
+    trace.enable_agent_trace()
+    live_probe = AsyncMock()
+    task = SimpleNamespace(browser=SimpleNamespace(trace=trace), stage='preview', preview_dispatched=True,
+                           preview_route_sample=route, preview_observation=page, teacher_crops={},
+                           failure_observation=live_probe, last_readbacks={'schedule': {'stage_visible': True}},
+                           model_catalogs={}, payload_approval_ref='approval', possible_persistence=True)
+    failure = {'code': 'SMS_PREVIEW_READBACK_UNVERIFIED', 'stage': 'preview', 'owner': 'observer',
+               'unsafe': True, 'category': 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
+    evidence = {'failure': failure, 'preview_dispatched': True, 'guidance_application': {},
+                'loaded_skill': {}, 'loaded_strategy': {}, 'payload_approval': {
+                    'accepted': True, 'independent_attempt_id': 'example', 'duplicate_uncertainty_accepted': True,
+                }}
+    run = SimpleNamespace(campaign_iteration=1, digest='approved')
+    await capture_campaign_evidence(run, task, tmp_path, evidence, None, None, None, None)
+
+    sealed = json.loads((tmp_path / 'sms-attempt-evidence.json').read_bytes())
+    assert sealed['observer']['terminal'] == {'route': route, 'last_page_sample': page}
+    assert sealed['observer']['capture_gaps'] == ['SMS_PREVIEW_DESTINATION_DOM_UNVERIFIED']
+    assert sealed['observer']['schedule']['stage_visible'] is True
+    assert sealed['failure'] == failure and sealed['possible_persistence'] is True
+    assert evidence['teacher_review']['status'] == 'NOT_INVOKED_PREVIEW_RECONCILIATION_REQUIRED'
+    assert not hasattr(run, 'after_campaign_cleanup')
+    live_probe.assert_not_awaited()
+
+    iteration = AsyncMock(return_value={'status': failure['code'], 'cleanup': 'CLOSED_AND_PROFILE_REMOVED',
+        'login_verification': 'OPERATOR_CONFIRMED', 'independent_attempt_id': 'example',
+        'independent_claim_and_evidence_preserved': True, 'dashboard_handoff_evidence': evidence})
+    attempts = await run_learning_iterations(iteration, 2, independent_batch=True)
+    iteration.assert_awaited_once_with(1)
+    assert 'FAILURE_SAFETY_UNESTABLISHED' in attempts[0]['iteration_retry']['blockers']

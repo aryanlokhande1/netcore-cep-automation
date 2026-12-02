@@ -28,6 +28,10 @@ from modules.whatsapp.observation import CAMPAIGN_PICKER_HELPERS, CAMPAIGN_RADIO
 from modules.whatsapp.page1_transition import CAMPAIGN_HEADER_BINDING
 
 
+# Live 3aa002bf: paired SDK/CDP retained only the exact pathname digest.
+OBSERVED_PREVIEW_PATH_SHA256 = '89322532bfb6971f93c3f23debe5e50489d0ecc7a74f74212e1001f36bdbb85b'
+
+
 def schedule_calendar_view(when):
     from modules.whatsapp.schedule_draft import SCHEDULE_VIEW
 
@@ -962,6 +966,8 @@ class SMSExecutor:
         self.stage = 'entry' if continuous else 'setup'
         self.terminal = False
         self.preview_dispatched = False
+        self.preview_route_sample = None
+        self.preview_observation = None
         self.schedule_timezone_document = None
         self.early_progression_approved = False
         self.payload_approval_ref = None
@@ -1011,6 +1017,16 @@ class SMSExecutor:
     def mcp_scope_stage(self):
         return 'sms_campaign' if self.continuous else self.stage
 
+    def observed_preview_destination(self, current, document):
+        if self.stage != 'preview' or not self.preview_dispatched or self.transition_source_document is None:
+            return False
+        expected = urlsplit(self.route)
+        return (document == self.transition_source_document[:-1]
+                and (current.scheme, current.netloc) == (expected.scheme, expected.netloc)
+                and current.path.split('/')[1:2] == [self.payload.tenant]
+                and current.fragment in {'', 'preview'}
+                and sha256(current.path.encode()).hexdigest() == OBSERVED_PREVIEW_PATH_SHA256)
+
     async def protect(self, *, settling_setup=False):
         grant = getattr(self, 'launch_grant', None)
         if grant is not None:
@@ -1030,12 +1046,30 @@ class SMSExecutor:
             valid_route = (current.scheme == route.scheme and current.netloc == route.netloc
                            and current.path.split('/')[1:2] == [self.payload.tenant]
                            if self.stage == 'entry' else url == self.route or campaign_step_route(url, self.stage, self.route))
+            observed_preview = self.observed_preview_destination(current, before)
+            valid_route = valid_route or observed_preview
             if settling_setup and self.transition_source_document and self.terminal:
                 valid_route = valid_route or url == self.transition_source_document[-1]
-            if (not context['sdk_page_active'] or not self.browser.policy.permits(url)
-                    or not valid_route or before != protected_document(self.browser)):
+            active = context['sdk_page_active']
+            origin_permitted = active and self.browser.policy.permits(url)
+            admitted_document = origin_permitted and valid_route and before == protected_document(self.browser)
+            if self.stage == 'preview' and self.preview_dispatched:
+                source = self.transition_source_document
+                self.preview_route_sample = {
+                    'path_sha256': sha256(current.path.encode()).hexdigest(),
+                    'route_matches': valid_route, 'observed_preview_path': observed_preview,
+                    'origin_permitted': origin_permitted, 'sdk_page_active': active,
+                    'document_coherent': context['primary_document_coherent'],
+                    'same_as_dispatch_document': (context['primary_document_coherent']
+                                                  and source is not None and before == source[:-1]),
+                    'still_at_source': source is not None and url == source[-1],
+                }
+            if not admitted_document:
                 break
-            if context['primary_document_coherent']:
+            coherent = context['primary_document_coherent']
+            if observed_preview:
+                coherent = coherent and context.get('page_path_sha256') == OBSERVED_PREVIEW_PATH_SHA256
+            if coherent:
                 await reject_security_negatives(self.browser)
                 self.browser.budget()
                 return (*before, url)
@@ -1096,7 +1130,9 @@ class SMSExecutor:
             transition_fragment = (transition_source == bound and dest_route.fragment == self.stage
                                    and source_route._replace(fragment='') == dest_route._replace(fragment='')
                                    and campaign_step_route(current[-1], self.stage, self.route))
-            if attempt or bound[:-1] != current[:-1] or not (opening_fragment or transition_fragment):
+            preview_path_change = (transition_source == bound
+                                   and self.observed_preview_destination(dest_route, current[:-1]))
+            if attempt or bound[:-1] != current[:-1] or not (opening_fragment or transition_fragment or preview_path_change):
                 if transition_source is not None:
                     self.browser.trace.agent_event(
                         'sms_transition_read_identity_mismatch', role='observer', stage=self.stage,
@@ -1106,11 +1142,12 @@ class SMSExecutor:
                         source_fragment=source_route.fragment if source_route.fragment in STAGES else None,
                         destination_fragment=dest_route.fragment if dest_route.fragment in STAGES else None)
                 raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
-            if transition_fragment:
+            if transition_fragment or preview_path_change:
                 resampled_destination = current
                 self.browser.trace.agent_event(
                     'sms_transition_read_resampled', role='observer', stage=self.stage,
-                    reason='APPROVED_SAME_DOCUMENT_STAGE_FRAGMENT',
+                    reason=('OBSERVED_SAME_DOCUMENT_PREVIEW_PATH' if preview_path_change
+                            else 'APPROVED_SAME_DOCUMENT_STAGE_FRAGMENT'),
                     source_fragment=source_route.fragment if source_route.fragment in STAGES else None,
                     destination_fragment=dest_route.fragment, same_frame=True, same_loader=True)
             else:
@@ -1233,6 +1270,13 @@ class SMSExecutor:
                         field, {str(i): value for i, value in enumerate(selected or ())}),
                     selected_attributes=self.option_representation(field, attributes),
                     picker_expanded=state.get('expanded') is True)
+        if self.stage == 'preview':
+            self.preview_observation = {
+                'stage_visible': proof['stage_visible'], 'scope_available': proof['scope_available'],
+                'path_sha256': sha256(route.path.encode()).hexdigest(), 'still_at_source': still_at_source,
+                'shape': facts.get('shape', {}),
+                'fields': {name: value for name, value in proof['preview'].items() if name != 'campaign_id'},
+            }
         self.last_observer_snapshot = proof
         return proof
 
@@ -3680,8 +3724,9 @@ class SMSExecutor:
             if not verified_stage(arrived):
                 raise V2Stop('SMS_PREVIEW_READBACK_UNVERIFIED', owner='observer', unsafe=True)
             self.last_verified_stage = self.stage
+        else:
+            self.transition_source_document = None
         self.terminal = False
-        self.transition_source_document = None
         return {'ok': True, 'stage': self.stage, 'stage_visible': True, 'fields': arrived['fields'],
                 'preview_verified': self.stage == 'preview', 'supported_operations': self.stage_operations()}
 

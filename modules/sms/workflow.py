@@ -1049,7 +1049,19 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
     gaps = []
     crops = executor.teacher_crops
     tag = None
-    if stage in STAGES and failure.get('owner') not in {'authentication', 'authorization', 'browser'}:
+    preview_unverified = (stage == 'preview' and executor.preview_dispatched and failure.get('unsafe') is True)
+    if preview_unverified:
+        # Use only observations made by the protected independent readback.
+        # A rejected path never gets a new DOM read or a diagnostic browser action.
+        route = executor.preview_route_sample
+        page = executor.preview_observation
+        scoped = {'route': route, 'last_page_sample': page}
+        if not page or page['still_at_source'] or (route and not route['route_matches']):
+            gaps.append('SMS_PREVIEW_DESTINATION_DOM_UNVERIFIED')
+        evidence['teacher_review'] = {'status': 'NOT_INVOKED_PREVIEW_RECONCILIATION_REQUIRED'}
+        trace.teacher_result = evidence['teacher_review']['status']
+        trace.agent_event('sms_teacher_result', role='controller', stage=stage, **evidence['teacher_review'])
+    elif stage in STAGES and failure.get('owner') not in {'authentication', 'authorization', 'browser'}:
         try:
             async with asyncio.timeout(25):
                 if stage == 'setup' and getattr(executor, 'tag_diagnostic_document', None) is not None:
@@ -1134,7 +1146,8 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
                       sha256=digest, capture_gaps=gaps, image_count=len(crops))
     print(f'[EVIDENCE] Sealed {path.name} | {len(crops)} privacy-checked image(s)', flush=True)
 
-    if executor.content_diagnostic or failure.get('owner') in {'authentication', 'authorization', 'browser'}:
+    if preview_unverified or executor.content_diagnostic or failure.get('owner') in {
+            'authentication', 'authorization', 'browser'}:
         return
     if getattr(executor, 'generic_only', False):
         # The procedural Teacher reads the sealed events directly; nothing it needs is pre-truncated.
@@ -1231,6 +1244,7 @@ async def run_learning_iterations(run_iteration, max_iterations, *, independent_
                     'UNCERTAIN_FIELD_MUTATION', 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
                 and failure.get('owner') in {'observer', 'uncertain_write', 'browser'}
                 and code not in {'MCP_TRANSPORT_FAILED', 'SMS_STAGE_DOCUMENT_CHANGED', 'SMS_STAGE_ROUTE_UNVERIFIED'}
+                and evidence.get('preview_dispatched') is not True
                 and last.get('independent_claim_and_evidence_preserved') is True)
             prior = (attempts[-1].get('dashboard_handoff_evidence') or {}) if attempts else {}
             fingerprint = (evidence.get('failure_fingerprint') or {}).get('sha256')

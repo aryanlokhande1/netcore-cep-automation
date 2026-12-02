@@ -118,6 +118,7 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             # Fresh creation uses its own reservation and claim. This decision
             # grants no authority over the historical campaign or operation.
             separate_creation = (accept_test_drafts is True and eligible_uncertainty
+                                 and evidence.get('preview_dispatched') is not True
                                  and failure.get('code') not in {
                                      'MCP_TRANSPORT_FAILED', 'SMS_STAGE_DOCUMENT_CHANGED',
                                      'SMS_STAGE_ROUTE_UNVERIFIED'})

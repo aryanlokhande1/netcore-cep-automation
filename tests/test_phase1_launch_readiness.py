@@ -403,3 +403,22 @@ def test_rcs_safe_recognition_stop_requires_meaningful_learning_to_restart(chang
     elif change == 'uncertain':
         report['dispatch_uncertain'] = True
     assert can_repeat_iteration(report, autonomous=True, independent=True) is expected
+
+
+def test_sms_dispatched_preview_verification_failure_requires_reconciliation(tmp_path):
+    failure = {'code': 'SMS_PREVIEW_READBACK_UNVERIFIED', 'stage': 'preview', 'owner': 'observer',
+               'unsafe': True, 'category': 'UNCERTAIN_CAMPAIGN_PERSISTENCE'}
+    event = {'kind': 'sms_campaign_mutation_dispatched', 'dispatch_kind': 'PREVIEW_PERSISTENCE_UNVERIFIED'}
+    path = history(tmp_path, failure=failure, status=failure['code'], stage='preview', execution=[event])
+    directory = tmp_path / 'outputs/human-assisted' / ('login-whatsapp-' + 'a' * 32)
+    seal_path, result_path = (directory / name for name in ('sms-attempt-evidence.json', 'sms-result.json'))
+    seal, result = (json.loads(file.read_bytes()) for file in (seal_path, result_path))
+    seal.update(independent_attempt_id=result['independent_attempt_id'], possible_persistence=True)
+    sealed_raw = json.dumps(seal).encode()
+    seal_path.write_bytes(sealed_raw)
+    evidence = result['dashboard_handoff_evidence']
+    evidence['attempt_evidence']['sha256'] = sha256(sealed_raw).hexdigest()
+    evidence.update(possible_persistence=True, preview_dispatched=True, campaign_mutations_dispatched=1)
+    result_path.write_text(json.dumps(result))
+    with pytest.raises(ConfigurationError, match='requires read-only reconciliation'):
+        link(path, tmp_path, accept_test_drafts=True)
