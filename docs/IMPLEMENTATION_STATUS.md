@@ -1,5 +1,22 @@
 # Implementation status
 
+## Workstation migration checkpoint, 2 December 2026
+
+Latest live SMS run `eb174a557a05427d93edd0f793cc2310`, iteration 1, ended at `SMS_STUCK_NO_FIELD_PROGRESS` after 191.234 seconds. Failure owner was `recognition`, with `unsafe=false`. The saved result records `AUTHENTICATED_AND_VERIFIED` and `CLOSED_AND_PROFILE_REMOVED`. Repeated independent evidence covers Login, Setup, Audience, Channel, Sender ID and Custom domain. The gallery search, exact approved card discovery and hover were demonstrated. The operator visually confirmed the three-dot menu. The menu click, Use, independent Template readback, Schedule and Preview are pending. The reservation and mutation claim remain in the private checkpoint.
+
+Teacher analyzed the retained evidence in one request and activated validated working version `231b0271d2adebfdaaff7af8235d18d533613f190ffdc09f3d59a2468e19fda4`, SHA-256 `e2884d15acf345ec63dffeaea71a3d6124ecc9c6d865dac6a6e5336431d4d1c2`, parent `731b0444c1abed223b34573f8e5b4cce98f24ff79336fbb0f4343d29df3c0b53`. The saved diff limits search to an available control in the owned gallery, replaces the failed primary gallery-search procedure with untested scroll and rediscovery, and requires an exact-card Use action followed by independent Template readback. The registry, provenance, journal, diff, source seal, Teacher review and privacy-checked terminal image are private.
+
+| Role | Requests | Input | Output | Total | Cached input | Reasoning output |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Login Doer | 4 | 11,694 | 177 | 11,871 | 8,544 | 0 |
+| Campaign Doer | 69 | 630,864 | 4,224 | 635,088 | 454,338 | 2,019 |
+| Teacher | 1 | 17,208 | 1,450 | 18,658 | 1,740 | 360 |
+| Total | 74 | 659,766 | 5,851 | 665,617 | 464,622 | 2,379 |
+
+Counts come from the role-level saved usage for that live iteration. Cached input and reasoning output are already included in total tokens. This migration used zero Netcore launches and zero runtime provider requests.
+
+RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Schedule progress evidence. Live full TTL readback, applied Schedule and final Preview remain pending. WhatsApp retains its independently verified historical GA result and existing draft safeguards. End-to-end WhatsApp campaign validation remains pending. The first office-laptop assignment is the authorized S3 CSV-to-Netcore segment module. Campaign investigation resumes separately. See [Workstation migration](WORKSTATION_MIGRATION.md) for restoration and evidence verification.
+
 ## SMS claimed-history identity and mutation checks, 2 December 2026
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
