@@ -12,7 +12,7 @@
   "content": {"template_name": "unsec_j2331_r1_aug26"},
   "schedule": {
     "type": "send_later",
-    "date": "2026-12-02",
+    "date": "2026-12-04",
     "time": "16:00",
     "timezone": "Asia/Kolkata",
     "ttl": "preserve_default"

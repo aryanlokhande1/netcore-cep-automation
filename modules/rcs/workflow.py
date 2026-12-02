@@ -1155,7 +1155,7 @@ async def run(args):
         if autonomous and not args.check_only:
             for ident in ids:
                 CampaignLaunchGrant.from_args(args, channel='rcs', digest=digest, attempt_id=ident)
-        skill, strategy = load()
+        skill, strategy = load()[0], rcs_learning.load_generic_strategy()  # what the migrated Doer loads
     except Exception as error:
         summarize_startup_failure('RCS launcher', error, launcher_started, before_handoff=True,
                                   attempt_ids=ids if not args.check_only else ())
@@ -1170,7 +1170,8 @@ async def run(args):
                          'output_tokens': DOER_OUTPUT_TOKENS, 'browser_actions': BROWSER_ACTIONS,
                          'session_seconds': SESSION_SECONDS},
                      'startup_configuration': effective,
-                     'skill_sha256': skill.digest, 'strategy_sha256': strategy.digest}, indent=2))
+                     'skill_sha256': skill.digest, 'strategy_sha256': strategy.digest,
+                     'strategy_version': strategy.metadata['version']}, indent=2))
     if args.check_only:
         return
     try:

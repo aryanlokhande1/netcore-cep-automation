@@ -106,7 +106,7 @@ def test_text_entry_is_bound_to_approved_payload_renderings():
     assert not capabilities.allowed_text('tag', 'agent_', partial=True)
     assert capabilities.allowed_text('template', '16683')
     assert capabilities.allowed_text('schedule_datetime', '04:00 PM')
-    assert capabilities.allowed_text('schedule_datetime', '02/12/2026')
+    assert capabilities.allowed_text('schedule_datetime', '04/12/2026')
     assert capabilities.allowed_text('tag', '', partial=True)
     assert not capabilities.allowed_text('campaign_name', '')
     assert not capabilities.allowed_text('campaign_name', 'another campaign')

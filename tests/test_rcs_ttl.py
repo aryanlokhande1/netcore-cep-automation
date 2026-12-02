@@ -64,14 +64,15 @@ def test_default_ttl_snapshot_never_changes():
 
 def test_schedule_only_renewal_and_exact_grant(tmp_path):
     data = json.loads(contract.PAYLOAD_FILE.read_bytes())
-    assert data['schedule'] == {'type': 'send_later', 'date': '2026-12-02', 'time': '16:00',
+    assert data['schedule'] == {'type': 'send_later', 'date': '2026-12-04', 'time': '16:00',
                                 'timezone': 'Asia/Kolkata', 'ttl': 'preserve_default'}
     assert contract.load_payload(contract.PAYLOAD_FILE, contract.APPROVED_DIGEST)[0] == data
     # Exact historical bytes, including original newline, establish all other fixed values.
     raw = contract.PAYLOAD_FILE.read_bytes()
-    original = raw.replace(b'2026-12-02', b'2026-11-30')
+    assert hashlib.sha256(raw.replace(b'2026-12-04', b'2026-12-02')).hexdigest() in contract.SCHEDULE_RENEWAL_FROM
+    original = raw.replace(b'2026-12-04', b'2026-11-30')
     assert hashlib.sha256(original).hexdigest() == OLD_DIGEST
-    assert hashlib.sha256(raw.replace(b'2026-12-02', b'2026-12-01')).hexdigest() == PREVIOUS_DIGEST
+    assert hashlib.sha256(raw.replace(b'2026-12-04', b'2026-12-01')).hexdigest() == PREVIOUS_DIGEST
     changed = copy.deepcopy(data)
     changed['tags'] = ['new-tag']
     path = tmp_path / 'changed.json'

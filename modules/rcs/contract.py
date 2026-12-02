@@ -18,8 +18,9 @@ HOST = 'tprappin2r.netcoresmartech.com'
 ROUTE = f'https://{HOST}/{TENANT}/admin/index.php/campaign/campaign/create/rcs/regular#setup'
 PAYLOAD_FILE = Path(__file__).with_name('payload.json')
 STAGES = ('setup', 'audience', 'content', 'schedule', 'preview')
-APPROVED_DIGEST = '6b102144ec2a7bb208b488504880dc662b5ce0f22016d2f59f9477d5f1af38fe'
+APPROVED_DIGEST = 'a63d849b70e80213a657686cf2e3b7652891a66ec99ad9edca755b2f2d7dbf3f'  # schedule-only renewal to 2026-12-04 16:00 Asia/Kolkata
 SCHEDULE_RENEWAL_FROM = frozenset({
+    '6b102144ec2a7bb208b488504880dc662b5ce0f22016d2f59f9477d5f1af38fe',
     'fa4fe9b1a96c2923d403650781298dff717570792169d06070da9083cc54d89f',
     'd1d6290894497a74f7e370d327a5a2a9146344f056e1583c133362e7f49cc72d',
 })

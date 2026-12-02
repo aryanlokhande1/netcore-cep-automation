@@ -533,6 +533,7 @@ def test_unclaimed_reservation_is_eligible_only_with_sealed_proof_of_no_write(tm
         pytest.skip('retained live reservation is not present in this checkout')
     payload, digest = eligibility.load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
     identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    digest = eligibility.RENEWED_FROM_DIGEST  # the grant the historical reservation was made under
     link = eligibility.unclaimed_reservation_link(reserved, expected_digest=digest, expected_identity=identity)
     assert link['claimed'] is False and link['run_id'] == run
     # A copy whose outcome reports a dispatched mutation stays unverified (fail closed).
@@ -561,6 +562,7 @@ def test_unclaimed_read_only_document_change_is_not_an_uncertain_write():
     reserved = PRIVATE_STATE / 'sms-preview' / 'independent-attempts' / f'{attempt}.reserved'
     payload, digest = eligibility.load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
     identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
+    digest = eligibility.RENEWED_FROM_DIGEST  # the grant the historical reservation was made under
     link = eligibility.unclaimed_reservation_link(reserved, expected_digest=digest, expected_identity=identity)
     assert link['run_id'] == run and link['claimed'] is False
 

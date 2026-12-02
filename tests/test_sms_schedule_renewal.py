@@ -14,7 +14,7 @@ def test_renewal_changes_only_approved_schedule():
     old = json.loads((ROOT / "credentials/sms-preview-validation-29nov-sms-final-testing-channel-confirmed.json").read_bytes())
     new, digest = load_sms_payload(PAYLOAD_FILE, approved_digest=APPROVED_DIGEST)
     assert digest == sha256(PAYLOAD_FILE.read_bytes()).hexdigest()
-    assert new.model_dump() == {**old, "schedule_datetime": "2026-12-02T16:00:00+05:30"}
+    assert new.model_dump() == {**old, "schedule_datetime": "2026-12-04T16:00:00+05:30"}
 
 
 @pytest.fixture
@@ -86,13 +86,14 @@ def test_unclaimed_pre_campaign_termination_uses_retained_workflow_proof(tmp_pat
     payload, digest = load_sms_payload(eligibility.PAYLOAD_FILE, approved_digest=eligibility.APPROVED_DIGEST)
     identity = {key: getattr(payload, key) for key in ('tenant', 'campaign_name', 'create_url')}
     if change is None:
-        link = eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=digest,
+        # Historical reservations stay bound to the grant they were made under (before the 4 Dec renewal).
+        link = eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=eligibility.RENEWED_FROM_DIGEST,
                                                        expected_identity=identity)
         assert link['claimed'] is False and link['run_id'] == run
         assert link['execution_trace_sha256'] == sha256(trace.read_bytes()).hexdigest()
     else:
         with pytest.raises(ConfigurationError, match='unclaimed reservation'):
-            eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=digest,
+            eligibility.unclaimed_reservation_link(reserved, root=tmp_path, expected_digest=eligibility.RENEWED_FROM_DIGEST,
                                                    expected_identity=identity)
 
 

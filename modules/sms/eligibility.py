@@ -13,10 +13,14 @@ from modules.sms.contract import load_sms_payload
 from modules.sms.preflight import verify_future_schedule
 
 PAYLOAD_FILE = ROOT / 'modules/sms/payload.json'
-APPROVED_DIGEST = '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0c7c'
+APPROVED_DIGEST = 'fee6581370e03caff978c3f2c3120ea2c0a2748f684f99e6d4daf5426a41ab65'  # schedule-only renewal to 2026-12-04T16:00+05:30
+# Earlier approved grants of the same campaign. Their claims and reservations stay linked
+# and must keep their original stop/cleanup proof; renewal never discards them.
+RENEWED_FROM_DIGEST = '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0c7c'
 PREVIOUS_APPROVED_DIGEST = 'aeebe367b8c3ab4ea5e0b304725886ddfb5abc67ef32c4374cbe0aee46f72b7a'
 RENEWAL_FROM = 'ac5fa2839308f569eec35097cd0a6093074c414c76068bdf1a2029961245571d'
 HISTORICAL_ATTEMPT = 'b5e98717-5a2a-410c-847a-1f83d2d45c49'
+PRIOR_APPROVED_DIGESTS = frozenset({RENEWED_FROM_DIGEST, PREVIOUS_APPROVED_DIGEST})
 ISOLATED_OBSERVER_STOPS = frozenset({
     (HISTORICAL_ATTEMPT, 'a6ac3480687d4822a13564f5f4094346', RENEWAL_FROM),
     ('191eb91b-4aa0-4128-af1b-0cc1be170e19', '6a0bcbab10c24f3699b19190d2ca6233', PREVIOUS_APPROVED_DIGEST),
@@ -47,6 +51,43 @@ def _sealed_attempt_matches(approval, seal, attempt):
     sealed_id = seal.get('independent_attempt_id', attempt if approval_id == attempt else None)
     forms = {attempt, Trace().redact_agent(attempt)}
     return approval_id in forms and sealed_id in forms
+
+
+SECURITY_OWNERS = frozenset({'authentication', 'authorization', 'security'})
+DISPATCH_CONTAINMENT_CODES = frozenset({'MCP_TRANSPORT_FAILED', 'SMS_STAGE_DOCUMENT_CHANGED', 'SMS_STAGE_ROUTE_UNVERIFIED'})
+
+
+def _contained_uncertainty(failure, seal, evidence):
+    """Whether a sealed uncertain stop leaves only this attempt's own possible draft unresolved.
+
+    Always required: no authentication, authorization or security stop anywhere in the sealed
+    execution. When the stop followed a dispatched Preview, or the protected document, route or
+    transport changed, the seal must also show that the owned browser stayed contained after the
+    last dispatched mutation: a coherent top-level document on the expected host in the same
+    protected session and target as before it. Without that proof the stop stays unreconciled and
+    blocks fresh creation. A fresh attempt never settles, replays or edits the earlier campaign.
+    """
+    rows = seal.get('execution') or []  # older seals have no execution list; dispatch proof below needs it
+    if any(row.get('owner') in SECURITY_OWNERS or row.get('category') == 'SECURITY_OR_AUTHORIZATION'
+           for row in rows):
+        return False
+    if evidence.get('preview_dispatched') is not True and failure.get('code') not in DISPATCH_CONTAINMENT_CODES:
+        return True
+    dispatched = [index for index, row in enumerate(rows) if row.get('kind') == 'sms_campaign_mutation_dispatched']
+    if not dispatched:
+        return False
+    before = [row.get('diagnostic') or {} for row in rows[:dispatched[-1]]
+              if row.get('kind') == 'browser_diagnostic' and row.get('component') == 'LOGIN_CONTEXT']
+    after = [row.get('diagnostic') or {} for row in rows[dispatched[-1] + 1:]
+             if row.get('kind') == 'browser_diagnostic' and row.get('component') == 'LOGIN_CONTEXT']
+    if not before or not after:
+        return False
+    identity = ('primary_session_alias', 'primary_target_alias', 'generation')
+    prior = before[-1]
+    return all(row.get('primary_document_coherent') is True and row.get('expected_host') is True
+               and row.get('top_level_frame') is True and row.get('sdk_page_active') is True
+               and all(row.get(key) is not None and row.get(key) == prior.get(key) for key in identity)
+               for row in after)
 
 
 def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expected_identity,
@@ -118,10 +159,7 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             # Fresh creation uses its own reservation and claim. This decision
             # grants no authority over the historical campaign or operation.
             separate_creation = (accept_test_drafts is True and eligible_uncertainty
-                                 and evidence.get('preview_dispatched') is not True
-                                 and failure.get('code') not in {
-                                     'MCP_TRANSPORT_FAILED', 'SMS_STAGE_DOCUMENT_CHANGED',
-                                     'SMS_STAGE_ROUTE_UNVERIFIED'})
+                                 and _contained_uncertainty(failure, seal, evidence))
             try:
                 receipt = json.loads(claim_path.with_name(f'{claim_path.stem}.{run_id}.settled').read_bytes())
                 reconciled = (eligible_uncertainty
@@ -133,7 +171,7 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
                 raise ConfigurationError(f'Prior independent SMS claim {attempt} requires read-only reconciliation')
         fingerprint = seal.get('failure_fingerprint') or {}
         safe_tag_stop = (
-            failure is not None and expected_digest in {APPROVED_DIGEST, PREVIOUS_APPROVED_DIGEST}
+            failure is not None and expected_digest in {APPROVED_DIGEST} | PRIOR_APPROVED_DIGESTS
             and failure == seal['failure'] == evidence.get('failure')
             and failure.get('owner') == 'recognition'
             and failure.get('code') == 'SMS_STUCK_NO_MEANINGFUL_PROGRESS'
@@ -300,7 +338,7 @@ def prerequisites(path, digest, ids, *, now=None, owned_lock=None, accept_test_d
         except (OSError, ValueError):
             raise ConfigurationError('SMS historical claim or reservation unreadable') from None
         historical_digest = record.get('payload_sha256')
-        if (historical_digest in {digest, PREVIOUS_APPROVED_DIGEST}
+        if (historical_digest in {digest} | PRIOR_APPROVED_DIGESTS
                 and record.get('campaign_name', payload.campaign_name) == payload.campaign_name):
             pair = pairs.setdefault(record_path.stem, (record_path.with_suffix('.json'), historical_digest))
             if pair[1] != historical_digest:

@@ -20,7 +20,7 @@ if (@($AttemptId | Select-Object -Unique).Count -ne $AttemptId.Count) {
 }
 $arguments = @('-u', '-m', 'app.cli', 'sms-preflight', '--through-preview', '--iterations', [string]$AttemptId.Count,
     '--payload', (Join-Path $repository 'modules\sms\payload.json'),
-    '--approve-payload-sha256', '2d7e720e9c458edaf12307e7edbce6c2583037b89cc1acee03c00bc68e2c0c7c',
+    '--approve-payload-sha256', 'fee6581370e03caff978c3f2c3120ea2c0a2748f684f99e6d4daf5426a41ab65',
     '--console-verbosity', $ConsoleVerbosity.ToLowerInvariant())
 foreach ($id in $AttemptId) {
     $arguments += @('--independent-attempt-id', [string]$id)

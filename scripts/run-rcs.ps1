@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $python)) {
 }
 $arguments = @('-m', 'app.cli', 'rcs',
     '--payload', (Join-Path $repository 'modules\rcs\payload.json'),
-    '--approve-payload-sha256', '6b102144ec2a7bb208b488504880dc662b5ce0f22016d2f59f9477d5f1af38fe',
+    '--approve-payload-sha256', 'a63d849b70e80213a657686cf2e3b7652891a66ec99ad9edca755b2f2d7dbf3f',
     '--console-verbosity', $ConsoleVerbosity.ToLowerInvariant())
 if ($LoginOnly) {
     # Autonomous Login diagnostic: authenticated dashboard only, no campaign entry or attempt UUID.

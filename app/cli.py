@@ -105,8 +105,8 @@ async def run(args):
             raise ConfigurationError('SMS check-only requires through-preview and an independent attempt UUID')
         renewal_check = None
         accept_test_drafts = getattr(args, 'accept_test_drafts', False)
-        from modules.sms.eligibility import PREVIOUS_APPROVED_DIGEST, prerequisites as sms_prerequisites
-        if (check_only or getattr(args, 'autonomous_campaign', False) or digest == PREVIOUS_APPROVED_DIGEST
+        from modules.sms.eligibility import PRIOR_APPROVED_DIGESTS, prerequisites as sms_prerequisites
+        if (check_only or getattr(args, 'autonomous_campaign', False) or digest in PRIOR_APPROVED_DIGESTS
                 or payload and payload.schedule_datetime == SCHEDULE):
             renewal_check = sms_prerequisites(args.payload, digest, independent_ids,
                                               accept_test_drafts=accept_test_drafts)

@@ -1,5 +1,11 @@
 # Implementation status
 
+## Schedule renewal and contained-uncertainty SMS eligibility, 2 December 2026
+
+- **Operator-approved schedule-only renewal** to `2026-12-04T16:00:00+05:30`. SMS payload SHA-256 `fee6581370e03caff978c3f2c3120ea2c0a2748f684f99e6d4daf5426a41ab65` (renewed from `2d7e720e…`); RCS `a63d849b70e80213a657686cf2e3b7652891a66ec99ad9edca755b2f2d7dbf3f` (renewed from `6b102144…`, TTL `preserve_default`). All other values byte-identical. Prior grants stay in the lineage (`PRIOR_APPROVED_DIGESTS`, `SCHEDULE_RENEWAL_FROM`), so their claims and reservations are still linked and checked. Launchers `scripts/run-sms.ps1` and `scripts/run-rcs.ps1` carry the new digests.
+- **SMS eligibility policy** (`modules/sms/eligibility._contained_uncertainty`; operator-approved): a fresh, separately authorized test attempt may follow an uncertain dispatched stop when the operator accepts test drafts and the sealed evidence proves containment. There must be no authentication, authorization or security stop. After a dispatched Preview, or a route, document or transport change, there must be a coherent top-level document on the expected host in the same protected session, target and guard generation as before the last dispatch. This replaces the fixed code exclusion list. Attempt `09f5b768-c38d-4ff1-b857-b431060a56f8` (run `3aa002bf`) qualifies: its claim, reservation, seal and cleanup are verified and left byte-identical. It is **not reconciled** (no settled receipt); its possible draft is accepted as a test draft. Without test-draft acceptance it still blocks.
+- **Verification**: SMS and RCS `--check-only` pass (`SMS_CHECK_PASSED`, RCS strategy `rcs-generic-seed-v1`) with no reservation, browser or inference. Focused suites: no new failure identities; the seven expiry-driven renewal failures are resolved. Security review of `05e0c78`: no findings. No live execution.
+
 ## Shared campaign runtime and RCS migration, 2 December 2026
 
 Commits `05e0c78`, `1239bb2`, `d545998` (branch `checkpoint/codex-2026-11-30`, local only).
