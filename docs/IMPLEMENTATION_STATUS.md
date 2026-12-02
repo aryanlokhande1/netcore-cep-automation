@@ -1,5 +1,18 @@
 # Implementation status
 
+## Shared campaign runtime and RCS migration, 2 December 2026
+
+Commits `05e0c78`, `1239bb2`, `d545998` (branch `checkpoint/codex-2026-11-30`, local only).
+
+- **Shared learning engine** `learning/procedural.py`: validation, rendering, lineage store, exercises, rollback and graduation are channel-agnostic behind a `LearningChannel` (seed, store, tool catalog, contract, event kinds, evidence files). `modules/sms/learning.py` and `modules/rcs/learning.py` bind it. The live SMS lineage still resolves to `8797bb9d` / SHA-256 `770efd56…` (every version re-rendered byte-identically).
+- **Shared Teacher**: `modules/sms/review.review_generic_campaign` takes a channel binding (SMS unchanged by default); per-channel evidence kinds via `evidence_kinds()`.
+- **Shared calendar ownership**: `browser/calendar_targets.py` (moved from the SMS executor, unchanged behaviour).
+- **RCS**: `modules/rcs/capability_adapter.py` adapts `browser/capabilities.py` to the existing RCS surface and Observer. The RCS Doer gets the generic tools (`browser_observe/inspect/scroll/wait/click/type/select/hover/key`) with a role prompt; `set_rcs_field`/`rcs_picker` are optional shortcuts. TTL is never writable; `browser_screenshot`/`browser_pointer` are not advertised for RCS (visual stays on `observe_rcs approach=visual`). RCS strategy lineage is isolated under `PRIVATE_STATE/rcs/strategies/generic`, seeded `rcs-generic-seed-v1` with SMS-derived procedures (provenance recorded, all `untested` for RCS) and the retained RCS prompt guidance. `Attempt.review` uses the shared Teacher; verified Preview records an Observer status-only version without inference. The fixed-approach RCS Teacher and its store (`13c30daf…`) are preserved as `legacy_review` and evidence.
+- **Validation level**: locally engineering-verified only (10 focused tests incl. the adapter on the actual RCS surface in loopback Chromium; no new failure identities in SMS/RCS/capability suites). Not live-verified. The launcher `--check-only` runs and stops at `RCS_SCHEDULE_NOT_IN_FUTURE`.
+- **SMS Preview**: still awaiting live verification. Attempt `09f5b768-c38d-4ff1-b857-b431060a56f8` cannot be settled by the existing reconciliation (`scripts/sms-reconcile-25nov.py` settles only on exact-name absence; `25nov_sms_final_testing` is reused and the 09:10:51 save returned HTTP 200). `modules/sms/eligibility.historical_link` excludes fresh creation after a dispatched Preview with `SMS_STAGE_ROUTE_UNVERIFIED`. Unblocking needs an explicit operator policy decision plus a renewed payload.
+- **Schedules**: the approved SMS and RCS schedules (16:00 IST, 2 December 2026) have expired; seven `tests/test_sms_schedule_renewal.py` tests now fail identically at HEAD for that reason. Live attempts need renewed, approved payloads.
+- **WhatsApp**: not yet migrated (assessment only: `modules/whatsapp/workflow.py` two page-by-page graphs, `tools.py` V2 tool layer). Next step follows the RCS pattern: WhatsApp contract, adapter over `observation.py`, learning binding and seed, continuous Doer in the attempt path.
+
 ## SMS filling complete and Preview verification open, 2 December 2026
 
 Run `3aa002bf4c0b468d9b6339be79dabd9e` loaded active working version `8797bb9ddb396a33ba8aac79c7e6492b9518fecc90fd5cea183fb66dd3a2f43f`, SHA-256 `770efd5634515f0c22bfbc26cfb2e5f19311316e48970d5c7c99dc8cafdcb908`. The sealed application journal records six verified procedure exercises: campaign name (`:1314`), tag (`:1314`), audience mode and inclusion (`:2430`), Content pickers (`:4446` for Channel, with separate Sender ID and domain readbacks), template (`:5652`), and Send later and schedule time (`:6851`). Setup, Audience, Content and Schedule are independently live verified for this run.
