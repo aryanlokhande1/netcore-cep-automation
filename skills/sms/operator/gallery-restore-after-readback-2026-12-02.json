@@ -1,0 +1,67 @@
+{
+  "source_run": "c943cd34988a4e36868ec8b6f0311c04",
+  "basis": "Live c943cd34 executed content-template-gallery-search end to end: search icon click (5105), fill of the exact approved name (5271), Enter (5390) and the exact card menu click (5556) dispatched, and the Observer then offered Use (5604, USE_AVAILABLE_CLICK_USE_TARGET). Use was clicked at 07:21:28; the Observer bound the Change Template summary and the approved Template ID but its name check rejected the live summary shape, so the click stopped as an uncertain mutation. That is a readback defect, fixed in code. Teacher revision e0632ce5 read the run as a failed search and replaced this procedure with inspect/screenshot exploration; this restores it. The operator saw the approved template selected on screen.",
+  "operator_evidence": [],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "content-template-gallery-search",
+        "kind": "primary",
+        "stage": "content",
+        "field": "template",
+        "when": "Channel, sender ID and custom domain are verified and template is not; the owned template browse region lists an icon candidate with icon_hint search, or an owned template search input is listed.",
+        "steps": [
+          {
+            "tool": "browser_observe",
+            "instruction": "mode=dom; read the owned template targets and target_conditions. If a template target with part search is already listed, go to the typing step."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "Click the browse region's icon candidate with icon_hint search once, with field=template. It toggles: never click it while the search input is listed."
+          },
+          {
+            "tool": "browser_type",
+            "instruction": "mode=fill the complete approved template name into the owned template target with part search, field=template. If refused as covered by an application chrome layer, browser_wait, then retry once."
+          },
+          {
+            "tool": "browser_key",
+            "instruction": "Press Enter on that search input with field=template."
+          },
+          {
+            "tool": "browser_observe",
+            "instruction": "query the approved template name. EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET means the Observer bound the approved name and ID in one card; the ID text is not shown to you."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "Click the owned template widget whose purpose is the three-dot menu of the exact approved card, with field=template. Hover it first only if it is listed concealed."
+          },
+          {
+            "tool": "browser_observe",
+            "instruction": "mode=dom; target_conditions now say USE_AVAILABLE_CLICK_USE_TARGET; take the owned template commit target whose purpose is Use."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "Click that Use target with field=template and approach=content-template-gallery-search, once. Never repeat it: if its outcome is unverified the attempt stops."
+          },
+          {
+            "tool": "observe_sms_stage",
+            "instruction": "Confirm the Content readback verifies template (the selected summary under Change Template shows the approved name and Template ID), then call advance_sms_stage to enter Schedule."
+          }
+        ],
+        "verify": "field_verified true for template: the Observer reads the approved template name and ID as selected.",
+        "evidence_refs": [
+          "c943cd34988a4e36868ec8b6f0311c04:5105",
+          "c943cd34988a4e36868ec8b6f0311c04:5271",
+          "c943cd34988a4e36868ec8b6f0311c04:5390",
+          "c943cd34988a4e36868ec8b6f0311c04:5556",
+          "c943cd34988a4e36868ec8b6f0311c04:5604"
+        ]
+      }
+    ],
+    "add_notes": [],
+    "replace_notes": [],
+    "remove_notes": []
+  }
+}

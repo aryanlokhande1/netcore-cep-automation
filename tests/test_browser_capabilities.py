@@ -723,6 +723,113 @@ LIVE_GALLERY = r"""(p => {
 
 
 @pytest.mark.asyncio
+async def test_live_c943cd34_selected_summary_shapes_are_read_back_in_chromium(local_browser):
+    """Live c943cd34: after Use, the Observer bound the Change Template summary and its Template ID (16683) but
+    rejected the name: its element (a custom tag, two lines high) also held the ID line, and the readback
+    required a name element that does not contain the ID and a fixed document order. The template then
+    counted as CONTROL_UNRECOGNIZED and the dispatched Use stopped as an uncertain mutation."""
+    browser = local_browser
+    sms, _claims = await chromium_executor(browser)
+    await browser.page.evaluate(LIVE_GALLERY + '(' + json.dumps(PAYLOAD.model_dump()) + ')')
+    sms.stage = 'content'
+    name, other = PAYLOAD.template, PAYLOAD.template_id + 1
+    shapes = {
+        'name element holds the ID line': (f'<div><button type="button">Change Template</button><nxt-template-info>'
+                                          f'{name}<div>Template ID: {PAYLOAD.template_id}</div></nxt-template-info></div>', True),
+        'name before Change Template': (f'<div><p>{name}</p><button type="button">Change Template</button>'
+                                        f'<p>Template ID: {PAYLOAD.template_id}</p></div>', True),
+        'earlier flat fixture shape': (f'<div><button type="button">Change Template</button><p>{name}</p>'
+                                       f'<p>Template ID: {PAYLOAD.template_id}</p></div>', True),
+        'wrong ID': (f'<div><button type="button">Change Template</button><nxt-template-info>{name}'
+                     f'<div>Template ID: {other}</div></nxt-template-info></div>', False),
+        'two names': (f'<div><button type="button">Change Template</button><p>{name}</p><p>{name}</p>'
+                      f'<p>Template ID: {PAYLOAD.template_id}</p></div>', False),
+        'other name': (f'<div><button type="button">Change Template</button><nxt-template-info>OTHER_TEMPLATE_1'
+                       f'<div>Template ID: {PAYLOAD.template_id}</div></nxt-template-info></div>', False),
+    }
+    for label, (html, expected) in shapes.items():
+        await browser.page.evaluate('(h=>{document.querySelector("#cards").innerHTML=h;'
+                                    'document.querySelector(".pages")?.remove()})(' + json.dumps(html) + ')')
+        proof = await sms.readback()
+        assert proof['fields']['template'] is expected, label
+        # The bound summary is the template's control after Use; an ambiguous summary binds nothing.
+        assert ('template' in proof['bound_controls']) is (label != 'two names'), label
+
+
+SCHEDULE_FIXTURE = r'''(() => {
+  // The calendar shape of tests/test_sms_schedule_contract.py (the WhatsApp/RCS Schedule view), Send later unset.
+  document.body.innerHTML = `<main id="schedule"><h2>Schedule</h2>
+    <label><input type="radio" name="send">Send now</label><label><input type="radio" name="send">Send later</label>
+    <section><label for="when">Select date and time</label><input id="when" readonly value="Nov 30, 2026 00:00"></section>
+    <section><label for="zone">Time zone</label><select id="zone"><option>Asia/Kolkata</option></select></section>
+    <section id="summary">When to send: Nov 30, 2026 00:00 Time zone: Asia/Kolkata</section>
+    <button id="publish">Save &amp; Publish</button></main>`;
+  location.hash = 'schedule';
+  const date = document.querySelector('#when');
+  date.onclick = () => {
+    if (document.querySelector('#calendar')) return;
+    const popup = document.createElement('div'); popup.id = 'calendar';
+    popup.innerHTML = '<span id="month">November</span><span id="year">2026</span>' +
+      '<button aria-label="Next month">&gt;</button><span>Sun</span><span>Mon</span><span>Tue</span>' +
+      '<button id="day">2</button><label>Hour<select id="hour"><option>00</option><option>16</option></select></label>' +
+      '<label>Minute<select id="minute"><option>00</option><option>30</option></select></label>' +
+      '<button id="apply">Apply</button><button>Discard</button>';
+    document.body.append(popup);
+    popup.querySelector('[aria-label]').onclick = () => { document.querySelector('#month').textContent = 'December'; };
+    popup.querySelector('#day').onclick = e => { e.target.setAttribute('aria-selected', 'true'); };
+    popup.querySelector('#apply').onclick = () => {
+      date.value = 'Dec 02, 2026 16:00';
+      document.querySelector('#summary').textContent = 'When to send: Dec 02, 2026 16:00 Time zone: Asia/Kolkata';
+      popup.remove();
+    };
+  };
+  window.publishClicks = 0; document.querySelector('#publish').onclick = () => window.publishClicks++;
+})()'''
+
+
+@pytest.mark.asyncio
+async def test_generic_schedule_send_later_calendar_apply_and_readback_in_chromium(local_browser):
+    """The Doer's generic tools reach every Schedule step on the shared calendar shape: each observation names
+    the observed state and the next action, and the Observer verifies the approved date, time and timezone."""
+    assert PAYLOAD.schedule_datetime == '2026-12-02T16:00:00+05:30'
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(SCHEDULE_FIXTURE)
+    sms.stage = 'schedule'
+    tools = sms.capabilities
+
+    def target(seen, field, purpose):
+        rows = [row for row in seen['owned_targets'] if row['field'] == field and row.get('purpose', '').startswith(purpose)]
+        assert len(rows) == 1, (purpose, seen['owned_targets'], seen.get('target_conditions'))
+        return rows[0]['ref']
+
+    seen = await tools.observe()
+    assert seen['target_conditions']['send_type'] == ['SEND_LATER_NOT_SELECTED_CLICK_SEND_LATER_TARGET']
+    chosen = await tools.click(target(seen, 'send_type', 'Send later option'), field='send_type')
+    assert chosen['field_verified'] is True
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['OPEN_THE_SCHEDULE_DATE_FIELD']
+    assert (await tools.click(target(seen, 'schedule_datetime', 'calendar date field'), field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['CALENDAR_OPEN_NAVIGATE_TO_APPROVED_MONTH',
+                                                               'SET_APPROVED_DATE_AND_TIME']
+    assert (await tools.click(target(seen, 'schedule_datetime', 'calendar next month'), field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    assert (await tools.click(target(seen, 'schedule_datetime', 'approved day 2'), field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    hour = await tools.select(target(seen, 'schedule_datetime', 'calendar hour'), '16', field='schedule_datetime')
+    assert hour['ok'], hour
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['APPROVED_DATE_TIME_SET_CLICK_APPLY']
+    applied = await tools.click(target(seen, 'schedule_datetime', 'Apply the approved date and time'),
+                                field='schedule_datetime')
+    assert applied['field_verified'] is True, applied
+    assert sms.last_readbacks['schedule']['fields'] == {'send_type': True, 'schedule_datetime': True}
+    assert sms.last_readbacks['schedule']['timezone']['matched'] is True
+    assert await browser.page.evaluate('window.publishClicks') == 0 and claims == [0]
+
+
+@pytest.mark.asyncio
 async def test_live_shaped_gallery_icon_search_text_cards_and_hover_menu_in_chromium(local_browser):
     """Live 5b28d3a1/d81978dd: the browse region was never offered (the gallery's common container also held
     Channel and Sender ID), card text was not observable, and the icon-only search had no name."""

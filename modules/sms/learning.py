@@ -443,6 +443,8 @@ def merge_statuses(parent_document, parent_statuses, exercises, document):
         current = updated.setdefault(row['procedure'], {'status': 'untested', 'evidence': []})
         if row['outcome'] == 'VERIFIED':
             current.update(status='verified', evidence=[*current.get('evidence', []), row['readback_ref']][-4:])
+        elif row['outcome'] == 'READBACK_UNRESOLVED':
+            continue  # the readback, not the procedure, is unresolved: keep its status
         elif current['status'] != 'verified':
             current.update(status='failed', evidence=[*current.get('evidence', []), *row['action_refs'][-1:]][-4:])
     previous = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
@@ -481,6 +483,14 @@ def validate_revision(document, parent_document, parent_statuses, retired, *, ex
                 for event in exercised):
             raise StrategyValidationError('SMS_STRATEGY_VERIFIED_PROCEDURE_DROPPED_WITHOUT_FAILURE_EVIDENCE',
                                           'procedures ' + procedure['id'])
+    # A procedure whose dispatched commit awaits an Observer readback fix keeps its steps: the evidence
+    # concerns the readback (a code matter), not the procedure.
+    for row in exercises or ():
+        before = next((item for item in (parent_document or {}).get('procedures', ()) if item['id'] == row['procedure']), None)
+        if (row['outcome'] == 'READBACK_UNRESOLVED' and before is not None
+                and (row['procedure'] not in current or _identity(current[row['procedure']]) != _identity(before))):
+            raise StrategyValidationError('SMS_TEACHER_REWROTE_PROCEDURE_AWAITING_READBACK',
+                                          'procedures ' + row['procedure'])
     prior = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
     for index, procedure in enumerate(document['procedures']):
         if prior.get(procedure['id']) == _identity(procedure):
@@ -1006,6 +1016,15 @@ def exercises(strategy, events):
                 row.update(outcome='VERIFIED', readback_ref=later['id'])
                 if readback:
                     break
+    # Live c943cd34: the procedure reached its commit (Use dispatched) and only the Observer readback failed.
+    # An unverified outcome is not evidence that the procedure failed; record it as unresolved.
+    for row in rows.values():
+        first = next(index for index, event in enumerate(events) if event.get('id') == row['action_refs'][0])
+        unresolved = next((event for event in events[first:] if event.get('kind') == 'browser_capability'
+                           and event.get('dispatch_status') == 'OUTCOME_UNVERIFIED'
+                           and event.get('stage') == row['stage'] and event.get('field') == row['field']), None)
+        if row['outcome'] != 'VERIFIED' and unresolved is not None:
+            row.update(outcome='READBACK_UNRESOLVED', unresolved_ref=unresolved.get('id'))
     return list(rows.values())
 
 

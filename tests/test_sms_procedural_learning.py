@@ -803,3 +803,38 @@ def test_live_c5e9faee_readback_successes_survive_compaction_and_bad_claims_are_
         review.validate_generic_review(wire(click), aliases, rows, **arguments)
     assert str(error.value) == 'SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK'
     assert error.value.location.startswith('verified_successes[0]')
+
+
+def test_live_c943cd34_unverified_commit_keeps_procedure_and_rejects_the_teacher_rewrite():
+    """Live c943cd34: search, Enter, the menu click and Use all dispatched; only the Observer's summary
+    readback failed. The exercise was recorded as a procedure failure and Teacher e0632ce5 replaced the
+    working search procedure with inspect/screenshot exploration. An unverified commit is now unresolved
+    (status kept), and a revision rewriting that procedure is rejected at its location."""
+    run = Path('outputs/human-assisted/login-whatsapp-c943cd34988a4e36868ec8b6f0311c04')
+    versions = Path('.runtime-state/skill_history/sms/generic/versions')
+    if not run.exists() or not (versions / 'e0632ce5e35148a418a830758b074bb27b680eda52e8780e4152cfd789360e5b').exists():
+        pytest.skip('retained live evidence not present')
+    events = json.loads((run / 'agent-trace.json').read_bytes())['events']
+    parent = json.loads((versions / 'f68e8f70884a2b38417b0903735350e755bdfa908e5b81b07b32a4e6c13607f4'
+                         / 'provenance.json').read_bytes())
+    teacher = json.loads((versions / 'e0632ce5e35148a418a830758b074bb27b680eda52e8780e4152cfd789360e5b'
+                          / 'provenance.json').read_bytes())
+    strategy = SimpleNamespace(metadata={'procedures': [{'id': row['id'], 'stage': row['stage'], 'field': row['field']}
+                                                        for row in parent['document']['procedures']]})
+    used = {row['procedure']: row for row in learning.exercises(strategy, events)}
+    search = used['content-template-gallery-search']
+    assert search['outcome'] == 'READBACK_UNRESOLVED'
+    assert search['unresolved_ref'] == 'c943cd34988a4e36868ec8b6f0311c04:5846'
+    assert used['content-owned-picker']['outcome'] == 'VERIFIED'
+    statuses = learning.merge_statuses(parent['document'], parent['procedure_status'], list(used.values()),
+                                       parent['document'])
+    assert statuses['content-template-gallery-search'] == parent['procedure_status']['content-template-gallery-search']
+    by_id = {event['id']: event for event in events if 'id' in event}
+    with pytest.raises(learning.StrategyValidationError) as rejected:
+        learning.validate_revision(teacher['document'], parent['document'], parent['procedure_status'], [],
+                                   exercises=list(used.values()), events_by_id=by_id)
+    assert str(rejected.value) == 'SMS_TEACHER_REWROTE_PROCEDURE_AWAITING_READBACK'
+    assert rejected.value.location == 'procedures content-template-gallery-search'
+    # A revision that leaves the procedure alone still validates.
+    assert learning.validate_revision(parent['document'], parent['document'], parent['procedure_status'], [],
+                                      exercises=list(used.values()), events_by_id=by_id)

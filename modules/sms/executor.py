@@ -265,16 +265,16 @@ SURFACE = r'''(config => {
    const change = unique(changes);
    let summary = null;
    if (change && !ownedPicker) {
+     // The smallest block around Change Template holding one Template ID and one exact name (its own text
+     // node). Live c943cd34: the name element held the ID line as a child, so a name that "does not contain
+     // the ID" and a fixed document order rejected the genuine summary. Gallery card IDs end the climb.
      for (let owner=change.parentElement; owner && owner!==root && afterHeading(owner); owner=owner.parentElement) {
        const found = summaryIds.filter(n=>owner.contains(n));
-       if (found.length>1) break;
+       const displayedNames = inline.filter(n=>owner.contains(n) && direct(n)===wanted);
+       if (found.length>1 || displayedNames.length>1 || ids.some(n=>owner.contains(n))) break;
        if (!found.length) continue;
-       const id = found[0];
-       const displayedNames = inline.filter(n=>owner.contains(n) && !n.contains(id) && direct(n)===wanted &&
-         (change.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-         (n.compareDocumentPosition(id) & Node.DOCUMENT_POSITION_FOLLOWING));
-       summary = {name_matches:displayedNames.length===1, id_matches:selectedIdOf(id)===String(config.template_id)};
-       break;
+       summary = {name_matches:displayedNames.length===1, id_matches:selectedIdOf(found[0])===String(config.template_id)};
+       if (displayedNames.length===1) break;
      }
    }
    const selected = unique([...(discoveryRoot?.querySelectorAll('[data-selected-template-id]') || [])]
@@ -1048,8 +1048,10 @@ class SMSExecutor:
             'document_changed': document[3:-1] != source[3:-1]}} if source is not None and 'shape' in facts else {})
         proof = {'stage': self.stage, 'stage_visible': facts['stage_visible'] and not still_at_source,
                 'scope_available': facts['scope_available'],
+                # After Use the clicked card is gone; the bound selected summary is the template's control.
                 'bound_controls': sorted(name for name, state in facts['fields'].items()
-                                         if state.get('enabled') is True or state.get('date', {}).get('enabled') is True),
+                                         if state.get('enabled') is True or state.get('date', {}).get('enabled') is True
+                                         or (state.get('binding_checks') or {}).get('selected_summary_bound') is True),
                 'fields': {name: data.get('matched') is True for name, data in facts['fields'].items()},
                 **({'duplicate_campaign_name': True} if facts.get('duplicate_campaign_name') else {}),
                 **({'timezone': timezone} if timezone else {}),
@@ -3155,7 +3157,7 @@ class SMSExecutor:
                     add(state.get('apply'), 'commit', purpose='Apply the approved date and time')
                     ready = True
                 pending.append('APPROVED_DATE_TIME_SET_CLICK_APPLY' if ready else
-                               'SET_APPROVED_DATE_AND_TIME' if calendar_view or state.get('date') else
+                               'SET_APPROVED_DATE_AND_TIME' if calendar_view or (state.get('date') or {}).get('selector') else
                                'OPEN_THE_SCHEDULE_DATE_FIELD')
         if await self.protect() != document:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)

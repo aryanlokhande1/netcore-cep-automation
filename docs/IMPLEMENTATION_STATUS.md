@@ -21,6 +21,37 @@ RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Sc
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
 
+## Post-selection template readback; Teacher keeps procedures with unresolved readback, 2 December 2026
+
+What happened in live `c943cd34988a4e36868ec8b6f0311c04` (strategy `f68e8f70`):
+- **The whole template chain dispatched:** search icon (07:21:16, event 5105), fill of the exact name (5271), Enter (5390), and the exact card's menu (07:21:25–26, 5556). The Observer then offered Use (5604, `USE_AVAILABLE_CLICK_USE_TARGET`).
+- **Use was clicked** at 07:21:28 (5692 mutation, 5846).
+- **The readback failed for about 2 seconds.** Six settled readbacks reported `template: false`, with the template absent from `bound_controls`. The attempt stopped at 07:21:30 with `SMS_WRITE_READBACK_CONTROL_UNRECOGNIZED` (`UNCERTAIN_FIELD_MUTATION`, owner observer).
+
+The terminal observation (5999) gives the actual post-selection facts:
+- **Gallery gone, summary bound:** zero gallery cards and zero gallery ID labels. The Change Template summary was bound and `selected_id_matches` was true.
+- **Name rejected:** `selected_name_matches` was false, although exactly one element held the approved name as its own text.
+- **Layout:** retained geometry places that name element, a custom tag two lines high, below the Change Template button.
+- **Cause:** the readback required a name element that does not contain the Template ID, in a fixed document order. It also derived the template's control from the clicked card, which no longer exists after Use.
+
+This is the same class of defect as the Audience post-commit binding. The control changes after a successful interaction, and the readback still looked for the pre-commit shape.
+
+Correction:
+- **Name binding:** the name and Template ID bind within the smallest Change Template block that holds exactly one of each, with no gallery card IDs and no ordering requirement.
+- **Template control:** a bound summary is the template's control after Use, so the field status reads `VALUE_NOT_VERIFIED` instead of `CONTROL_UNRECOGNIZED`.
+- **Advance hint:** once the Observer verifies every field of a stage, the Doer state includes `next_action` (call `advance_sms_stage`).
+- **Schedule condition:** fixed a condition bug of mine (`OPEN_THE_SCHEDULE_DATE_FIELD` never appeared).
+- **Teacher:** an exercise whose commit ended `OUTCOME_UNVERIFIED` is now `READBACK_UNRESOLVED`. It no longer marks the procedure failed, and a revision that rewrites that procedure is rejected (`SMS_TEACHER_REWROTE_PROCEDURE_AWAITING_READBACK`). The Teacher prompt says so.
+- **Strategy:** Teacher `e0632ce5` had replaced the working procedure with inspect/screenshot exploration. Operator revision `skills/sms/operator/gallery-restore-after-readback-2026-12-02.json` restores it, citing 5105, 5271, 5390, 5556 and 5604 → active `e288884be02cbfb2705d242964d741644c40c693049b874607a3059a5daae1d8`. Backup: `generic-backup-before-operator-restore-20261202`.
+
+Validation (local Chromium, focused suites):
+- **Summary shapes:** the live-shaped summary fails before the change and passes after it. Wrong ID, other name and an ambiguous summary still fail.
+- **Schedule walkthrough:** on the shared calendar shape, the generic tools reach every step: Send later, date field, next month, day, hour select, Apply. The Observer then verifies date, time and timezone, and Publish is never clicked.
+- **Teacher rule:** replaying the actual `e0632ce5` document against `f68e8f70` is now rejected at `procedures content-template-gallery-search`.
+- **Suites:** 41 known failures (baseline unchanged) and 289 passed.
+- **Live:** not run.
+- **Eligibility:** `run-sms.ps1` check-only passed for a fresh independent UUID without reserving it. Same-run retry stays blocked (`RETRY_SAFETY_UNESTABLISHED`).
+
 ## Template menu click after search; transient chrome obstruction, 2 December 2026
 
 What happened in live `eb174a557a05427d93edd0f793cc2310`:

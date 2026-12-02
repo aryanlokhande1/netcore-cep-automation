@@ -103,6 +103,12 @@ class CampaignPermissions(PermissionMiddleware):
             # Bounded memory of this stage: only the last two tool exchanges are retained, so without it the
             # Doer cannot tell which observations, inspections and methods it already tried.
             state['progress'] = capabilities.progress_summary()
+            # The next meaningful action once the Observer verifies every field of the stage (live c943cd34
+            # reached the end of Content; nothing named the stage transition as the next step).
+            if stage in STAGES and stage != 'preview' and state['fields'] and all(
+                    value is True for value in state['fields'].values()):
+                state['next_action'] = ('Every field of this stage is independently verified: close any open popup '
+                                        'and call advance_sms_stage now.')
         tools = [tool for tool in request.tools if (tool.name if hasattr(tool, 'name') else
                  tool.get('name', tool.get('function', {}).get('name'))) in self.allowed]
         stage_tools = []
