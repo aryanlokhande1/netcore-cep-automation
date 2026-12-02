@@ -1588,7 +1588,21 @@ def generic_campaign_evidence(events, input_cap):
                   or kind == 'browser_capability' and bool(row.get('dispatch_status') or row.get('ok') is False)
                   or kind == 'sms_mcp_result' and row.get('ok') is False)
         rows.append({'causal': causal, 'row': row})
-    omissions = {'observation_samples_removed': 0, 'context_events_removed': 0, 'lists_trimmed': 0}
+    omissions = {'observation_samples_removed': 0, 'context_events_removed': 0, 'lists_trimmed': 0,
+                 'duplicate_readbacks_removed': 0}
+    # An Observer readback identical to the previous one of its stage adds no evidence (live 9e7ddaaa
+    # repeated 14 large readbacks). The original events stay complete on disk.
+    previous = {}
+    for item in list(rows):
+        row = item['row']
+        if row.get('kind') != 'sms_stage_readback':
+            continue
+        key = json.dumps({name: value for name, value in row.items() if name not in {'id', 'timestamp'}},
+                         sort_keys=True, default=str)
+        if previous.get(row.get('stage')) == key:
+            rows.remove(item)
+            omissions['duplicate_readbacks_removed'] += 1
+        previous[row.get('stage')] = key
 
     def fits():
         return tokens({'role': 'user', 'content': canonical([item['row'] for item in rows])}) <= input_cap
@@ -1628,6 +1642,21 @@ def generic_campaign_evidence(events, input_cap):
         if not item['causal']:
             rows.remove(item)
             omissions['context_events_removed'] += 1
+    # Last resort: older causal rows keep only their decisive facts (the tool, arguments, outcome code,
+    # dispatch and verification, the field's pending conditions). The latest rows stay complete, and the
+    # complete events stay on disk.
+    decisive = {'id', 'kind', 'stage', 'tool', 'arguments', 'ok', 'code', 'dispatch_status', 'field', 'approach',
+                'approach_label', 'action_part', 'page_changed', 'page_state_revisited', 'field_verified',
+                'entered_text', 'target_conditions', 'fields', 'status', 'unsafe', 'owner', 'dispatch_kind',
+                'mutation_count', 'unchanged', 'moved', 'scrolled_element', 'remaining_down'}
+    omissions.setdefault('causal_rows_slimmed', 0)
+    for item in rows[:-8]:
+        if fits():
+            break
+        slim = {key: value for key, value in item['row'].items() if key in decisive}
+        if slim != item['row']:
+            item['row'] = slim
+            omissions['causal_rows_slimmed'] += 1
     omissions['causal_events_retained'] = sum(item['causal'] for item in rows)
     omissions['within_budget'] = fits()
     return [item['row'] for item in rows], omissions
@@ -1766,23 +1795,32 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
     schema_tokens = tokens(json.dumps(learning.GenericStrategyReview.model_json_schema()))
     remaining = max(2000, settings.teacher_input - tokens(fixed) - tokens(GENERIC_TEACHER_PROMPT) - schema_tokens
                     - (1024 if image else 0) - 2500)
-    rows, omissions = generic_campaign_evidence(captured['events'], remaining)
-    aliases = {f'E{index}': row['id'] for index, row in enumerate(rows, 1)}
-    reverse = {ref: name for name, ref in aliases.items()}
 
-    def alias(value):
-        if isinstance(value, dict):
-            return {key: alias(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [alias(item) for item in value]
-        return reverse.get(value, value) if isinstance(value, str) else value
+    def build(cap):
+        rows, omissions = generic_campaign_evidence(captured['events'], cap)
+        aliases = {f'E{index}': row['id'] for index, row in enumerate(rows, 1)}
+        reverse = {ref: name for name, ref in aliases.items()}
 
-    packet = {**fixed, 'procedure_exercises': alias(exercises), 'evidence_omissions': omissions,
-              'chronological_events': [{'E': reverse[row['id']], **alias({key: value for key, value in row.items()
-                                                                           if key != 'id'})} for row in rows]}
-    trace.agent_event('sms_teacher_evidence_prepared', role='teacher', stage=captured['stage'],
-                      mode='GENERIC_PROCEDURAL', evidence_alias_map=aliases, image_available=bool(image),
-                      omissions=omissions, attempt_sha256=captured['attempt_sha256'])
+        def alias(value):
+            if isinstance(value, dict):
+                return {key: alias(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [alias(item) for item in value]
+            return reverse.get(value, value) if isinstance(value, str) else value
+
+        packet = {**fixed, 'procedure_exercises': alias(exercises), 'evidence_omissions': omissions,
+                  'chronological_events': [{'E': reverse[row['id']], **alias({key: value for key, value in row.items()
+                                                                               if key != 'id'})} for row in rows]}
+        trace.agent_event('sms_teacher_evidence_prepared', role='teacher', stage=captured['stage'],
+                          mode='GENERIC_PROCEDURAL', evidence_alias_map=aliases, image_available=bool(image),
+                          omissions=omissions, attempt_sha256=captured['attempt_sha256'], evidence_cap=cap)
+        return rows, omissions, aliases, packet
+
+    # The local token estimate undercounts the provider boundary measure (live 9e7ddaaa: 19,468 local vs
+    # 20,585 measured evidence tokens), so evidence targets 85% of the remaining allowance.
+    evidence_cap = int(remaining * 0.85)
+    rows, omissions, aliases, packet = build(evidence_cap)
+    shrunk = False
     approved = tuple(str(value) for value in payload.values() if value not in (None, ''))
     revisions, proposal = [], None
     assessment = {'status': 'ANALYSIS_UNAVAILABLE'}
@@ -1826,6 +1864,15 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
             except ValidationError as error:
                 detail = [{'location': issue['loc'], 'type': issue['type']} for issue in error.errors(include_input=False)]
             except EvidenceError as error:
+                if str(error) == 'TEACHER_INPUT_BOUND_EXCEEDS_CAP' and not shrunk and not revisions:
+                    # The boundary refused before any provider request: rebuild a tighter failure-focused
+                    # packet once instead of leaving the failed execution without a Teacher analysis.
+                    shrunk = True
+                    evidence_cap = int(evidence_cap * 0.7)
+                    rows, omissions, aliases, packet = build(evidence_cap)
+                    trace.agent_event('sms_teacher_packet_rebuilt', role='teacher', reason=str(error),
+                                      evidence_cap=evidence_cap)
+                    continue
                 # A Teacher request/boundary failure is a Teacher integration failure. It is not a
                 # classification of the campaign attempt and says nothing about browser safety.
                 assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': str(error), 'teacher_integration_failure': True}

@@ -1,5 +1,31 @@
 # Implementation status
 
+## Gallery search input, Enter, hover menu and Teacher packet, 2 December 2026
+
+Live `9e7ddaaa13dd4fab944628bd07124fa8` loaded `28441301…` and ran `content-template-gallery-search`. It stopped at `SMS_SCHEDULE_PREVIEW_REQUEST_RESERVE` after 84 Doer requests. The Teacher made no request (`TEACHER_INPUT_BOUND_EXCEEDS_CAP`), so `822c2be4…` is only an Observer status update.
+
+Cause:
+- **The five glyph clicks toggled the search.** Each click dispatched in the browse region with `effective_target` empty: the glyph, handled by its parent container.
+  - Click 1 (05:01:24) opened the search; observation 16 shows the `close` icon of the open input.
+  - Click 2 (05:01:28) closed it, click 3 (05:01:33) opened it, click 4 (05:02:03) closed it, and click 5 (05:02:51) opened it again, reported as `page_state_revisited`.
+- **The opened input was never offered.** It was not an owned target, and the Doer always observed with `query=<template name>`, which hides an empty input. So `browser_type`, Enter and hover never followed.
+- **Teacher was refused at the model call boundary.** The local estimate was 23,980 tokens, but the boundary measured about 1,100 more evidence tokens and refused before any request. Compaction could not shrink causal rows.
+- **The no-progress counter never fired.** Every scroll or toggle produced a new page digest, which resets the unchanged-call count.
+
+Changes:
+- **SMS adapter:** a visible text input inside the template browse region is an owned `search` target, listed regardless of the observation query. Its condition reads `TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME`, or `…_PRESS_ENTER_OR_AWAIT_RESULTS` once the approved name is typed.
+- **Capabilities:**
+  - `browser_key` Enter is allowed on an owned search input that holds exactly approved text. Any form submission it would trigger is blocked for that keypress.
+  - `browser_hover` may aim at a concealed (hover-painted) control's box.
+- **Workflow:** 30 Doer calls in a stage without a newly verified field end the run as `SMS_STUCK_NO_FIELD_PROGRESS`.
+- **Teacher:**
+  - **Smaller packet:** evidence targets 85% of the remaining allowance, and duplicate Observer readbacks are dropped.
+  - **Causal rows:** older causal rows are reduced to their decisive facts.
+  - **Retry:** after a boundary refusal, one tighter packet is rebuilt and sent.
+- **Strategy:** operator revision `2dfa24198f8ccfd1de397a70488eba6c8bf2fe6f52673365cd1d7f483f1af878` (parent `822c2be4…`) replaces `content-template-gallery-search` (untested). The steps: open the search once, fill the approved name, press Enter, confirm name and ID, hover the card's top-right menu, open it, click Use, verify, advance. It cites `9e7ddaaa:5266` and `:5384`.
+
+Local verification only: a Chromium fixture reproduces the toggle, the Enter-only filtering, the Material menu and Use, Edit and Duplicate. A Teacher replay uses the retained 9e7ddaaa evidence. No live retest.
+
 ## Operator-evidenced template gallery procedure, 2 December 2026
 
 Live `b685a35b452b4473b73b8b3073bca39a` verified Login, Setup, Audience, Channel, Sender ID and Custom domain, then stopped at `SMS_STUCK_NO_MEANINGFUL_PROGRESS` on the template.

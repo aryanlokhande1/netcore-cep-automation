@@ -312,7 +312,8 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
  let x = cfg.x, y = cfg.y, hit, passiveLayer = null;
  if (cfg.selector && !n) return {ok: false, code: 'TARGET_MISSING'};
  if (n) {
-   if (!visible(n)) return {ok: false, code: 'TARGET_NOT_VISIBLE'};
+   // A hover may aim at a control painted only on hover (its box exists): that is how it is revealed.
+   if (!visible(n) && !(cfg.mode === 'hover' && concealed(n))) return {ok: false, code: 'TARGET_NOT_VISIBLE'};
    const vr = viewportRect(n); if (!vr) return {ok: false, code: 'TARGET_OUTSIDE_VIEWPORT'};
    const points = [[.5, .5], [.25, .5], [.75, .5], [.5, .25], [.5, .75]];
    for (const [px, py] of points) { const cx = vr.left + (vr.right - vr.left) * px, cy = vr.top + (vr.bottom - vr.top) * py;
@@ -358,7 +359,10 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
    return {ok: false, code: 'COMMIT_REQUIRES_OWNED_TARGET', effective: describe(effective)};
  if (cfg.mode === 'type' && (!searchable || target !== n))
    return {ok: false, code: 'KEYSTROKE_TARGET_NOT_OWNED_SEARCH'};
- if (cfg.key && ((['Enter','Space'].includes(cfg.key) && (searchable || effective.matches('input,textarea,select'))) ||
+ // Enter in an owned search input holding exactly an approved value runs that search (no form submit).
+ const approvedSearch = cfg.key === 'Enter' && searchable && target === n && n.matches('input') &&
+   cfg.approved.includes(norm(n.value).toLowerCase());
+ if (cfg.key && !approvedSearch && ((['Enter','Space'].includes(cfg.key) && (searchable || effective.matches('input,textarea,select'))) ||
      (['Enter','Space'].includes(cfg.key) && effective.getAttribute('aria-expanded') === 'true') ||
      (effective.matches('input,select,textarea') && !searchable &&
        !['Tab','Shift+Tab','Escape'].includes(cfg.key))))
@@ -375,9 +379,17 @@ PRECHECK = r'''(cfg => {''' + HELPERS + r'''
  }
  return {ok: true, code: null, effective: describe(effective), point: x != null ? [x, y] : null, fill,
    part, option, bound_values: bound?.[1]?.values || null,
-   search_value: searchable && cfg.mode === 'type' ? target.value : null,
+   search_value: searchable && cfg.mode === 'type' ? target.value : null, approved_search: approvedSearch,
    scroll: [scrollX, scrollY], passive_layer: passiveLayer};
 })'''
+
+SUBMIT_GUARD = r'''(on => {
+ if (on) { window.__capabilitySubmitBlocked = false;
+   window.__capabilitySubmitGuard = e => { e.preventDefault(); e.stopImmediatePropagation(); window.__capabilitySubmitBlocked = true; };
+   window.addEventListener('submit', window.__capabilitySubmitGuard, true); return false; }
+ window.removeEventListener('submit', window.__capabilitySubmitGuard, true);
+ return !!window.__capabilitySubmitBlocked;
+})(ON)'''
 
 WAIT_CHECK = r'''(cfg => {''' + HELPERS + r'''
  if (cfg.text !== null) { const present = norm(document.body.innerText).toLowerCase().includes(cfg.text.toLowerCase()); return {present}; }
@@ -1361,7 +1373,18 @@ class BrowserCapabilities:
             async def press():
                 if identity is not None:
                     await self.focus_bound_target(entry, identity)
-                await self.browser.page.key_press(' ' if key == 'Space' else key)
+                if not check.get('approved_search'):
+                    await self.browser.page.key_press(' ' if key == 'Space' else key)
+                    return
+                # Enter runs an owned search holding exactly approved text. A form submission it could
+                # trigger (implicit submission) is blocked before any page handler sees it.
+                await self.browser.page.evaluate(SUBMIT_GUARD.replace('ON', 'true'))
+                try:
+                    await self.browser.page.key_press('Enter')
+                finally:
+                    blocked = await self.browser.page.evaluate(SUBMIT_GUARD.replace('ON', 'false'))
+                if blocked:
+                    self.event('browser_key', form_submission_blocked=True, ok=True)
             return press
         return await self.interact('browser_key', ref=ref, mode='focus', operation=operation, field=field,
                                    approach=approach, detail=key, key=key)

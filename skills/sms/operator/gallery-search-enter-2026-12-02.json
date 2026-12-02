@@ -1,0 +1,39 @@
+{
+  "source_run": "9e7ddaaa13dd4fab944628bd07124fa8",
+  "basis": "Live 9e7ddaaa ran content-template-gallery-search: five glyph clicks opened and closed the search input (observation 16 shows the clear icon of the open search; the second click closed it), and the Doer never typed because the input was not listed. The input is now an owned template search target. The operator's procedure: open search once, type the approved name, press Enter, hover the card's top right to reveal its three-dot menu, open it, click Use.",
+  "operator_evidence": [
+    {"file": "1.png (2026-12-02)", "sha256": "52e42fc6055bb0062695e6045f69ead0cb3f2b18659c7ed982804001367a2925", "shows": "search input with clear icon beside Category after opening search; one filtered card"},
+    {"file": "2.png (2026-12-02)", "sha256": "4c87572b93965a28c98a7f8887c7487a26d41d5a47534267985a57fac4f7092e", "shows": "span.mat-mdc-button-touch-target 40x48 at the card's top right, revealed on hover; card in nxt-sms-saved-template / sms-template-list"},
+    {"file": "3.png and 4.png (identical, 2026-12-02)", "sha256": "50e8db2847cc885cba2725dbb856a3f826bad284bb90bd0b7849514dde569c62", "shows": "open card menu with span.mat-mdc-menu-item-text Use, Edit, Duplicate"}
+  ],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "content-template-gallery-search",
+        "kind": "primary",
+        "stage": "content",
+        "field": "template",
+        "when": "Channel, sender ID and custom domain are verified, the approved template card is not visible, and an owned template browse region lists an icon candidate with icon_hint search.",
+        "steps": [
+          {"tool": "browser_observe", "instruction": "mode=dom; in owned_targets for template take the browse region whose icon_candidates include icon_hint search; bring it into view with browser_scroll if it is outside the viewport."},
+          {"tool": "browser_click", "instruction": "Click that search icon once with field=template. It toggles: click it again only if the search input has disappeared, never while the search is open."},
+          {"tool": "browser_type", "instruction": "mode=fill the complete approved template name into the owned template target with part search (listed once the search is open; target_conditions say TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME), field=template."},
+          {"tool": "browser_key", "instruction": "Press Enter on that search input with field=template to run the search."},
+          {"tool": "browser_observe", "instruction": "query the approved template name; confirm one card shows the approved name and, in the same card, the approved template ID."},
+          {"tool": "browser_hover", "instruction": "Hover the card's three-dot menu target at its top right (the owned template widget, concealed until hovered) or the card text."},
+          {"tool": "browser_click", "instruction": "Click the now visible three-dot menu, the owned template widget, with field=template."},
+          {"tool": "browser_observe", "instruction": "mode=dom; find the owned template commit target, the menu's Use item."},
+          {"tool": "browser_click", "instruction": "Click Use with field=template."},
+          {"tool": "observe_sms_stage", "instruction": "Confirm the Content readback verifies template with the approved name and ID, then advance to Schedule with advance_sms_stage."}
+        ],
+        "verify": "field_verified true for template: the selected template summary shows the approved name and Template ID.",
+        "evidence_refs": ["9e7ddaaa13dd4fab944628bd07124fa8:5266", "9e7ddaaa13dd4fab944628bd07124fa8:5384"]
+      }
+    ],
+    "add_notes": [],
+    "replace_notes": [],
+    "remove_notes": []
+  }
+}

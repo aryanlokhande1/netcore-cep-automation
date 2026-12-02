@@ -698,3 +698,76 @@ def test_operator_gallery_procedure_applies_to_the_live_lineage_as_untested_know
     with pytest.raises(learning.StrategyValidationError) as error:
         operator_strategy.revise(forged, root=tmp_path)
     assert error.value.location.startswith('revision.add_procedures[0]')
+
+
+def test_operator_enter_procedure_replaces_the_gallery_steps_from_live_9e7ddaaa(tmp_path):
+    """Live 9e7ddaaa: glyph clicks toggled the search; the replacement types, presses Enter and hovers."""
+    import shutil
+
+    from modules.sms import operator_strategy
+
+    base = '822c2be4974206aec11fd1fc2904e90eac508d09d0b551b07b124d82a3ae3b3e'
+    if not (LIVE_STORE / 'generic' / 'versions' / base).exists() or not (
+            operator_strategy.RUNS / 'login-whatsapp-9e7ddaaa13dd4fab944628bd07124fa8').exists():
+        pytest.skip('retained live store or evidence is not present in this checkout')
+    shutil.copytree(LIVE_STORE / 'generic', tmp_path / 'generic')
+    pointer = tmp_path / 'generic' / 'active.json'
+    active = json.loads(pointer.read_bytes())
+    raw = (tmp_path / 'generic' / 'versions' / base / 'strategy.md').read_bytes()
+    pointer.write_text(json.dumps({'version': base, 'sha256': hashlib.sha256(raw).hexdigest(),
+                                   'versions': active['versions'][:active['versions'].index(base) + 1]}))
+    for later in active['versions'][active['versions'].index(base) + 1:]:
+        shutil.rmtree(tmp_path / 'generic' / 'versions' / later)
+    update = operator_strategy.revise(json.loads(Path('skills/sms/operator/gallery-search-enter-2026-12-02.json')
+                                                 .read_bytes()), root=tmp_path)
+    following = learning.load_generic_strategy(root=tmp_path)
+    statuses = {row['id']: row['status'] for row in following.metadata['procedures']}
+    assert update['source'] == 'OPERATOR_EVIDENCE_REVISION' and statuses['content-template-gallery-search'] == 'untested'
+    assert 'Press Enter on that search input' in following.content and 'never while the search is open' in following.content
+
+
+def test_teacher_packet_from_live_9e7ddaaa_fits_and_recovers_from_a_boundary_refusal(tmp_path, monkeypatch):
+    """Live 9e7ddaaa: the boundary measured more evidence tokens than the local estimate and refused before
+    any provider request (TEACHER_INPUT_BOUND_EXCEEDS_CAP), leaving only an Observer status update."""
+    from deep_agents.review_contract import EvidenceError
+    from modules.sms import review
+
+    directory = Path('outputs/human-assisted') / 'login-whatsapp-9e7ddaaa13dd4fab944628bd07124fa8'
+    if not (directory / 'sms-attempt-evidence.json').exists():
+        pytest.skip('retained live evidence is not present in this checkout')
+    events = [json.loads(line) for line in (directory / 'terminal-events.jsonl').read_text(encoding='utf-8').splitlines()]
+    result = json.loads((directory / 'sms-result.json').read_text(encoding='utf-8'))
+    sealed = json.loads((directory / 'sms-attempt-evidence.json').read_text(encoding='utf-8'))
+    strategy = learning.load_generic_strategy(root=tmp_path)
+    packets = []
+
+    def refuse_then_answer(packet):
+        packets.append(packet)
+        if len(packets) == 1:
+            raise EvidenceError('TEACHER_INPUT_BOUND_EXCEEDS_CAP')
+        click = next(row['E'] for row in rows_of(packet) if row.get('tool') == 'browser_click'
+                     and row.get('field') == 'template')
+        return {'diagnosis': 'The search glyph toggled; the input was never typed.', 'classification': 'MODEL_STRATEGY',
+                'evidence_refs': [click], 'verified_successes': [], 'observed_failures': [
+                    {'summary': 'Repeated glyph clicks closed the search.', 'evidence_refs': [click]}],
+                'capability_defects': [], 'retired': [], 'revision': patch(add_notes=[{
+                    'section': 'stage_notes.content', 'field': None, 'evidence_refs': [click],
+                    'text': 'After opening the gallery search, type the approved name into the owned search input.'}])}
+
+    fake_teacher(monkeypatch, [refuse_then_answer])
+    catalogs = {row['stage']: row['tools'] for row in sealed['model_tool_catalogs']}
+    captured = {'events': events, 'observations': sealed['observer'], 'catalogs': catalogs, 'payload': {},
+                'exercises': result['dashboard_handoff_evidence']['guidance_application']['exercises'],
+                'crops': {}, 'stage': 'content', 'attempt_sha256': 'x' * 64}
+    value = trace()
+    assessment = asyncio.run(review.review_generic_campaign(
+        value, SimpleNamespace(teacher_input=24000, sms_teacher_output=6000),
+        SimpleNamespace(max_requests=3, requests=0), tmp_path, task_digest=TASK, strategy=strategy,
+        failure=result['failure'], captured=captured))
+    sizes = [row['agent_execution'] for row in value.events
+             if row.get('agent_execution', {}).get('kind') == 'sms_teacher_packet_size']
+    assert len(packets) == 2 and sizes[1]['packet_tokens'] < sizes[0]['packet_tokens']
+    assert sizes[0]['estimated_input_bound'] < 24000 - 1100  # headroom for the boundary's larger measure
+    assert 'duplicate_readbacks_removed' in packets[1]['evidence_omissions']
+    assert any(row.get('tool') == 'browser_click' and row.get('field') == 'template' for row in rows_of(packets[1]))
+    assert assessment['status'] == 'ANALYZED' and assessment['working_strategy_status'] == 'VALIDATED_FOR_USE'

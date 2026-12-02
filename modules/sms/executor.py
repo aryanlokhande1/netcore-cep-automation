@@ -795,6 +795,22 @@ DISCOVERY_SURFACE = r"""(config => {
 })"""
 
 
+GALLERY_SEARCH_INPUTS = r"""(parts => {
+ const shown = n => !!n.getClientRects().length && getComputedStyle(n).visibility === 'visible' &&
+   Number(getComputedStyle(n).opacity) > 0 && !n.disabled && !n.readOnly;
+ const path = n => { const out = []; for (let el = n; el && el !== document.body; el = el.parentElement) {
+     const sib = [...el.parentElement.children].filter(x => x.localName === el.localName);
+     out.unshift(CSS.escape(el.localName) + ':nth-of-type(' + (sib.indexOf(el) + 1) + ')'); }
+   return 'body > ' + out.join(' > '); };
+ const found = [];
+ for (const q of parts) { const region = document.querySelector(q); if (!region) continue;
+   for (const n of region.querySelectorAll('input[type=search],input[type=text],input:not([type])'))
+     if (shown(n) && !['username','current-password','new-password','one-time-code'].includes(n.autocomplete))
+       found.push({selector: path(n), value: n.value}); }
+ return found.slice(0, 2);
+})"""
+
+
 BROWSE_PARTS = r"""(c => {
  const region = document.querySelector(c.region); if (!region) return [];
  const others = c.others.map(q => document.querySelector(q)).filter(Boolean);
@@ -3067,9 +3083,21 @@ class SMSExecutor:
                 # also holds another field's control (live 5b28d3a1/d81978dd: the heading row and the card list
                 # are siblings inside the Content column that holds Channel and Sender ID), the region is the
                 # set of largest sub-containers from the gallery heading onward that hold no other field's control.
-                for selector in await self.browser.page.evaluate(BROWSE_PARTS + '(' + json.dumps(
-                        {'region': region, 'anchor': state.get('gallery_heading'), 'others': others}) + ')') or ():
+                parts = await self.browser.page.evaluate(BROWSE_PARTS + '(' + json.dumps(
+                    {'region': region, 'anchor': state.get('gallery_heading'), 'others': others}) + ')') or []
+                for selector in parts:
                     add(selector, 'browse')
+                # Live 9e7ddaaa: clicking the search glyph revealed a text input beside Category, but the input
+                # was never an owned target, so the Doer (observing with a text query) never saw it and clicked
+                # the glyph again, closing it. A visible text input inside the browse region is the gallery's
+                # owned search: typing there is limited to approved template text.
+                searches = await self.browser.page.evaluate(GALLERY_SEARCH_INPUTS + '(' + json.dumps(parts) + ')') or []
+                for found in searches:
+                    add(found['selector'], 'search')
+                if searches and not (state.get('binding_checks') or {}).get('exact_name_and_id_count'):
+                    pending.append('TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME'
+                                   if not any(row['value'] == self.payload.template for row in searches)
+                                   else 'TEMPLATE_SEARCH_HAS_APPROVED_NAME_PRESS_ENTER_OR_AWAIT_RESULTS')
             checks = state.get('binding_checks') or {}
             if not (state.get('use') or {}).get('selector'):
                 pending.append('TEMPLATE_USE_AWAITS_EXACT_CARD_MENU' if checks.get('exact_name_and_id_count')

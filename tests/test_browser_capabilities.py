@@ -817,3 +817,68 @@ async def test_doer_screenshot_survives_icon_font_glyphs_and_running_animations_
     kinds = [row['agent_execution'] for row in browser.trace.events if 'agent_execution' in row]
     isolated = [row for row in kinds if row['kind'] == 'sms_doer_crop_isolated']
     assert isolated and isolated[0]['generated_content_hidden'] is False  # icons stay visible; animations paused
+
+
+# Live 9e7ddaaa and the operator's screenshots: the search glyph toggles a text input (with a clear icon)
+# beside Category; results filter only after Enter; the card is an sms-template-thumbnail whose Material
+# menu button is painted on hover; the menu lists Use, Edit and Duplicate as mat-mdc-menu-item buttons.
+LIVE_GALLERY_TOGGLE = LIVE_GALLERY.replace(
+    """  document.querySelector('.search-box').addEventListener('click', () => {
+    document.querySelector('#slot').innerHTML = '<input type="text" placeholder="Search">';
+    document.querySelector('#slot input').addEventListener('input', e => { filter = e.target.value; pageNumber = 1; render(); });
+  });""",
+    """  document.querySelector('.search-box').addEventListener('click', () => {
+    const slot = document.querySelector('#slot');
+    if (slot.innerHTML) { slot.innerHTML = ''; filter = ''; render(); return; }  // the glyph toggles search closed
+    slot.innerHTML = '<input type="text"><i class="nxticon-close" style="display:inline-block;width:16px;height:16px"></i>';
+    slot.querySelector('input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { filter = e.target.value; pageNumber = 1; render(); } });
+  });""").replace('class="card"', 'class="card sms-template-thumbnail"').replace(
+    """<div role="menu" style=""", """<div role="menu" id="mat-menu-panel-1" style=""").replace(
+    """<button type="button" role="menuitem">Use</button></div>`;""",
+    """<button type="button" role="menuitem" class="mat-mdc-menu-item"><span class="mat-mdc-menu-item-text">Use</span></button>
+          <button type="button" role="menuitem" class="mat-mdc-menu-item"><span class="mat-mdc-menu-item-text">Edit</span></button>
+          <button type="button" role="menuitem" class="mat-mdc-menu-item"><span class="mat-mdc-menu-item-text">Duplicate</span></button></div>`;
+        dots.setAttribute('aria-controls', 'mat-menu-panel-1');""")
+
+
+@pytest.mark.asyncio
+async def test_live_9e7ddaaa_search_toggle_enter_hover_menu_use_in_chromium(local_browser):
+    """Live 9e7ddaaa: five glyph clicks opened and closed the search input, which was never an owned target,
+    so browser_type never followed. The revealed input is now the owned gallery search."""
+    assert LIVE_GALLERY_TOGGLE.count('mat-mdc-menu-item-text') == 3 and 'keydown' in LIVE_GALLERY_TOGGLE
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(LIVE_GALLERY_TOGGLE + '(' + json.dumps(PAYLOAD.model_dump()) + ')')
+    sms.stage = 'content'
+    sms.last_readbacks['content'] = (await sms.readback())
+    tools = sms.capabilities
+    seen = await tools.observe()
+    icon = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'browse'
+                for row in row.get('icon_candidates', ()) if row['icon_hint'] == 'search')
+    assert (await tools.click(icon, field='template', approach='content-template-gallery-search'))['ok']
+    # Observing with a text query, as the live Doer did, still names the opened search input and what it awaits.
+    seen = await tools.observe(query=PAYLOAD.template)
+    search = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'search')
+    assert 'TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME' in seen['target_conditions']['template']
+    early = await tools.key('Enter', search, field='template')  # Enter needs the exact approved text first
+    assert early['code'] == 'SMS_KEY_NOT_SAFE_FOR_BOUND_CONTROL' and early['dispatched'] is False
+    typed = await tools.type_text(search, PAYLOAD.template, field='template', approach='content-template-gallery-search')
+    assert typed['ok'] and typed['entered_text'] == 'exact_approved'
+    assert not (await tools.observe(query=PAYLOAD.template))['target_conditions']['template'] == []
+    entered = await tools.key('Enter', search, field='template', approach='content-template-gallery-search')
+    assert entered['ok'] and entered['page_changed']
+    assert await browser.page.evaluate("document.querySelectorAll('.card').length") == 1
+    # Hover the concealed menu location directly (top right of the card), then open the menu and click Use.
+    seen = await tools.observe()
+    menu = next(row for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'widget'
+                and row.get('name') == 'more_vert')
+    assert menu.get('concealed') is True
+    assert (await tools.hover(menu['ref']))['ok']
+    opened = await tools.click(menu['ref'], field='template', approach='content-template-gallery-search')
+    assert opened['ok'] and opened['overlays_open'] >= 1
+    seen = await tools.observe()
+    use = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'commit')
+    selected = await tools.click(use, field='template', approach='content-template-gallery-search')
+    assert selected['field_verified'] is True and await browser.page.evaluate('window.useClicks') == 1
+    assert claims == [0]

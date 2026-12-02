@@ -39,6 +39,7 @@ from modules.whatsapp.unattended import claim_write
 CAMPAIGN_TOOL_LIMIT = 220
 SCHEDULE_PREVIEW_REQUEST_RESERVE = 6
 NO_PROGRESS_LIMIT = 10
+FIELD_PROGRESS_LIMIT = 30  # Doer calls in one stage without a newly verified field
 
 
 class CampaignPermissions(PermissionMiddleware):
@@ -223,6 +224,11 @@ class CampaignPermissions(PermissionMiddleware):
             # failed response produced no tool call, so the graph replays no tools.
             return await super().awrap_model_call(request, handler)
 
+    @staticmethod
+    def doer_calls(events, stage):
+        return sum(1 for row in events if row.get('kind') == 'tool_invocation' and row.get('role') == 'doer'
+                   and row.get('stage') == stage)
+
     def check_observation_progress(self, stage):
         events = [row['agent_execution'] for row in self.trace.events if 'agent_execution' in row]
         failures = {}
@@ -327,6 +333,19 @@ class CampaignPermissions(PermissionMiddleware):
                                        code=self.executor.last_blocker, retry_safe=False)
                 raise V2Stop(self.executor.last_blocker, owner='payload')
         limit = NO_PROGRESS_LIMIT if getattr(self.executor, 'capabilities', None) is not None else 6
+        # Every scroll or toggle yields a new page digest, which resets the unchanged-call count (live
+        # 9e7ddaaa spent ~60 requests on one unresolved template and hit the Schedule/Preview reserve). Bound
+        # the calls of a stage that verify no further field, so the run ends with budget for the Teacher.
+        verified = sum(1 for ok in self.executor.last_readbacks.get(stage, {}).get('fields', {}).values() if ok is True)
+        if getattr(self, 'field_progress', None) is None or self.field_progress[:2] != (stage, verified):
+            self.field_progress = (stage, verified, self.doer_calls(events, stage))
+        stalled = self.doer_calls(events, stage) - self.field_progress[2]
+        if (getattr(self.executor, 'capabilities', None) is not None and stage in STAGES
+                and stalled >= FIELD_PROGRESS_LIMIT):
+            self.trace.agent_event('sms_no_field_progress', role='observer', stage=stage,
+                                   field=(self.earliest_unresolved or {}).get('field'), status='STUCK',
+                                   calls_without_field_progress=stalled)
+            raise V2Stop('SMS_STUCK_NO_FIELD_PROGRESS', owner='recognition')
         if stage in STAGES and self.no_progress_calls >= limit:
             self.trace.agent_event('sms_no_meaningful_progress', role='observer', stage=stage,
                                    field=(self.earliest_unresolved or {}).get('field'),
