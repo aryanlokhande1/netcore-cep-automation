@@ -1645,7 +1645,7 @@ def generic_campaign_evidence(events, input_cap):
     # Last resort: older causal rows keep only their decisive facts (the tool, arguments, outcome code,
     # dispatch and verification, the field's pending conditions). The latest rows stay complete, and the
     # complete events stay on disk.
-    decisive = {'id', 'kind', 'stage', 'tool', 'arguments', 'ok', 'code', 'dispatch_status', 'field', 'approach',
+    decisive = {'id', 'kind', 'role', 'stage', 'tool', 'arguments', 'ok', 'code', 'dispatch_status', 'field', 'approach',
                 'approach_label', 'action_part', 'page_changed', 'page_state_revisited', 'field_verified',
                 'entered_text', 'target_conditions', 'fields', 'status', 'unsafe', 'owner', 'dispatch_kind',
                 'mutation_count', 'unchanged', 'moved', 'scrolled_element', 'remaining_down'}
@@ -1736,12 +1736,15 @@ def validate_generic_review(wire, aliases, rows, *, parent_document, parent_stat
 
     data = _citations(wire.model_dump(), resolve)
     by_id = {row['id']: row for row in rows}
-    for finding in data['verified_successes']:
+    for index, finding in enumerate(data['verified_successes']):
         if not any(by_id.get(ref, {}).get('field_verified') is True or (
                 by_id.get(ref, {}).get('kind') == 'sms_stage_readback'
-                and by_id[ref].get('role') == 'observer' and any((by_id[ref].get('fields') or {}).values()))
+                and by_id[ref].get('role', 'observer') == 'observer' and any((by_id[ref].get('fields') or {}).values()))
                 for ref in finding['evidence_refs']):
-            raise ValueError('SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK')
+            raise learning.StrategyValidationError(
+                'SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK',
+                f'verified_successes[{index}]: cite an Observer readback (sms_stage_readback with the field true, or '
+                f'a result with field_verified true), or move this finding to observed_failures')
     forced = {'executor': 'CODE_FIX_REQUIRED', 'code': 'CODE_FIX_REQUIRED', 'controller': 'ORCHESTRATION_DEFECT',
               'provider': 'TRANSIENT_PROVIDER_ERROR'}.get(failure.get('owner'))
     if failure.get('category') in {'CODE_FIX_REQUIRED', 'PAYLOAD_OPTION_MISMATCH'}:

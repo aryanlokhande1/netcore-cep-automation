@@ -1,5 +1,24 @@
 # Implementation status
 
+## Post-search gallery and Schedule state guidance; Teacher readback validation, 2 December 2026
+
+In live `c5e9faee3fa649a6ba978627e5f3892c`, search worked:
+- **Search:** the Doer opened search (05:43:34) and filled the exact approved name (`entered_text: exact_approved`, 05:43:38). Enter (05:43:41) filtered the gallery to one card.
+- **Observer:** it bound that card. Name and ID 16683 were in the same card: `exact_name_and_id_count` 1, `rendered_id_label_count` 1.
+- **Menu:** from 05:43:45, the card's three-dot menu button was an owned template target (part widget, role button, visible after one scroll).
+
+The break: the button had no name and no purpose, it sat beside the also-unnamed Category span, and the only condition was `TEMPLATE_USE_AWAITS_EXACT_CARD_MENU`. The Doer inspected, observed, took screenshots and pressed Enter again (05:44:24) until `SMS_STUCK_NO_FIELD_PROGRESS`, and never clicked the menu.
+
+Correction:
+- **Owned targets** carry a `purpose`. For the template: search toggle, category filter, gallery search input, three-dot menu of the exact approved card, Use, gallery region and page. For the schedule: Send later option, date and time inputs, calendar date field, month navigation, hour and minute, approved day, Apply.
+- **`target_conditions`** describe the observed state and the next available action:
+  - Template: `EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE` → `TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME` → `APPROVED_NAME_ENTERED_PRESS_ENTER_THEN_OBSERVE_RESULTS` → `EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET` (or `…_HOVER_ITS_TOP_RIGHT_TO_REVEAL_MENU`) → `USE_AVAILABLE_CLICK_USE_TARGET`.
+  - Schedule: `SEND_LATER_NOT_SELECTED_CLICK_SEND_LATER_TARGET`, `OPEN_THE_SCHEDULE_DATE_FIELD`, `CALENDAR_OPEN_NAVIGATE_TO_APPROVED_MONTH`, `SET_APPROVED_DATE_AND_TIME`, `APPROVED_DATE_TIME_SET_CLICK_APPLY`.
+  - These are observations, not success claims. Field verification is still the independent readback.
+- **Teacher:** all three rounds cited genuine Observer readbacks for Setup, Audience and Content fields. They were rejected because the 0cfe83b compaction dropped the readback `role`. Compaction now keeps `role`, and a rejected success claim names its `verified_successes[i]` and the evidence it needs.
+
+Local verification only: a Chromium fixture covers search, Enter, the exact card condition, the purposed menu, Use and readback; a Teacher replay uses the retained c5e9faee evidence. Schedule has still not been reached live.
+
 ## SMS zero-mutation reservation history, 2 December 2026
 
 Run `393c714df9d349ae929ee1687fbfeeb3` stopped in Login navigation before credential submission or campaign entry and confirmed owned-browser cleanup. Its reservation was unclaimed, and the campaign handoff and seal never existed. Eligibility now validates the manifest-bound workflow trace and cleanup for pre-campaign stops. Attempts that reached campaign execution still require a matching campaign seal that proves zero mutations. Both paths retain the original reservation and prevent UUID reuse. The SMS launcher generates one fresh UUID when `-AttemptId` is omitted.

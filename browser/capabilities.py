@@ -674,7 +674,8 @@ class BrowserCapabilities:
                 result['gaps'][field] = self.code('OWNERSHIP_UNAVAILABLE_' + type(error).__name__.upper())
                 continue
             for selector, spec in found['targets'].items():
-                result['targets'].setdefault(selector, []).append({'field': field, 'part': spec.get('part')})
+                result['targets'].setdefault(selector, []).append(
+                    {'field': field, 'part': spec.get('part'), **({'purpose': spec['purpose']} if spec.get('purpose') else {})})
             if found.get('pending'):
                 result['pending'][field] = list(found['pending'])
         return result
@@ -1450,7 +1451,8 @@ class BrowserCapabilities:
              '(search, more, filter, next, ...); concealed=true marks a control painted only on hover (hover its '
              'card or row first); kind scrollable rows are nested scroll containers with scroll.top/max; '
              'page_scroll gives the page position and range. owned_targets lists the refs that field writes may '
-             'currently target (field and part); part browse is a region: any control inside it may be clicked, '
+             'currently target (field, part and purpose); target_conditions describe the observed state of each '
+             'field and the next action it makes available. part browse is a region: any control inside it may be clicked, '
              'hovered, keyed or searched with that field to browse (pages, filters, menus), except controls that '
              'commit a value, which need the commit target. target_conditions names what a field\'s other parts '
              'still await. Browse regions list visible icon_candidates even when query returns no matches. '

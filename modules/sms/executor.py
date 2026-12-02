@@ -3045,10 +3045,10 @@ class SMSExecutor:
         # The Observer-bound control behind this write; see capability_dispatch.
         self.capability_bound_controls = {**getattr(self, 'capability_bound_controls', {}), field: state.get('selector')}
 
-        def add(binding, part='widget', values=None):
+        def add(binding, part='widget', values=None, purpose=None):
             selector = binding.get('selector') if isinstance(binding, dict) else binding
             if selector:
-                targets[selector] = {'part': part, 'values': values}
+                targets[selector] = {'part': part, 'values': values, **({'purpose': purpose} if purpose else {})}
 
         if (not state.get('selector') and not (state.get('label_target') or {}).get('selector')
                 and field != 'template' and self.stage != 'schedule'):
@@ -3070,12 +3070,16 @@ class SMSExecutor:
         if field == 'template':
             targets.clear()
             pending.clear()
-            for name in ('gallery_search_toggle', 'gallery_category', 'menu'):
-                add(state.get(name))
+            # Live c5e9faee: the exact card's menu button was an owned target from the first result, but it
+            # was an unnamed widget beside the unnamed Category span, and the Doer never clicked it. Each
+            # owned target now says what it is.
+            add(state.get('gallery_search_toggle'), purpose='gallery search toggle')
+            add(state.get('gallery_category'), purpose='category filter (not needed to find the approved template)')
+            add(state.get('menu'), purpose='three-dot menu of the exact approved card; hover it first if concealed')
             for selector in state.get('pagination', ()):
-                add(selector)
-            add(state.get('gallery_search', {}).get('search'), 'search')
-            add(state.get('use'), 'commit')
+                add(selector, purpose='gallery page')
+            add(state.get('gallery_search', {}).get('search'), 'search', purpose='gallery search input')
+            add(state.get('use'), 'commit', purpose='Use in the exact card menu: selects the approved template')
             region = state.get('gallery_region')
             others = [row.get('selector') for name, row in states.items() if name != 'template' and row.get('selector')]
             if region:
@@ -3086,50 +3090,70 @@ class SMSExecutor:
                 parts = await self.browser.page.evaluate(BROWSE_PARTS + '(' + json.dumps(
                     {'region': region, 'anchor': state.get('gallery_heading'), 'others': others}) + ')') or []
                 for selector in parts:
-                    add(selector, 'browse')
+                    add(selector, 'browse', purpose='template gallery region: browse, search and hover inside it')
                 # Live 9e7ddaaa: clicking the search glyph revealed a text input beside Category, but the input
                 # was never an owned target, so the Doer (observing with a text query) never saw it and clicked
                 # the glyph again, closing it. A visible text input inside the browse region is the gallery's
                 # owned search: typing there is limited to approved template text.
                 searches = await self.browser.page.evaluate(GALLERY_SEARCH_INPUTS + '(' + json.dumps(parts) + ')') or []
                 for found in searches:
-                    add(found['selector'], 'search')
-                if searches and not (state.get('binding_checks') or {}).get('exact_name_and_id_count'):
-                    pending.append('TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME'
-                                   if not any(row['value'] == self.payload.template for row in searches)
-                                   else 'TEMPLATE_SEARCH_HAS_APPROVED_NAME_PRESS_ENTER_OR_AWAIT_RESULTS')
+                    add(found['selector'], 'search', purpose='gallery search input')
+            else:
+                searches = []
+            # The observed gallery state and the next action it makes available (not a success claim).
             checks = state.get('binding_checks') or {}
-            if not (state.get('use') or {}).get('selector'):
-                pending.append('TEMPLATE_USE_AWAITS_EXACT_CARD_MENU' if checks.get('exact_name_and_id_count')
-                               else 'EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE')
+            if (state.get('use') or {}).get('selector'):
+                pending.append('USE_AVAILABLE_CLICK_USE_TARGET')
+            elif checks.get('exact_name_and_id_count'):
+                pending.append('EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET' if (state.get('menu') or {}).get('selector')
+                               else 'EXACT_CARD_FOUND_HOVER_ITS_TOP_RIGHT_TO_REVEAL_MENU')
+            elif searches:
+                pending.append('TEMPLATE_SEARCH_OPEN_TYPE_APPROVED_NAME'
+                               if not any(row['value'] == self.payload.template for row in searches)
+                               else 'APPROVED_NAME_ENTERED_PRESS_ENTER_THEN_OBSERVE_RESULTS')
+            else:
+                pending.append('EXACT_APPROVED_TEMPLATE_CARD_NOT_VISIBLE')
             self.capability_template_state = state
         if self.stage == 'schedule':
             when = datetime.fromisoformat(self.payload.schedule_datetime)
             view = await self.browser.page.evaluate(schedule_calendar_view(when))
             if field == 'send_type':
-                add((view or {}).get('send_later_label'), 'commit')
+                add((view or {}).get('send_later_label'), 'commit', purpose='Send later option')
+                pending.append('SEND_LATER_NOT_SELECTED_CLICK_SEND_LATER_TARGET')
             else:
                 zones = (view or {}).get('timezone', [])
                 if not (state.get('zone_matches') is True or len(zones) == 1 and
                         zones[0] in {self.payload.timezone, 'Asia/Calcutta'}):
                     raise Recoverable('SMS_BROWSER_SCHEDULE_TIMEZONE_UNVERIFIED', field=field)
-                add(state.get('date'), values=[when.strftime('%Y-%m-%d')])
-                add(state.get('time'), values=[when.strftime('%H:%M')])
-                add((view or {}).get('date'), values=[when.strftime('%Y-%m-%d')])
+                date, clock = when.strftime('%Y-%m-%d'), when.strftime('%H:%M')
+                add(state.get('date'), values=[date], purpose=f'schedule date input (type {date})')
+                add(state.get('time'), values=[clock], purpose=f'schedule time input (type {clock})')
+                add((view or {}).get('date'), values=[date], purpose='calendar date field: click to open the calendar')
                 calendar_view = (view or {}).get('widget') or {}
-                for name in ('next', 'previous', 'hour_option', 'minute_option'):
-                    add(calendar_view.get(name))
-                add(calendar_view.get('hour'), values=[str(when.hour), when.strftime('%H')])
-                add(calendar_view.get('minute'), values=[str(when.minute), when.strftime('%M')])
+                for name, purpose in (('next', 'calendar next month'), ('previous', 'calendar previous month'),
+                                      ('hour_option', 'approved hour option'), ('minute_option', 'approved minute option')):
+                    add(calendar_view.get(name), purpose=purpose)
+                add(calendar_view.get('hour'), values=[str(when.hour), when.strftime('%H')],
+                    purpose=f'calendar hour (set {when.strftime("%H")})')
+                add(calendar_view.get('minute'), values=[str(when.minute), when.strftime('%M')],
+                    purpose=f'calendar minute (set {when.strftime("%M")})')
+                ready = False
                 if (calendar_view.get('year') == when.year and calendar_view.get('month') in
                         {when.strftime('%B').lower(), when.strftime('%b').lower()}):
-                    add(calendar_view.get('day'))
+                    add(calendar_view.get('day'), purpose=f'approved day {when.day}')
                     hour, minute = (str(calendar_view.get(key) or '') for key in ('hour_value', 'minute_value'))
                     if (calendar_view.get('day_selected') and hour.isdecimal() and minute.isdecimal()
                             and (int(hour), int(minute)) == (when.hour, when.minute)):
-                        add(calendar_view.get('apply'), 'commit')
+                        add(calendar_view.get('apply'), 'commit', purpose='Apply the approved date and time')
+                        ready = True
+                elif calendar_view:
+                    pending.append('CALENDAR_OPEN_NAVIGATE_TO_APPROVED_MONTH')
                 if state.get('date_matches') and state.get('time_matches'):
-                    add(state.get('apply'), 'commit')
+                    add(state.get('apply'), 'commit', purpose='Apply the approved date and time')
+                    ready = True
+                pending.append('APPROVED_DATE_TIME_SET_CLICK_APPLY' if ready else
+                               'SET_APPROVED_DATE_AND_TIME' if calendar_view or state.get('date') else
+                               'OPEN_THE_SCHEDULE_DATE_FIELD')
         if await self.protect() != document:
             raise V2Stop('SMS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=True)
         return {'targets': targets, 'pending': pending}

@@ -866,19 +866,25 @@ async def test_live_9e7ddaaa_search_toggle_enter_hover_menu_use_in_chromium(loca
     typed = await tools.type_text(search, PAYLOAD.template, field='template', approach='content-template-gallery-search')
     assert typed['ok'] and typed['entered_text'] == 'exact_approved'
     assert not (await tools.observe(query=PAYLOAD.template))['target_conditions']['template'] == []
+    named = await tools.observe(query=PAYLOAD.template)
+    assert named['target_conditions']['template'] == ['APPROVED_NAME_ENTERED_PRESS_ENTER_THEN_OBSERVE_RESULTS']
     entered = await tools.key('Enter', search, field='template', approach='content-template-gallery-search')
     assert entered['ok'] and entered['page_changed']
     assert await browser.page.evaluate("document.querySelectorAll('.card').length") == 1
+    # Live c5e9faee: the exact card's menu was owned but unnamed; the model now sees what it is and what to do.
+    seen = await tools.observe(query=PAYLOAD.template)
+    assert seen['target_conditions']['template'] == ['EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET']
+    menu = next(row for row in seen['owned_targets'] if row['field'] == 'template'
+                and row.get('purpose', '').startswith('three-dot menu of the exact approved card'))
     # Hover the concealed menu location directly (top right of the card), then open the menu and click Use.
-    seen = await tools.observe()
-    menu = next(row for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'widget'
-                and row.get('name') == 'more_vert')
     assert menu.get('concealed') is True
     assert (await tools.hover(menu['ref']))['ok']
     opened = await tools.click(menu['ref'], field='template', approach='content-template-gallery-search')
     assert opened['ok'] and opened['overlays_open'] >= 1
     seen = await tools.observe()
-    use = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'commit')
+    assert seen['target_conditions']['template'] == ['USE_AVAILABLE_CLICK_USE_TARGET']
+    use = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'template' and row['part'] == 'commit'
+               and row['purpose'].startswith('Use in the exact card menu'))
     selected = await tools.click(use, field='template', approach='content-template-gallery-search')
     assert selected['field_verified'] is True and await browser.page.evaluate('window.useClicks') == 1
     assert claims == [0]

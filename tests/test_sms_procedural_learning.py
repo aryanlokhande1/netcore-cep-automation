@@ -771,3 +771,35 @@ def test_teacher_packet_from_live_9e7ddaaa_fits_and_recovers_from_a_boundary_ref
     assert 'duplicate_readbacks_removed' in packets[1]['evidence_omissions']
     assert any(row.get('tool') == 'browser_click' and row.get('field') == 'template' for row in rows_of(packets[1]))
     assert assessment['status'] == 'ANALYZED' and assessment['working_strategy_status'] == 'VALIDATED_FOR_USE'
+
+
+def test_live_c5e9faee_readback_successes_survive_compaction_and_bad_claims_are_located():
+    """Live c5e9faee: three Teacher rounds cited real Observer readbacks for Setup, Audience and Content
+    fields, but compaction had dropped the readback role, so every round was rejected."""
+    from modules.sms import review
+
+    directory = Path('outputs/human-assisted') / 'login-whatsapp-c5e9faee3fa649a6ba978627e5f3892c'
+    if not (directory / 'terminal-events.jsonl').exists():
+        pytest.skip('retained live evidence is not present in this checkout')
+    events = [json.loads(line) for line in (directory / 'terminal-events.jsonl').read_text(encoding='utf-8').splitlines()]
+    rows, omissions = review.generic_campaign_evidence(events, 6000)
+    assert omissions['causal_rows_slimmed'] > 0
+    readbacks = [row for row in rows if row['kind'] == 'sms_stage_readback']
+    assert readbacks and all(row.get('role') == 'observer' for row in readbacks)
+    aliases = {f'E{index}': row['id'] for index, row in enumerate(rows, 1)}
+    reverse = {ref: name for name, ref in aliases.items()}
+    proof = reverse[next(row['id'] for row in readbacks if any((row.get('fields') or {}).values()))]
+    click = reverse[next(row['id'] for row in rows if row.get('tool') == 'browser_click')]
+
+    def wire(ref):
+        return learning.GenericStrategyReview.model_validate({
+            'diagnosis': 'x', 'classification': 'MODEL_STRATEGY', 'evidence_refs': [ref],
+            'verified_successes': [{'summary': 'Fields verified by the Observer.', 'evidence_refs': [ref]}],
+            'observed_failures': [], 'capability_defects': [], 'revision': None, 'retired': []})
+    arguments = dict(parent_document=seed_document(), parent_statuses={}, exercises=[], catalog_names=None,
+                     approved=(), failure={'owner': 'recognition'})
+    review.validate_generic_review(wire(proof), aliases, rows, **arguments)
+    with pytest.raises(learning.StrategyValidationError) as error:
+        review.validate_generic_review(wire(click), aliases, rows, **arguments)
+    assert str(error.value) == 'SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK'
+    assert error.value.location.startswith('verified_successes[0]')
