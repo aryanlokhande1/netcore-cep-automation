@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from time import monotonic
 from typing import Literal
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 from langchain_core.tools import StructuredTool
 from pydantic import StrictFloat, StrictStr, create_model
@@ -35,26 +35,7 @@ OBSERVED_PREVIEW_PATH_SHA256 = '89322532bfb6971f93c3f23debe5e50489d0ecc7a74f7421
 from browser.calendar_targets import schedule_calendar_view  # noqa: E402  (shared; re-exported)
 
 
-def sms_schedule_display(text):
-    """The displayed schedule as a wall time: the shared WhatsApp/RCS formats, their variants with a comma after
-    the year, seconds or a trailing zone, and day-first numeric dates. None when it cannot be read."""
-    from modules.whatsapp.schedule_draft import _parse_display
-
-    value = re.sub(r'\s+', ' ', str(text or '')).strip()
-    value = re.sub(r'\s*(\([^)]*\)|\b(?:IST|GMT[+-]?\d{0,2}:?\d{0,2}|[A-Za-z]+/[A-Za-z_]+))\s*$', '', value)
-    value = re.sub(r'(\d{4}),', r'\1', value)
-    value = re.sub(r'\b(\d{1,2}:\d\d):\d\d\b', r'\1', value)
-    value = re.sub(r'\s+(?:at|,)\s+', ' ', value).strip()
-    parsed = _parse_display(value)
-    for pattern in ('%d/%m/%Y %H:%M', '%d/%m/%Y %I:%M %p', '%d-%m-%Y %H:%M', '%d-%m-%Y %I:%M %p',
-                    '%d-%b-%Y %H:%M', '%d-%b-%Y %I:%M %p', '%b %d %Y %H:%M', '%b %d %Y %I:%M %p'):
-        if parsed is not None:
-            break
-        try:
-            parsed = datetime.strptime(value, pattern)
-        except ValueError:
-            continue
-    return parsed
+from browser.calendar_targets import schedule_display as sms_schedule_display  # noqa: E402,F401  (shared)
 
 
 def sms_schedule_renderings(when):
@@ -997,36 +978,11 @@ class SMSExecutor:
         return 'sms_campaign' if self.continuous else self.stage
 
     async def capture_unrecognized_destination(self):
-        """Read-only, privacy-filtered structure of a destination the Observer could not recognize.
+        """Masked structure of an unrecognized post-dispatch destination (shared capture; live a84c4bf8)."""
+        from browser.capabilities import capture_unrecognized_destination
 
-        Live a84c4bf8: after the single Preview dispatch the admitted .../sms_campaign/preview?... page had zero
-        recognized landmarks, forms or stage anchors, and nothing else was retained to correct recognition. This
-        records the path shape (digits masked), query keys (no values) and the shared DOM and accessibility
-        inventories with the Doer's public-text masking. It never acts and never blocks the stop.
-        """
-        try:
-            route = urlsplit(await self.browser.page.url())
-            capture = {'path_template': re.sub(r'\d+', '{n}', route.path),
-                       'query_keys': sorted({key for key, _ in parse_qsl(route.query, keep_blank_values=True)}),
-                       'fragment_present': bool(route.fragment)}
-        except Exception as error:  # diagnostics only
-            capture = {'route_error': type(error).__name__}
-        for mode in ('dom', 'accessibility'):
-            try:
-                seen = await self.capabilities.observe(mode=mode) if self.capabilities is not None else None
-            except Exception as error:  # diagnostics only; the stop below stands either way
-                capture[mode] = {'error': type(error).__name__}
-                continue
-            if not isinstance(seen, dict):
-                capture[mode] = {'error': 'OBSERVATION_UNAVAILABLE'}
-                continue
-            capture[mode] = {'ok': seen.get('ok'), 'code': seen.get('code'), 'element_count': len(seen.get('elements') or ()),
-                             'elements': [{key: row.get(key) for key in ('tag', 'role', 'name', 'kind', 'label', 'context',
-                                                                        'state', 'icon_hint') if row.get(key) is not None}
-                                          for row in (seen.get('elements') or ())[:150]]}
-        self.browser.trace.agent_event('sms_unrecognized_destination_capture', role='observer', stage=self.stage,
-                                       **capture)
-        return capture
+        return await capture_unrecognized_destination(self.browser, self.capabilities, stage=self.stage,
+                                                      event='sms_unrecognized_destination_capture')
 
     def observed_preview_destination(self, current, document):
         if self.stage != 'preview' or not self.preview_dispatched or self.transition_source_document is None:

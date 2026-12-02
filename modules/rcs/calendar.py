@@ -4,6 +4,7 @@ import json
 from browser.observed_control import observed_node, stagehand_locator
 from modules.rcs.contract import schedule_time
 from modules.whatsapp.contract import V2Stop
+from browser.calendar_targets import schedule_display
 from modules.whatsapp.schedule_draft import SCHEDULE_VIEW, ScheduleDraft, _parse_display, _summary_matches, _zone_matches
 
 
@@ -106,7 +107,7 @@ class Calendar(ScheduleDraft):
             raise V2Stop('RCS_SEND_LATER_REQUIRED', owner='recognition')
         if len(facts['timezone']) != 1 or not _zone_matches(facts['timezone'][0], self.zone):
             raise V2Stop('RCS_SCHEDULE_TIMEZONE_UNVERIFIED', owner='recognition')
-        if not facts['popup_count'] and _parse_display(facts['date_value']) == self.expected:
+        if not facts['popup_count'] and schedule_display(facts['date_value']) == self.expected:
             verified = await self.verify()
             self.executor.pending = False
             return verified
@@ -148,12 +149,30 @@ class Calendar(ScheduleDraft):
         self.executor.event('browser_wait', operation='calendar ' + key)
         return await self.poll(predicate)
 
-    async def verify(self, *, wait=True):
-        facts = await (self.poll(lambda f: not f['popup_count'] and _parse_display(f['date_value']) == self.expected)
+    def predicates(self, facts, summary_rows=None):
+        """Independent committed-schedule predicates (shared SMS display rules, live a99d9fc/9453a84f)."""
+        rows = summary_rows or {}
+        summary_value = schedule_display(rows.get('schedule')) if rows.get('schedule') else None
+        return {
+            'picker_closed': not facts['popup_count'],
+            'field_display_recognized': schedule_display(facts['date_value']) is not None,
+            'field_matches': schedule_display(facts['date_value']) == self.expected,
+            'send_later': bool(facts['send_later']),
+            'single_timezone': len(facts['timezone']) == 1,
+            'timezone_matches': len(facts['timezone']) == 1 and _zone_matches(facts['timezone'][0], self.zone),
+            # The labeled Summary row, or the older same-line "Time zone:" summary form.
+            'summary_matches': (summary_value == self.expected and (not rows.get('timezone')
+                                or _zone_matches(rows['timezone'], self.zone)))
+                               or _summary_matches(facts['summary'], self.expected, self.zone),
+        }
+
+    async def verify(self, *, wait=True, summary_rows=None):
+        facts = await (self.poll(lambda f: not f['popup_count'] and schedule_display(f['date_value']) == self.expected)
                        if wait else self.view())
-        if (facts['popup_count'] or _parse_display(facts['date_value']) != self.expected
-                or not facts['send_later'] or len(facts['timezone']) != 1
-                or not _zone_matches(facts['timezone'][0], self.zone)
-                or not _summary_matches(facts['summary'], self.expected, self.zone)):
+        checks = self.predicates(facts, summary_rows)
+        if not all(checks.values()):
+            self.executor.browser.trace.agent_event(
+                'rcs_schedule_readback_predicates', role='observer', stage='schedule', **checks,
+                timezone_count=len(facts['timezone']), summary_regions=len(facts['summary']))
             raise V2Stop('RCS_SCHEDULE_READBACK_UNVERIFIED', owner='recognition')
         return {'date': self.expected.date().isoformat(), 'time': self.expected.strftime('%H:%M'), 'timezone': self.zone}

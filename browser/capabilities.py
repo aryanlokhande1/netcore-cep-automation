@@ -454,6 +454,48 @@ AX_ROLES = frozenset({'button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'o
                       'gridcell', 'heading', 'alert', 'dialog', 'menu', 'radiogroup', 'tablist', 'StaticText'})
 
 
+async def capture_unrecognized_destination(browser, capabilities, *, event, stage):
+    """Read-only, masked structure of a post-dispatch destination the channel Observer could not recognize.
+
+    Records the path shape (digits masked), query keys (no values) and the shared DOM and accessibility
+    inventories with the Doer's public-text masking. It never acts, needs no stage binding, and never
+    replaces the stop it accompanies (live a84c4bf8 retained nothing to correct SMS Preview recognition).
+    """
+    from urllib.parse import parse_qsl, urlsplit
+
+    try:
+        route = urlsplit(await browser.page.url())
+        capture = {'path_template': re.sub(r'\d+', '{n}', route.path),
+                   'query_keys': sorted({key for key, _ in parse_qsl(route.query, keep_blank_values=True)}),
+                   'fragment_present': bool(route.fragment)}
+    except Exception as error:  # diagnostics only
+        capture = {'route_error': type(error).__name__}
+    for mode in ('dom', 'accessibility'):
+        limit = getattr(capabilities, 'observe_limit', None)
+        try:
+            if capabilities is None:
+                seen = None
+            else:
+                capabilities.observations.clear()  # never an "unchanged" reply without elements
+                capabilities.observe_limit = max(limit, 150)  # a whole summary page, not the Doer's working view
+                seen = await capabilities.observe(mode=mode)
+        except Exception as error:  # diagnostics only; the accompanying stop stands either way
+            capture[mode] = {'error': type(error).__name__}
+            continue
+        finally:
+            if capabilities is not None:
+                capabilities.observe_limit = limit
+        if not isinstance(seen, dict):
+            capture[mode] = {'error': 'OBSERVATION_UNAVAILABLE'}
+            continue
+        capture[mode] = {'ok': seen.get('ok'), 'code': seen.get('code'), 'element_count': len(seen.get('elements') or ()),
+                         'elements': [{key: row.get(key) for key in ('tag', 'role', 'name', 'kind', 'label', 'context', 'scope', 'matches_payload',
+                                                                    'state', 'icon_hint') if row.get(key) is not None}
+                                      for row in (seen.get('elements') or ())[:150]]}
+    browser.trace.agent_event(event, role='observer', stage=stage, **capture)
+    return capture
+
+
 class Recoverable(Exception):
     """A retry-safe, pre-dispatch condition reported to the Doer as ok=false (never a terminal stop)."""
 

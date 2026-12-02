@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import re
 import sys
 from dataclasses import replace
 from time import monotonic
@@ -249,6 +250,19 @@ def recorded_initial_handoff_decline(record, captured):
         return False
 
 
+# A stop during a dispatch is recorded as uncertain_write; its sealed failed_predicate keeps the cause.
+CONTAINMENT_LOSS = re.compile(r'DOCUMENT|TENANT|ORIGIN|GUARD|ROUTE|TRANSPORT|SECURITY|AUTH|NAVIGATION')
+
+
+def contained_uncertainty(captured):
+    """SMS containment principle for RCS: an uncertain write after which the owned document, route, tenant,
+    guard, transport and authorization all held (for example a readback that could not confirm a committed
+    value). A cause that lost containment keeps the prior claim blocking fresh creation."""
+    causes = [event.get('code') or '' for event in captured.get('events', ())
+              if event.get('action') == 'failed_predicate']
+    return bool(causes) and not any(CONTAINMENT_LOSS.search(code) for code in causes)
+
+
 def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, independent=False):
     payload, digest = load_payload(payload_path, digest)
     send = schedule_time(payload, now)
@@ -304,7 +318,8 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
                                        and captured.get('attempt_id') == claim.parent.name)
                     declined_handoff = (stopped_operator and evidence_intact
                                         and recorded_initial_handoff_decline(record, captured))
-                retained_uncertainty = evidence_intact and (isolated_uncertainty or stopped_defect)
+                retained_uncertainty = evidence_intact and (
+                    isolated_uncertainty and contained_uncertainty(captured) or stopped_defect)
         accepted_independent = (independent and same_grant and (ended_safely or retained_uncertainty or declined_handoff)
                                 and (not renewed_grant or evidence_intact))
         if (not cleanup_confirmed or not same_grant or renewed_grant and not evidence_intact

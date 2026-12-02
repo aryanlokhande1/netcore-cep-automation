@@ -8,6 +8,8 @@ It observes; the channel Observer still verifies the applied schedule independen
 
 import calendar
 import json
+import re
+from datetime import datetime
 
 
 def schedule_calendar_view(when):
@@ -32,6 +34,28 @@ def schedule_calendar_view(when):
     ).replace('widget={month,year,', 'widget={root:describe(popup),month,year,')
     assert view.count('const inMonth') == 1 and 'root:describe(popup)' in view and '\\d{1,2} [a-z]{3,9}' in view
     return view.replace('SETTINGS', json.dumps(settings))
+
+
+def schedule_display(text):
+    """The displayed schedule as a wall time: the shared WhatsApp/RCS formats, their variants with a comma after
+    the year, seconds or a trailing zone, and day-first numeric dates. None when it cannot be read."""
+    from modules.whatsapp.schedule_draft import _parse_display
+
+    value = re.sub(r'\s+', ' ', str(text or '')).strip()
+    value = re.sub(r'\s*(\([^)]*\)|\b(?:IST|GMT[+-]?\d{0,2}:?\d{0,2}|[A-Za-z]+/[A-Za-z_]+))\s*$', '', value)
+    value = re.sub(r'(\d{4}),', r'\1', value)
+    value = re.sub(r'\b(\d{1,2}:\d\d):\d\d\b', r'\1', value)
+    value = re.sub(r'\s+(?:at|,)\s+', ' ', value).strip()
+    parsed = _parse_display(value)
+    for pattern in ('%d/%m/%Y %H:%M', '%d/%m/%Y %I:%M %p', '%d-%m-%Y %H:%M', '%d-%m-%Y %I:%M %p',
+                    '%d-%b-%Y %H:%M', '%d-%b-%Y %I:%M %p', '%b %d %Y %H:%M', '%b %d %Y %I:%M %p'):
+        if parsed is not None:
+            break
+        try:
+            parsed = datetime.strptime(value, pattern)
+        except ValueError:
+            continue
+    return parsed
 
 
 def calendar_targets(calendar_view, when, add, pending, record=None):

@@ -360,6 +360,12 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
  }
  const ttlState=s.stage==='schedule'?rcsTtlState():null;
+ // Labeled Summary rows of the committed schedule (live 9453a84f: the applied value and the default TTL
+ // were displayed while the TTL section bound no control). Date/zone-shaped values only.
+ const summaryRows=s.stage==='schedule'?Object.fromEntries(['schedule','timezone','ttl'].map(key=>{
+   const value=uniqueValue(rows(summaryAreas,summaryLabels[key]).filter(v=>!Object.values(summaryLabels).some(
+     labels=>exact(v,labels))));
+   return [key,value&&value.length<=72&&/^[\w\s:/.,+()-]+$/.test(value)?value:null];})):null;
  const ttlValue=ttlState?.status==='BOUND'?ttlState.value:null;
  const preview=campaignPreviewRegion();
  const messagePopulated=!!preview&&(
@@ -387,7 +393,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    preview:!!finalHeading&&!!finalRoot&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
  }[s.stage]===true;
  return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
-   advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,
+   advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,summary_rows:summaryRows,
    summary_status:summaryStatus,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
      card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},
    ga_expand:ga?.advanced.toggle?cssPath(ga.advanced.toggle):null,

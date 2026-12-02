@@ -137,7 +137,8 @@ class ObserverMCP:
             result['fields']['ttl'] = ttl['status'] == 'VERIFIED' and self.observer.original_ttl is not None
             if readiness['ready'] and result['fields']['send_later']:
                 try:
-                    result['schedule'] = await self.executor.calendar.verify(wait=False)
+                    result['schedule'] = await self.executor.calendar.verify(
+                        wait=False, summary_rows=facts.get('summary_rows'))
                     result['fields']['schedule'] = True
                 except V2Stop as error:
                     if error.unsafe:
@@ -1172,6 +1173,14 @@ class CampaignTools(RCSCapabilityAdapter):
                     self.record_strategy_application('stage:' + source_stage, 'advance_when_ready')
                 return {'ok': True, **result}
             await asyncio.sleep(.3)
+        if next_stage == 'preview':
+            from browser.capabilities import capture_unrecognized_destination
+
+            try:
+                await capture_unrecognized_destination(self.browser, self.capabilities, stage='preview',
+                                                       event='rcs_unrecognized_destination_capture')
+            except Exception:  # diagnostics only; the uncertain stop below stands
+                pass
         raise V2Stop('RCS_DESTINATION_READBACK_UNVERIFIED', owner='observer', unsafe=True)
 
     async def visual_host_proof(self, document, backend_id, crop, scoped):

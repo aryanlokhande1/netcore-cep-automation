@@ -1,5 +1,20 @@
 # Implementation status
 
+## RCS committed-schedule and TTL readback, shared destination capture, 2 December 2026
+
+- **RCS live `9453a84fb2004e64860132bdc3e82603`** (strategy `28baefb3`): the obstruction recovery, Setup, Audience and Content were all verified live. In Schedule (11:15:28–11:15:44 UTC) the Doer clicked Send later (verified), opened the calendar (Dec 2026, showing 17:05), clicked day 4 (selected), selected 16 and 00, then clicked APPLY. Afterwards the page displayed `Dec 04, 2026 04:00 PM`, so the value was committed, and the default TTL display `Jan 01, 2027 04:45 PM` was unchanged. The Observer failed regardless: `schedule_check RCS_SCHEDULE_READBACK_UNVERIFIED`, and TTL `CONTROL_MISSING` both before and after Apply (the TTL section showed its selected default mode but bound no expiry control). The result was `RCS_WRITE_READBACK_CONTROL_UNRECOGNIZED` → `RCS_DISPATCH_OUTCOME_UNVERIFIED`.
+  - **Correction (readback only; procedures unchanged):**
+    - The RCS surface now reads the labeled Summary rows (scheduled date and time, timezone, TTL).
+    - `Calendar.verify` uses the SMS-proven tolerant display parser (`browser/calendar_targets.schedule_display`, moved from SMS) and accepts the labeled Summary row or the older same-line form.
+    - Failures record each predicate (`rcs_schedule_readback_predicates`).
+    - TTL falls back to the labeled Summary row only when there is exactly one configuration with the "Specific date and time" default selected. It must equal the value remembered at Schedule readiness and lie after the schedule.
+  - A Preview destination that cannot be recognized now records the shared masked capture.
+- **Shared:** `browser/capabilities.capture_unrecognized_destination` is used by both SMS and RCS. For a long page it uses a higher element limit and bypasses the "unchanged" cache, and it records payload-matching elements and their scope.
+- **SMS Preview:** existing evidence is still insufficient. The next run's failure will now capture the decisive structure. No SMS procedure was changed.
+- **Eligibility:** RCS accepts a retained uncertain write only when its sealed `failed_predicate` cause kept containment (no document, route, tenant, guard, transport or authorization loss), which matches the SMS containment principle. Both real RCS histories qualify (readback causes).
+- **Teacher (`f5754fc9`, content `f7d00d99…`):** correctly classified `CODE_FIX_REQUIRED`, left the schedule procedure unchanged, and verified the Audience and Content procedures. The retry was correctly blocked.
+- **Tests:** Chromium calendar fixtures that reproduce the historical 2 December grids are pinned to that schedule (left over from the renewal). With Chromium enabled, only the 32 pre-existing failures remain.
+
 ## RCS transition obstruction, shared learning loop and SMS Preview evidence, 2 December 2026
 
 - **RCS live `c009388e6777402cb592c402598e7819`** (attempt `c0e64e5d-4193-4e00-948a-aec40097bc4f`, strategy `rcs-generic-seed-v1`): first migrated run. The generic tools independently verified all four Setup fields (bot, tags and GA via `browser_click`/`browser_type`; campaign name via `set_rcs_field`). Next Step was covered by a fixed, opaque-origin notification iframe (top 0–100 px, header button at y=11; non-security title). `advance_rcs` went `action_hit_blocked` → `handoff_obstruction`, which in autonomous mode raised the terminal `RCS_AUTONOMOUS_RECOVERY_EXHAUSTED` immediately (0.45 s, `NOT_DISPATCHED`).

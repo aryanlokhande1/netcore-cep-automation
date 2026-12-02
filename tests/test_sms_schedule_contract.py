@@ -144,8 +144,12 @@ async def test_payload_calendar_application_in_actual_chromium(local_browser):
       };
       window.publishClicks=0;document.querySelector('#publish').onclick=()=>window.publishClicks++;
     })()''')
-    payload = SMSPreviewPayload.model_validate({name: __import__('typing').get_args(field.annotation)[0]
-                                               for name, field in SMSPreviewPayload.model_fields.items()})
+    from modules.sms.contract import RENEWED_FROM_SCHEDULE
+
+    # This fixture reproduces the historical 2 December grid (day button "2"); pin its approved schedule.
+    payload = SMSPreviewPayload.model_validate({**{name: __import__('typing').get_args(field.annotation)[0]
+                                                   for name, field in SMSPreviewPayload.model_fields.items()},
+                                                'schedule_datetime': RENEWED_FROM_SCHEDULE})
     executor = SMSExecutor(browser, bind_confirmed_primary_tab(browser), payload,
                            route=(await browser.page.url()).split('#')[0],
                            clock=lambda: datetime.fromisoformat('2026-11-30T00:00:00+05:30'))

@@ -89,7 +89,9 @@ def history(tmp_path, monkeypatch, *, old_digest=OLD_DIGEST):
     root.mkdir(parents=True)
     evidence = tmp_path / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id) / 'rcs-attempt-evidence.json'
     evidence.parent.mkdir(parents=True)
-    evidence.write_text(json.dumps({'payload_sha256': old_digest, 'attempt_id': attempt_id}))
+    # A sealed uncertain stop records its cause; here a contained readback cause.
+    evidence.write_text(json.dumps({'payload_sha256': old_digest, 'attempt_id': attempt_id, 'events': [
+        {'action': 'failed_predicate', 'code': 'RCS_FIELD_READBACK_UNVERIFIED'}]}))
     claim = {'payload_sha256': old_digest, 'run_id': run_id, 'attempt_id': attempt_id, 'campaign_name': 'rcs_test'}
     outcome = {**claim, 'persistence_claim': True, 'cleanup': 'CLOSED_AND_PROFILE_REMOVED',
                'dispatch_uncertain': False, 'failure': {'retry_safe': True}, 'status': 'RCS_PREVIEW_UNREACHED',
@@ -128,6 +130,17 @@ def test_renewal_retains_prior_uncertainty_and_codefix_stops(tmp_path, monkeypat
     (root / 'outcome.json').write_text(json.dumps(outcome))
     check()
     assert json.loads((root / 'outcome.json').read_text()) == outcome
+
+
+def test_renewal_blocks_uncertainty_whose_cause_lost_containment(tmp_path, monkeypatch):
+    root, evidence, outcome = history(tmp_path, monkeypatch)
+    evidence.write_text(json.dumps({'payload_sha256': OLD_DIGEST, 'attempt_id': root.name, 'events': [
+        {'action': 'failed_predicate', 'code': 'RCS_STAGE_DOCUMENT_CHANGED'}]}))
+    outcome.update(dispatch_uncertain=True, attempt_evidence_sha256=hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                   failure={'owner': 'uncertain_write', 'retry_safe': False, 'code': 'RCS_DISPATCH_OUTCOME_UNVERIFIED'})
+    (root / 'outcome.json').write_text(json.dumps(outcome))
+    with pytest.raises(ConfigurationError, match='independent reconciliation'):
+        check()
 
 
 @pytest.mark.parametrize('defect', ['digest_mismatch', 'unknown_grant', 'evidence_changed', 'cleanup', 'run_id', 'attempt_id', 'sealed_identity', 'sealed_missing'])

@@ -195,6 +195,8 @@ async def test_sms_unrecognized_destination_capture_is_read_only_and_masked():
             return 'https://host/tenant/admin/index.php/campaign/sms_campaign/preview?id=81234&step=2'
 
     class Capabilities:
+        observations, observe_limit = {}, 90
+
         async def observe(self, mode='dom'):
             return {'ok': True, 'elements': [{'tag': 'h2', 'role': 'heading', 'name': 'Summary', 'ref': 'e1'}]}
     sms.__dict__.update(stage='preview', capabilities=Capabilities(), browser=SimpleNamespace(

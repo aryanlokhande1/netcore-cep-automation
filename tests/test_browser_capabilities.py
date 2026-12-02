@@ -15,7 +15,10 @@ from modules.whatsapp.contract import V2Stop
 from test_rcs_ttl import local_browser  # noqa: F401  (opt-in actual local Chromium fixture)
 
 
-PAYLOAD = SMSPreviewPayload.model_validate_json(Path('modules/sms/payload.json').read_bytes())
+# The Chromium fixtures below reproduce live 2 December calendar shapes (46495247, 9a86e946); they keep the
+# historical approved schedule, a valid contract value, while the canonical payload moved to 4 December.
+PAYLOAD = SMSPreviewPayload.model_validate_json(Path('modules/sms/payload.json').read_bytes()).model_copy(
+    update={'schedule_datetime': '2026-12-02T16:00:00+05:30'})
 
 
 class Trace:
@@ -106,7 +109,7 @@ def test_text_entry_is_bound_to_approved_payload_renderings():
     assert not capabilities.allowed_text('tag', 'agent_', partial=True)
     assert capabilities.allowed_text('template', '16683')
     assert capabilities.allowed_text('schedule_datetime', '04:00 PM')
-    assert capabilities.allowed_text('schedule_datetime', '04/12/2026')
+    assert capabilities.allowed_text('schedule_datetime', '02/12/2026')
     assert capabilities.allowed_text('tag', '', partial=True)
     assert not capabilities.allowed_text('campaign_name', '')
     assert not capabilities.allowed_text('campaign_name', 'another campaign')

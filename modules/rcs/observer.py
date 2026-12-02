@@ -217,13 +217,23 @@ class Observer:
             return None
 
     def ttl_check(self, facts, scheduled, *, remember=False):
-        """Read the actual owned expiry; never derive it from duration help text."""
+        """Read the actual owned expiry (or its labeled Summary row); never derive it from duration help text."""
         import re
 
         state = facts.get('ttl_state') or {'status': 'SECTION_MISSING'}
         result = {'status': state['status'], **state.get('diagnostics', {}), 'mode': state.get('mode')}
+        summary_ttl = (facts.get('summary_rows') or {}).get('ttl')
         if state['status'] != 'BOUND':
-            return result
+            # Live 9453a84f: the TTL section showed its selected default mode but bound no expiry control, while the
+            # labeled Summary "Time to live" row displayed the expiry. With exactly one configuration and its default
+            # mode selected, that labeled row is the readback; it must equal the value read at Schedule readiness.
+            diagnostics = state.get('diagnostics', {})
+            if (state['status'] != 'CONTROL_MISSING' or diagnostics.get('configuration_count') != 1
+                    or diagnostics.get('selected_mode_count') != 1 or not summary_ttl
+                    or not re.fullmatch(r'specific date and time', state.get('mode') or '', re.I)):
+                return result
+            state = {**state, 'status': 'BOUND', 'value': summary_ttl}
+            result = {**result, 'basis': 'SUMMARY_TTL_ROW'}
         raw = state.get('value')
         if not isinstance(raw, str) or not raw.strip():
             return {**result, 'status': 'VALUE_UNREADABLE'}
