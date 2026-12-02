@@ -105,7 +105,7 @@ class Calendar(ScheduleDraft):
         facts = await self.view()
         if not facts['send_later']:
             raise V2Stop('RCS_SEND_LATER_REQUIRED', owner='recognition')
-        if len(facts['timezone']) != 1 or not _zone_matches(facts['timezone'][0], self.zone):
+        if not self.timezone_consistent(facts):
             raise V2Stop('RCS_SCHEDULE_TIMEZONE_UNVERIFIED', owner='recognition')
         if not facts['popup_count'] and schedule_display(facts['date_value']) == self.expected:
             verified = await self.verify()
@@ -149,8 +149,14 @@ class Calendar(ScheduleDraft):
         self.executor.event('browser_wait', operation='calendar ' + key)
         return await self.poll(predicate)
 
+    def timezone_consistent(self, facts):
+        """RCS Schedule displays no timezone control (live e7f2a87b/9453a84f: none in either run). None displayed
+        defers the timezone to Preview, whose readback requires a matched timezone row; one displayed must match."""
+        zones = facts['timezone']
+        return not zones or len(zones) == 1 and _zone_matches(zones[0], self.zone)
+
     def predicates(self, facts, summary_rows=None):
-        """Independent committed-schedule predicates (shared SMS display rules, live a99d9fc/9453a84f)."""
+        """Independent committed-schedule predicates (shared SMS display rules, live 9453a84f/e7f2a87b)."""
         rows = summary_rows or {}
         summary_value = schedule_display(rows.get('schedule')) if rows.get('schedule') else None
         return {
@@ -158,9 +164,9 @@ class Calendar(ScheduleDraft):
             'field_display_recognized': schedule_display(facts['date_value']) is not None,
             'field_matches': schedule_display(facts['date_value']) == self.expected,
             'send_later': bool(facts['send_later']),
-            'single_timezone': len(facts['timezone']) == 1,
-            'timezone_matches': len(facts['timezone']) == 1 and _zone_matches(facts['timezone'][0], self.zone),
-            # The labeled Summary row, or the older same-line "Time zone:" summary form.
+            'timezone_consistent': self.timezone_consistent(facts),
+            # The Summary schedule row (labeled, or the one non-TTL date of the Summary region), or the older
+            # same-line "Time zone:" summary form.
             'summary_matches': (summary_value == self.expected and (not rows.get('timezone')
                                 or _zone_matches(rows['timezone'], self.zone)))
                                or _summary_matches(facts['summary'], self.expected, self.zone),
@@ -169,10 +175,22 @@ class Calendar(ScheduleDraft):
     async def verify(self, *, wait=True, summary_rows=None):
         facts = await (self.poll(lambda f: not f['popup_count'] and schedule_display(f['date_value']) == self.expected)
                        if wait else self.view())
+        observer = getattr(self.executor, 'observer', None)
+        if summary_rows is None and observer is not None:
+            # Deterministic apply/recovery: the same Observer Summary rows as the inspect path.
+            observed, _ = await observer.sample(allow_source=self.executor.transition_source)
+            summary_rows = observed.get('summary_rows')
         checks = self.predicates(facts, summary_rows)
         if not all(checks.values()):
-            self.executor.browser.trace.agent_event(
-                'rcs_schedule_readback_predicates', role='observer', stage='schedule', **checks,
-                timezone_count=len(facts['timezone']), summary_regions=len(facts['summary']))
+            details = {**checks, 'timezone_count': len(facts['timezone']), 'summary_regions': len(facts['summary']),
+                       'summary_basis': (summary_rows or {}).get('basis'),
+                       'summary_diagnostics': (summary_rows or {}).get('diagnostics')}
+            # Sealed with the attempt (live e7f2a87b: a trace-only event never reached the evidence or the Teacher).
+            # Each distinct predicate set is recorded once, not once per settling sample.
+            if details != getattr(self, 'last_failed_predicates', None):
+                self.last_failed_predicates = details
+                self.executor.event('schedule_readback_predicates', ok=False,
+                                    code='RCS_SCHEDULE_READBACK_UNVERIFIED', **details)
             raise V2Stop('RCS_SCHEDULE_READBACK_UNVERIFIED', owner='recognition')
-        return {'date': self.expected.date().isoformat(), 'time': self.expected.strftime('%H:%M'), 'timezone': self.zone}
+        return {'date': self.expected.date().isoformat(), 'time': self.expected.strftime('%H:%M'), 'timezone': self.zone,
+                'timezone_basis': 'SCHEDULE_DISPLAY' if facts['timezone'] else 'DEFERRED_TO_PREVIEW'}

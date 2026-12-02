@@ -68,7 +68,9 @@ def test_committed_schedule_predicates_use_the_shared_display_rules():
     assert checks['field_matches'] is False and checks['field_display_recognized'] is True
     assert calendar().predicates(view(popup_count=1), rows)['picker_closed'] is False
     assert calendar().predicates(view(), {'schedule': 'Dec 04, 2026 05:00 PM'})['summary_matches'] is False
-    assert calendar().predicates(view(timezone=['Asia/Kolkata', 'UTC']), rows)['single_timezone'] is False
+    assert calendar().predicates(view(timezone=['Asia/Kolkata', 'UTC']), rows)['timezone_consistent'] is False
+    assert calendar().predicates(view(timezone=['UTC']), rows)['timezone_consistent'] is False
+    assert calendar().predicates(view(timezone=[]), rows)['timezone_consistent'] is True  # live: none displayed
     assert schedule_display('Dec 04, 2026 04:00 PM') == SCHEDULED.replace(tzinfo=None)
 
 
@@ -91,7 +93,7 @@ async def test_live_shaped_schedule_summary_rows_and_ttl_in_chromium(local_brows
                 'values': contract.approved_values(payload), 'picker': None}
     facts = await browser.page.evaluate(SURFACE.replace('SETTINGS', json.dumps(settings)))
     assert facts['ttl_state']['status'] == 'CONTROL_MISSING'  # the live shape: no bound expiry control
-    assert facts['summary_rows'] == {'schedule': 'Dec 04, 2026 04:00 PM', 'timezone': 'Asia/Kolkata',
+    assert {key: facts['summary_rows'][key] for key in ('schedule', 'timezone', 'ttl')} == {'schedule': 'Dec 04, 2026 04:00 PM', 'timezone': 'Asia/Kolkata',
                                      'ttl': 'Jan 01, 2027 04:45 PM'}
     result = fresh().ttl_check(facts, SCHEDULED, remember=True)
     assert result['status'] == 'VERIFIED' and result['expiry'] == '2027-01-01T16:45:00'

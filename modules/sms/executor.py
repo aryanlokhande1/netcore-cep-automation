@@ -148,25 +148,62 @@ SURFACE = r'''(config => {
    '[aria-current="step"],[aria-selected="true"],[role="tab"].active')]
    .filter(visible).map(stageName).filter(name=>stageNames.includes(name)))];
  const stageLabels = Object.values(config.fields || {}).flatMap(spec=>spec.labels);
- const anchors = title==='setup' ? [] : [...document.querySelectorAll(title==='preview' ? 'dt' : controlSelector)]
+ // Preview label/value pairs. Live 37642105 rendered "Label:" text followed by its value text in the same row
+ // (no dt/dd, landmark or form); dt/dd pairs remain supported. A value is read only when the smallest container
+ // holding the label and the next text holds no other label; otherwise the label is displayed but unreadable.
+ const previewKey = value => value.toLowerCase().replace(/[\s:\uFF1A*]+$/g,'').trim();
+ const previewPairs = title!=='preview' ? [] : (() => {
+   const outside = 'nav,aside,iframe,[inert],[aria-hidden=true],[role=dialog]';
+   const nodes = [];
+   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+   for (let t=walker.nextNode(); t; t=walker.nextNode()) {
+     const value = norm(t.textContent), owner = t.parentElement;
+     if (value && owner && visible(owner) && !owner.closest(outside) && !owner.closest('dt,dd')) nodes.push({owner, value});
+   }
+   const isLabel = value => /[:\uFF1A]$/.test(value) && value.length <= 60;
+   const labelOwners = nodes.filter(n=>isLabel(n.value)).map(n=>n.owner);
+   const pairs = [];
+   nodes.forEach((n, i) => {
+     if (!isLabel(n.value)) return;
+     const next = nodes[i+1];
+     let row = next && !isLabel(next.value) ? n.owner : null;
+     while (row && !row.contains(next.owner)) row = row.parentElement;
+     const own = !!row && labelOwners.filter(o=>row.contains(o)).length===1;
+     pairs.push({label:n.owner, key:previewKey(n.value), value:own ? next.value : null});
+   });
+   for (const n of [...document.querySelectorAll('dt')].filter(visible))
+     pairs.push({label:n, key:previewKey(text(n)),
+                 value:n.nextElementSibling?.matches('dd') && visible(n.nextElementSibling) ? text(n.nextElementSibling) : null});
+   return pairs;
+ })();
+ const anchors = title==='setup' ? [] : title==='preview' ? previewPairs.filter(p=>p.key==='campaign name').map(p=>p.label) :
+   [...document.querySelectorAll(controlSelector)]
    .filter(n=>(visible(n) || title==='audience' && campaignRadioLabel(n,document,config.values.audience_type)) &&
-     (title==='preview' ? text(n).toLowerCase().replace(/[:*]+$/g,'').trim()==='campaign name'
-     : stageLabels.includes(label(n))));
+     stageLabels.includes(label(n)));
+ // Preview identity (live 37642105): one "Campaign details" heading and one SAVE & PUBLISH action (never clicked).
+ const detailsHeadings = title==='preview' ? headings.filter(n=>stepName(n)==='campaign details') : [];
+ const finalActions = title==='preview' ? [...document.querySelectorAll('button,[role=button],input[type=button]')]
+   .filter(n=>visible(n) && norm(n.getAttribute('aria-label') || n.value || text(n)).toLowerCase()==='save & publish') : [];
+ let previewRoot = title==='preview' && anchors.length===1 && detailsHeadings.length===1 ? anchors[0] : null;
+ while (previewRoot && !previewRoot.contains(detailsHeadings[0])) previewRoot = previewRoot.parentElement;
  const scopedRoots = !setup && !landmark && anchors.length ? [...document.querySelectorAll(
    '[role=tabpanel],form,[role=form],section,[role=region],.mat-horizontal-stepper-content,.mat-vertical-stepper-content')]
    .filter(n=>visible(n) && anchors.every(anchor=>n.contains(anchor))) : [];
  const explicitPanel = unique(scopedRoots.filter(n=>n.matches('[role=tabpanel],.mat-horizontal-stepper-content,.mat-vertical-stepper-content')));
  const ownedScope = explicitPanel || unique(scopedRoots.filter(n=>!scopedRoots.some(other=>other!==n && n.contains(other))));
  const scope = setup ? (landmark?.contains(setupControl) ? landmark :
-                        visible(setupControl?.form) ? setupControl.form : landmark || unique(visibleForms)) : landmark || ownedScope;
+                        visible(setupControl?.form) ? setupControl.form : landmark || unique(visibleForms)) :
+   title==='preview' ? landmark || previewRoot || ownedScope : landmark || ownedScope;
  const markers = scope ? [...scope.querySelectorAll('li,button,a,[aria-current],[aria-selected]')].filter(visible) : [];
  const conflicting = markers.some(n=>['setup','audience','content','schedule','preview'].includes(stepName(n)) &&
                                       stepName(n)!==title && activeStep(n)) || activeNames.some(name=>name!==title);
  const scopedAnchors = scope ? anchors.filter(anchor=>scope.contains(anchor)).length : 0;
  const namedScope = !!scope && (headings.some(n=>scope.contains(n)&&titled(n)) || markers.some(n=>titled(n)&&activeStep(n)));
  const activeIdentity = activeNames.length===1 ? activeNames[0]===title : !activeNames.length && location.hash==='#'+title;
+ const previewIdentity = title==='preview' && !!scope && scopedAnchors===1 && detailsHeadings.length===1 &&
+   scope.contains(detailsHeadings[0]) && finalActions.length===1;
  const stageVisible = setup ? !!setupControl && setup.setup_view : !!scope && !conflicting &&
-   (landmark && namedScope || scopedAnchors>0 && (namedScope || activeIdentity));
+   (landmark && namedScope || scopedAnchors>0 && (namedScope || activeIdentity) || previewIdentity);
  // Content can render its template library beside the bound fields form.
  // Use the nearest common container of that form and its template-labeled sibling.
  const outsideContent = 'nav,header,footer,aside,iframe,[inert],[aria-hidden=true]';
@@ -185,8 +222,11 @@ SURFACE = r'''(config => {
  const shape = {visible_landmarks:landmarks.length,visible_forms:visibleForms.length,
    conflicting_active_stage:conflicting,active_steps:activeNames,stage_anchor_count:anchors.length,
    scoped_stage_anchors:scopedAnchors,candidate_scope_count:scopedRoots.length,
-   scope_source:scope===landmark && scope ? 'MAIN' : ownedScope ? 'STAGE_CONTAINER' : null,
-   ready_state:document.readyState};
+   scope_source:scope===landmark && scope ? 'MAIN' : scope && scope===previewRoot ? 'PREVIEW_DETAILS' :
+     ownedScope ? 'STAGE_CONTAINER' : null,
+   ready_state:document.readyState,
+   ...(title==='preview' ? {details_headings:detailsHeadings.length, final_actions:finalActions.length,
+     label_pairs:previewPairs.length, readable_pairs:previewPairs.filter(p=>p.value!==null).length} : {})};
  const buttons = (root, names, transition=false) => unique([...root.querySelectorAll('button,input[type=button],[role=button]')]
    .filter(n=>enabled(n) && !n.closest('a,[formaction]') &&
      (transition || n.type !== 'submit' || !n.form) &&
@@ -680,15 +720,14 @@ SURFACE = r'''(config => {
      form_method:n.form && n.type==='submit' ? n.form.method.toUpperCase() : null})) : [];
  const preview = {};
  if (title==='preview') {
-   const pairs = [...scope.querySelectorAll('dt')].filter(visible).flatMap(n=>
-     n.nextElementSibling?.matches('dd') && visible(n.nextElementSibling) ? [[text(n).toLowerCase(),text(n.nextElementSibling)]] : []);
-   const byLabel = labels => pairs.filter(([key])=>labels.includes(key.replace(/[:*]+$/g,'').trim())).map(pair=>pair[1]);
+   // A displayed label with an unreadable value is displayed and unmatched (fail closed).
+   const byLabel = labels => previewPairs.filter(p=>labels.includes(p.key)).map(p=>p.value);
    for (const [key,labels] of Object.entries(config.preview_labels)) {
      const values = byLabel(labels);
      const allowed = key==='timezone' ? config.zone_labels : [String(config.values[key] ?? config[key] ?? '')];
-     preview[key] = {displayed:values.length>0, matched:values.length===1 && allowed.includes(values[0])};
+     preview[key] = {displayed:values.length>0, matched:values.length===1 && values[0]!==null && allowed.includes(values[0])};
    }
-   const ids = byLabel(['campaign id']);
+   const ids = byLabel(['campaign id']).filter(value=>value!==null);
    preview.campaign_id = ids.length===1 && /^\d{1,30}$/.test(ids[0]) ? ids[0] : null;
  }
  return {stage_visible:true, scope_available:true, fields, next, preview, semanticCandidates, observation_anchor:selector(scope), discovery_anchor:selector(discoveryRoot),

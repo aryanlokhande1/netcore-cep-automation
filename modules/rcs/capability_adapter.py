@@ -181,6 +181,8 @@ class RCSCapabilityAdapter:
         if last.get('stage') != self.stage or not last.get('visible'):
             return None
         bound = set(last.get('bound_controls') or ())
+        if last.get('schedule_check'):  # the committed schedule was read; its predicates failed
+            bound.add('schedule')
         return {name: ('VERIFIED' if ok is True else 'VALUE_NOT_VERIFIED' if name in bound else 'CONTROL_UNRECOGNIZED')
                 for name, ok in last.get('fields', {}).items()}
 

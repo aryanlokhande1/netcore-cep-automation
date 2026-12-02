@@ -209,7 +209,7 @@ class CampaignTools(RCSCapabilityAdapter):
         row = {'id': f'e{len(self.events) + 1}', 'action': action, 'stage': self.stage,
                'source': self.operation_source, 'parent_tool': self.current_tool, **details}
         self.events.append(row)
-        role = 'observer' if action == 'readback' else 'doer'
+        role = 'observer' if action in ('readback', 'schedule_readback_predicates') else 'doer'
         self.browser.trace.agent_event('rcs_browser_operation', role=role, **row)
         if action in ('picker_state', 'picker_open_verified', 'picker_open_unresolved') and self.stage in STAGES:
             self.picker_observations[(self.stage, details['field'])] = {key: details.get(key) for key in

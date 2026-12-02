@@ -98,7 +98,8 @@ async def test_existing_calendar_payload_to_december_apply(local_browser):
     calendar = Calendar(executor)
     result = await calendar.apply()
     when = payload['schedule']  # payload-driven fixture: the canonical approved schedule
-    assert result == {'date': when['date'], 'time': when['time'], 'timezone': 'Asia/Kolkata'}
+    assert result == {'date': when['date'], 'time': when['time'], 'timezone': 'Asia/Kolkata',
+                      'timezone_basis': 'SCHEDULE_DISPLAY'}
     assert await browser.page.evaluate('window.calendarActions') == [
         'open', 'month:12', 'day:' + str(int(when['date'][-2:])), 'apply']
     assert await browser.page.evaluate('document.getElementById("ttl-date").value') == 'Dec 30, 2026 4:00 PM'

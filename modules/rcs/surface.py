@@ -362,10 +362,55 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  const ttlState=s.stage==='schedule'?rcsTtlState():null;
  // Labeled Summary rows of the committed schedule (live 9453a84f: the applied value and the default TTL
  // were displayed while the TTL section bound no control). Date/zone-shaped values only.
- const summaryRows=s.stage==='schedule'?Object.fromEntries(['schedule','timezone','ttl'].map(key=>{
+ const labeledRows=s.stage==='schedule'?Object.fromEntries(['schedule','timezone','ttl'].map(key=>{
    const value=uniqueValue(rows(summaryAreas,summaryLabels[key]).filter(v=>!Object.values(summaryLabels).some(
      labels=>exact(v,labels))));
    return [key,value&&value.length<=72&&/^[\w\s:/.,+()-]+$/.test(value)?value:null];})):null;
+ // Live e7f2a87b/9453a84f: the labeled pairing above read nothing. The Summary region holding "When to send:"
+ // (the shared calendar view's region) displayed the schedule and TTL as date-shaped leaves, and a "Time to live"
+ // title. The TTL is the date owned by that title's row (else the first date after it); the schedule is the
+ // region's one other date. Any ambiguity leaves both unread.
+ const ownedRows=s.stage==='schedule'?(()=>{
+   const text=n=>campaignText(n?.innerText||n?.textContent||'');
+   const painted=n=>visible(n)&&!n.closest('header,nav,[role=navigation],[role=dialog],.md-drppicker');
+   const dated=v=>v.length<=72&&/\b20\d{2}\b/.test(v)&&/^(?:[\d\s:/.,+TZ-]|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|AM|PM)+$/i.test(v);
+   const editable='input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea';
+   const regions=[...document.querySelectorAll('mat-expansion-panel,aside,[role=region],section')].filter(n=>
+     painted(n)&&/when to send\s*:/i.test(text(n))&&![...n.querySelectorAll(editable)].some(visible));
+   const leaves=regions.filter(n=>!regions.some(o=>o!==n&&n.contains(o)));
+   const out={schedule:null,timezone:null,ttl:null,diagnostics:{regions:leaves.length,ttl_titles:0,dates:0,ttl_basis:null}};
+   if(leaves.length!==1)return out;
+   const root=leaves[0];
+   const titles=[...root.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading],dt,th,label,strong,span,div,p')].filter(n=>
+     painted(n)&&/^(?:time to live|ttl)$/i.test(text(n).replace(/[\s:*]+$/g,'')));
+   const titleLeaves=titles.filter(n=>!titles.some(o=>o!==n&&n.contains(o)));
+   const nodes=[...root.querySelectorAll('output,time,dd,td,span,div,p,strong')].filter(n=>painted(n)&&dated(text(n)));
+   const dates=nodes.filter(n=>!nodes.some(o=>o!==n&&n.contains(o)));
+   Object.assign(out.diagnostics,{ttl_titles:titleLeaves.length,dates:dates.length});
+   if(titleLeaves.length!==1||!dates.length||dates.length>2)return out;
+   const title=titleLeaves[0];
+   let ttl=null;
+   for(let n=title.parentElement;n&&root.contains(n);n=n.parentElement){
+     const own=dates.filter(d=>n.contains(d));
+     if(!own.length)continue;
+     if(own.length===1){ttl=own[0];out.diagnostics.ttl_basis='ROW_OWNER';}
+     break;
+   }
+   if(!ttl){
+     const following=dates.filter(d=>title.compareDocumentPosition(d)&Node.DOCUMENT_POSITION_FOLLOWING);
+     if(following.length){ttl=following[0];out.diagnostics.ttl_basis='FOLLOWING_TITLE';}
+   }
+   if(!ttl)return out;
+   const others=dates.filter(d=>d!==ttl);
+   out.ttl=text(ttl);
+   out.schedule=others.length===1?text(others[0]):null;
+   return out;
+ })():null;
+ const summaryRows=labeledRows?{schedule:labeledRows.schedule??ownedRows.schedule,
+   timezone:labeledRows.timezone,ttl:labeledRows.ttl??ownedRows.ttl,
+   basis:{schedule:labeledRows.schedule?'LABELED':ownedRows.schedule?'SUMMARY_REGION':null,
+          ttl:labeledRows.ttl?'LABELED':ownedRows.ttl?'SUMMARY_REGION':null},
+   diagnostics:ownedRows.diagnostics}:null;
  const ttlValue=ttlState?.status==='BOUND'?ttlState.value:null;
  const preview=campaignPreviewRegion();
  const messagePopulated=!!preview&&(
