@@ -811,8 +811,8 @@ async def test_generic_schedule_send_later_calendar_apply_and_readback_in_chromi
     assert seen['target_conditions']['schedule_datetime'] == ['OPEN_THE_SCHEDULE_DATE_FIELD']
     assert (await tools.click(target(seen, 'schedule_datetime', 'calendar date field'), field='schedule_datetime'))['ok']
     seen = await tools.observe()
-    assert seen['target_conditions']['schedule_datetime'] == ['CALENDAR_OPEN_NAVIGATE_TO_APPROVED_MONTH',
-                                                               'SET_APPROVED_DATE_AND_TIME']
+    assert seen['target_conditions']['schedule_datetime'] == ['CALENDAR_SHOWS_NOVEMBER_2026_NAVIGATE_TO_DEC_2026',
+                                                               'HOUR_SHOWS_00_SELECT_16']
     assert (await tools.click(target(seen, 'schedule_datetime', 'calendar next month'), field='schedule_datetime'))['ok']
     seen = await tools.observe()
     assert (await tools.click(target(seen, 'schedule_datetime', 'approved day 2'), field='schedule_datetime'))['ok']
@@ -821,7 +821,7 @@ async def test_generic_schedule_send_later_calendar_apply_and_readback_in_chromi
     assert hour['ok'], hour
     seen = await tools.observe()
     assert seen['target_conditions']['schedule_datetime'] == ['APPROVED_DATE_TIME_SET_CLICK_APPLY']
-    applied = await tools.click(target(seen, 'schedule_datetime', 'Apply the approved date and time'),
+    applied = await tools.click(target(seen, 'schedule_datetime', 'Apply of this calendar'),
                                 field='schedule_datetime')
     assert applied['field_verified'] is True, applied
     assert sms.last_readbacks['schedule']['fields'] == {'send_type': True, 'schedule_datetime': True}
@@ -854,6 +854,89 @@ SMS_SCHEDULE_SHAPE = r'''(() => {
   };
   window.publishClicks = 0; document.querySelector('#publish').onclick = () => window.publishClicks++;
 })()'''
+
+
+LIVE_PICKER = r'''(zone => {
+  // Live 46495247 (observations 6637, 7706): Send later radio group, a "Select date and time" text field, a
+  // "Timezone:" text label, and an opened calendar with month and year native selects (Dec, 2026), a td day
+  // grid (adjacent-month cells repeat day numbers), native hour and minute selects, Apply and Discard.
+  const cells = [29, 30, ...Array.from({length: 31}, (_, i) => i + 1), ...Array.from({length: 9}, (_, i) => i + 1)];
+  const opts = n => Array.from({length: n}, (_, i) => `<option>${String(i).padStart(2, '0')}</option>`).join('');
+  document.body.innerHTML = `<main id="schedule"><h2>Schedule</h2><form>
+    <mat-radio-group><mat-radio-button><label><input type="radio" name="send"> Send now</label></mat-radio-button>
+      <mat-radio-button><label><input type="radio" name="send"> Send later</label></mat-radio-button></mat-radio-group>
+    <div><label for="when">Select date and time</label><input type="text" id="when" required></div>
+  </form><div class="zone"><span>Timezone:</span> <span>${zone}</span></div>
+  <div id="picker" hidden><div><select id="month"><option>Nov</option><option selected>Dec</option></select>
+    <select id="year"><option selected>2026</option></select></div>
+    <table><tr>${['Su','Mo','Tu','We','Th','Fr','Sa'].map(d => `<th><span>${d}</span></th>`).join('')}</tr>
+    <tr>${cells.map(n => `<td style="cursor:pointer">${n}</td>`).join('')}</tr></table>
+    <label>Hour<select id="hour">${opts(24)}</select></label><label>Minute<select id="minute">${opts(60)}</select></label>
+    <button id="apply">Apply</button><button id="discard">Discard</button></div>
+  <button id="publish">Save &amp; Publish</button></main>`;
+  location.hash = 'schedule';
+  document.querySelector('#hour').value = '10'; document.querySelector('#minute').value = '30';
+  const picker = document.querySelector('#picker'), when = document.querySelector('#when');
+  window.triggerClicks = 0; window.picked = null;
+  when.onclick = () => { window.triggerClicks++; picker.hidden = false; };
+  const tds = [...picker.querySelectorAll('td')];
+  tds.forEach((td, i) => td.onclick = () => { tds.forEach(t => t.removeAttribute('aria-selected'));
+    td.setAttribute('aria-selected', 'true'); window.picked = i; });
+  document.querySelector('#apply').onclick = () => {
+    const day = window.picked === null ? 1 : cells[window.picked], month = window.picked >= 33 ? 'Jan' : 'Dec';
+    when.value = `${month} ${String(day).padStart(2, '0')}, 2026 ${document.querySelector('#hour').value}:${document.querySelector('#minute').value}`;
+    picker.hidden = true; };
+  window.publishClicks = 0; document.querySelector('#publish').onclick = () => window.publishClicks++;
+})'''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('zone', ['Asia/Kolkata', '(GMT+05:30) IST'])
+async def test_live_46495247_open_picker_day_hour_minute_apply_and_readback_in_chromium(local_browser, zone):
+    """Live 46495247: the picker opened, its hour and minute selects were owned, but the approved day (repeated by
+    an adjacent-month cell) and Apply were never offered, the trigger stayed offered while open, and the only
+    condition was SET_APPROVED_DATE_AND_TIME. The Doer clicked the unowned day and the trigger until stuck."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    await browser.page.evaluate(LIVE_PICKER + '(' + json.dumps(zone) + ')')
+    sms.stage = 'schedule'
+    tools = sms.capabilities
+
+    def owned(seen, purpose):
+        rows = [row for row in seen['owned_targets'] if row.get('purpose', '').startswith(purpose)]
+        assert len(rows) <= 1, rows
+        return rows[0]['ref'] if rows else None
+
+    seen = await tools.observe()
+    assert (await tools.click(owned(seen, 'Send later option'), field='send_type'))['field_verified'] is True
+    seen = await tools.observe()
+    assert (await tools.click(owned(seen, 'calendar date field'), field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['CLICK_APPROVED_DAY_2', 'HOUR_SHOWS_10_SELECT_16',
+                                                               'MINUTE_SHOWS_30_SELECT_00']
+    assert owned(seen, 'calendar date field') is None  # never re-offer the trigger of an open picker
+    assert owned(seen, 'Apply') is None
+    day = owned(seen, 'approved day 2 of the shown month: click it to select')
+    assert (await tools.click(day, field='schedule_datetime'))['ok']
+    assert await browser.page.evaluate('window.picked') == 3  # December 2, not January 2
+    seen = await tools.observe()
+    assert (await tools.select(owned(seen, 'calendar hour select: shows 10'), '16', field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    refused = await tools.select(owned(seen, 'calendar minute select: shows 30'), '45', field='schedule_datetime')
+    assert refused['ok'] is False and refused['dispatched'] is False
+    assert (await tools.select(owned(seen, 'calendar minute select: shows 30'), '00', field='schedule_datetime'))['ok']
+    seen = await tools.observe()
+    assert seen['target_conditions']['schedule_datetime'] == ['APPROVED_DATE_TIME_SET_CLICK_APPLY']
+    applied = await tools.click(owned(seen, 'Apply of this calendar'), field='schedule_datetime')
+    assert applied['field_verified'] is True, applied
+    proof = sms.last_readbacks['schedule']
+    assert proof['fields'] == {'send_type': True, 'schedule_datetime': True}
+    assert proof['timezone']['matched'] is (zone == 'Asia/Kolkata')
+    assert proof['timezone']['deferred_to_preview'] is (zone != 'Asia/Kolkata')
+    assert await browser.page.evaluate('[window.triggerClicks, window.publishClicks]') == [1, 0] and claims == [0]
+    states = [row['agent_execution'] for row in browser.trace.events if
+              (row.get('agent_execution') or {}).get('kind') == 'sms_schedule_picker_state']
+    assert states and states[0]['day_count'] == 1 and states[0]['hour_tag'] == 'SELECT'
 
 
 @pytest.mark.asyncio

@@ -1214,7 +1214,8 @@ class BrowserCapabilities:
                 if check['code'] == 'TARGET_NOT_OWNED_BY_PAYLOAD_FIELD' and found is not None:
                     # Say which elements this field's boundary accepts now, and what its other parts await.
                     details['owned_targets'] = await self.owned_refs(
-                        {'targets': {selector: [{'field': field, 'part': spec.get('part')}]
+                        {'targets': {selector: [{'field': field, 'part': spec.get('part'),
+                                                 **({'purpose': spec['purpose']} if spec.get('purpose') else {})}]
                                      for selector, spec in targets.items()}}, protected_document(self.browser))
                     if found.get('pending'):
                         details['target_conditions'] = {field: list(found['pending'])}

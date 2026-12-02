@@ -21,6 +21,61 @@ RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Sc
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
 
+## SMS open calendar: day, hour, minute and Apply as owned targets, 2 December 2026
+
+What happened in live `464952473127400cb9078f404692f38f` (strategy `1ed50cf1`, picker evidence):
+- **The calendar opened.** Send later verified at 08:08:07. One click on the owned date field opened the calendar at 08:08:13 (6377).
+- **What the shared calendar view bound:**
+  - the open calendar, with month and year native selects showing `Dec` and `2026`;
+  - a `td` day grid;
+  - native hour and minute selects (owned, but listed with no current value: 6637);
+  - Apply and Discard. Its root recognition requires both; the Apply button was never seen directly.
+- **Day not offered:** the day count was not 1. December's grid repeats `2` in an adjacent-month cell.
+- **Apply not offered:** Apply needs the selected day plus matching hour and minute.
+- **Trigger still offered:** the date field stayed offered while the calendar was open. The only condition was `SET_APPROVED_DATE_AND_TIME`.
+- **Purposes lost on refusal:** the refused click returned owned targets without purposes, so the Doer saw two anonymous selects.
+
+What the Doer did with its six `schedule_datetime` clicks:
+
+| Event | Target | Result |
+|---|---|---|
+| 6773 | day `2` | refused, not owned |
+| 7051, 8404 | date field | dispatched, no page change |
+| 7902, 8959 | same date field | refused, identical operation had no effect |
+| 8232 | another unowned cell | refused, not owned |
+
+It never selected the hour or minute: its strategy step said to type into hour and minute inputs, which are selects. It stopped at `SMS_STUCK_NO_FIELD_PROGRESS`.
+
+Accessibility (7706) shows a `Timezone:` text label on the Schedule page, not a control.
+
+The Teacher (`b2ddabf2`, CODE_FIX_REQUIRED) was right that recognition was at fault. It was wrong that the selects were not owned; the day and Apply were the missing targets. Its revision only marked the procedure failed.
+
+Correction:
+- **Day:** in the SMS copy of the shared calendar view, the approved day is the first matching cell after the shown month's `1` when numbers repeat. The view also gets RCS's wider date pattern and the calendar root. WhatsApp and RCS code is unchanged.
+- **Targets carry state:**
+  - the approved day, selected or not;
+  - the hour and minute selects with their displayed values;
+  - Apply, only when day, hour and minute all match;
+  - next and previous month, only when the month differs.
+- **No trigger while open:** the date field is not offered while the calendar is open.
+- **Conditions name each unmet part:** `CLICK_APPROVED_DAY_2`, `HOUR_SHOWS_10_SELECT_16`, `MINUTE_SHOWS_30_SELECT_00`, `CALENDAR_SHOWS_…_NAVIGATE_TO_…`, then `APPROVED_DATE_TIME_SET_CLICK_APPLY`.
+- **Recorded facts:** an `sms_schedule_picker_state` event records month, year, day count, selection, hour and minute values and control types.
+- **Refusals** keep purposes.
+- **Timezone:** the readback reads an IANA zone after a `Timezone:` text label. Otherwise it defers the timezone to Preview.
+- **Operator revision** `skills/sms/operator/schedule-live-picker-2026-12-02.json` → active `2b19a7147e5f7b1f6572ee3012b09b4a6dc9cd9b094369e6ff7cd5a2ace7e835` (backup `generic-backup-before-operator-live-picker-20261202`): open once, follow the conditions, select hour and minute, Apply once, verify, advance.
+
+Validation:
+- **Local Chromium, live-structured calendar:** fails before the change with only `SET_APPROVED_DATE_AND_TIME`. After it, the whole chain passes: open once, day 2 of December (not January), hour 16, minute 00, Apply, readback. An unapproved minute is refused. With `Timezone: Asia/Kolkata` the timezone is matched; with an unparsable label it is deferred.
+- **Shared calendar test:** updated to the new conditions.
+- **Suites:** 41 known failures (unchanged) and 293 passed.
+- **Live:** not run.
+
+Unverified (assumed in the fixture):
+- the displayed date format after Apply;
+- 24-hour hour options;
+- the exact text of the timezone label's value;
+- the Preview layout.
+
 ## SMS Schedule targets without a timezone control; located Teacher id errors, 2 December 2026
 
 ### What happened in live `9a86e94611884385bd553b76630a11e8`

@@ -1,0 +1,38 @@
+{
+  "source_run": "464952473127400cb9078f404692f38f",
+  "basis": "Live 46495247: one click on the owned date field opened the calendar (6377). The open calendar had month and year native selects, a day grid, native hour and minute selects (owned, 6637), Apply and Discard. The day cell was refused as unowned (6773) because adjacent-month cells repeat its number, so neither the day nor Apply was offered; re-clicking the date field changed nothing (8404). Accessibility shows a Timezone: text label, not a control (7706). The code now offers the approved day of the shown month, the hour and minute selects with their current values, and Apply only when all three match, and stops offering the date field while the calendar is open. The previous operator step told the Doer to type into hour and minute inputs; they are selects.",
+  "operator_evidence": [],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "schedule-send-later-and-time",
+        "kind": "primary",
+        "stage": "schedule",
+        "field": "schedule_datetime",
+        "when": "Schedule is visible; send_type is not verified, or Send later is verified and schedule_datetime is not.",
+        "steps": [
+          {"tool": "browser_click", "instruction": "If send_type is not verified, click the owned send_type target whose purpose is Send later option, with field=send_type."},
+          {"tool": "browser_click", "instruction": "Click the owned calendar date field once, with field=schedule_datetime. Never click it again while the calendar is open: it is then no longer listed."},
+          {"tool": "browser_observe", "instruction": "mode=dom: read target_conditions for schedule_datetime; each names one unmet part (CLICK_APPROVED_DAY_n, HOUR_SHOWS_x_SELECT_hh, MINUTE_SHOWS_y_SELECT_mm, or a month to navigate to)."},
+          {"tool": "browser_click", "instruction": "If a day condition is listed, click the owned target whose purpose starts with approved day, with field=schedule_datetime; if a month condition is listed, click calendar next month first."},
+          {"tool": "browser_select", "instruction": "Select the approved hour in the owned target whose purpose starts with calendar hour select, then the approved minute in calendar minute select, with field=schedule_datetime."},
+          {"tool": "browser_click", "instruction": "When target_conditions say APPROVED_DATE_TIME_SET_CLICK_APPLY, click the owned commit target whose purpose starts with Apply of this calendar, once, with field=schedule_datetime."},
+          {"tool": "observe_sms_stage", "instruction": "Confirm schedule_datetime is verified, then call advance_sms_stage to reach Preview, observe it and stop."}
+        ],
+        "verify": "field_verified true for schedule_datetime: the date field shows the approved date and time with Send later selected and the calendar closed.",
+        "evidence_refs": ["464952473127400cb9078f404692f38f:6377", "464952473127400cb9078f404692f38f:6637", "464952473127400cb9078f404692f38f:6773", "464952473127400cb9078f404692f38f:8404"]
+      }
+    ],
+    "add_notes": [],
+    "replace_notes": [
+      {
+        "handle": "stage_notes.schedule#0",
+        "text": "Choose Send later before any date or time. The Schedule shows a Timezone: text label, not a control; the Observer reads it when it names Asia/Kolkata and otherwise verifies the timezone at Preview.",
+        "evidence_refs": ["464952473127400cb9078f404692f38f:7706", "464952473127400cb9078f404692f38f:6377"]
+      }
+    ],
+    "remove_notes": []
+  }
+}
