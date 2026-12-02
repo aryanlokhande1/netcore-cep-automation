@@ -21,6 +21,43 @@ RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Sc
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
 
+## SMS post-Apply schedule readback and header PREVIEW, 2 December 2026
+
+What happened in live `506134513f714166b778bc6dabc382a8` (strategy `2b19a714`):
+- **Send later verified** at 08:31:47. The Schedule readback matched the displayed timezone (`Asia/Calcutta`, from the `Timezone:` label).
+- **One click opened the calendar** at 08:31:51. Its state was December, day 2 selected, 14:20, Apply bound.
+- **The Doer then:**
+  - selected hour `16` (08:31:55) and minute `00` (08:31:57), both dispatched, with conditions updating accordingly;
+  - clicked the owned `APPLY` at 08:32:01, after the condition said `APPROVED_DATE_TIME_SET_CLICK_APPLY`.
+- **The readback failed.** Seven settled readbacks through 08:32:04 kept `schedule_datetime: false`, and the attempt stopped as `SMS_WRITE_READBACK_CONTROL_UNRECOGNIZED` / `UNCERTAIN_FIELD_MUTATION`.
+
+The terminal screenshot shows:
+- the calendar closed, and the date field showing a value;
+- a summary card on the right;
+- FINISH LATER and PREVIEW in the campaign header.
+
+So the failing predicate was the displayed date/summary comparison: the strict shared date and summary formats. As with the Content template, the post-commit shape differed from the pre-commit assumption. The status read `CONTROL_UNRECOGNIZED` because the field had no native date input.
+
+Two further gaps:
+- **Unknown predicate:** the run recorded no value shape, so it cannot say which part failed.
+- **PREVIEW unbound:** Schedule bound its transition only inside the form, and the header binding was limited to "next step". PREVIEW would not have been bound.
+
+The Teacher (`8797bb9d`, CODE_FIX_REQUIRED) correctly named an Observer readback defect and left the procedure unchanged.
+
+Correction:
+- **Display parser:** `sms_schedule_display` accepts the shared formats plus their variants (comma after the year, seconds, trailing zone) and day-first numeric dates.
+- **Summary:** a displayed summary that names a time must contain a rendering of the approved one.
+- **Recognition:** the date field is the field's recognized control.
+- **Evidence:** an `sms_schedule_readback_check` event records the value's format shape (digits and letters masked) and each predicate.
+- **Transition:** the Schedule transition binds the header PREVIEW paired with FINISH LATER, exactly as earlier stages bind Next Step.
+
+Apply is never repeated after an uncertain mutation. Preview verification is unchanged: its existing final-field rules apply, and the timezone is proven by the Schedule readback.
+
+Validation:
+- **Local Chromium:** the live-structured calendar with a header and summary card fails before the change (3 cases) and passes after it. The cases cover month-name and day-first numeric displays and matched, deferred and `Asia/Calcutta` timezones. PREVIEW binds from the header.
+- **Focused suites** (`test_browser_capabilities`, `test_sms_schedule_contract`, `test_sms_workflow`, `test_sms_procedural_learning`): 76 passed, 10 known baseline failures, nothing new.
+- **Live:** not run. The real post-Apply value and the Preview page layout are not yet observed.
+
 ## SMS open calendar: day, hour, minute and Apply as owned targets, 2 December 2026
 
 What happened in live `464952473127400cb9078f404692f38f` (strategy `1ed50cf1`, picker evidence):

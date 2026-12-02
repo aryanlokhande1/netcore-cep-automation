@@ -52,6 +52,39 @@ def schedule_calendar_view(when):
     return view.replace('SETTINGS', json.dumps(settings))
 
 
+def sms_schedule_display(text):
+    """The displayed schedule as a wall time: the shared WhatsApp/RCS formats, their variants with a comma after
+    the year, seconds or a trailing zone, and day-first numeric dates. None when it cannot be read."""
+    from modules.whatsapp.schedule_draft import _parse_display
+
+    value = re.sub(r'\s+', ' ', str(text or '')).strip()
+    value = re.sub(r'\s*(\([^)]*\)|\b(?:IST|GMT[+-]?\d{0,2}:?\d{0,2}|[A-Za-z]+/[A-Za-z_]+))\s*$', '', value)
+    value = re.sub(r'(\d{4}),', r'\1', value)
+    value = re.sub(r'\b(\d{1,2}:\d\d):\d\d\b', r'\1', value)
+    value = re.sub(r'\s+(?:at|,)\s+', ' ', value).strip()
+    parsed = _parse_display(value)
+    for pattern in ('%d/%m/%Y %H:%M', '%d/%m/%Y %I:%M %p', '%d-%m-%Y %H:%M', '%d-%m-%Y %I:%M %p',
+                    '%d-%b-%Y %H:%M', '%d-%b-%Y %I:%M %p', '%b %d %Y %H:%M', '%b %d %Y %I:%M %p'):
+        if parsed is not None:
+            break
+        try:
+            parsed = datetime.strptime(value, pattern)
+        except ValueError:
+            continue
+    return parsed
+
+
+def sms_schedule_renderings(when):
+    """Lower-case renderings of the approved wall time, for comparing with displayed summary text."""
+    days = {when.strftime('%d'), str(when.day)}
+    times = {when.strftime('%H:%M'), when.strftime('%I:%M %p'), when.strftime('%I:%M %p').lstrip('0')}
+    dates = {pattern.replace('DD', day) for day in days for pattern in (
+        when.strftime('%b DD, %Y'), when.strftime('DD %b %Y'), when.strftime('%B DD, %Y'), when.strftime('DD %B %Y'),
+        when.strftime('DD/%m/%Y'))}
+    return {f'{date} {clock}'.casefold() for date in dates for clock in times} | {
+        f'{date}, {clock}'.casefold() for date in dates for clock in times}
+
+
 @dataclass(frozen=True)
 class Field:
     kind: str
@@ -650,8 +683,25 @@ SURFACE = r'''(config => {
  }
  const previewActions = ['preview','save and preview','save & preview'];
  const scopedNext = buttons(scope,title==='schedule' ? previewActions : ['next step'],true);
+ // Live 50613451: Schedule's PREVIEW is the campaign header action beside FINISH LATER (as Next Step is on the
+ // earlier stages), not a button inside the Schedule form. Bind it the same way: one visible enabled action with
+ // the label, paired in the header with Finish later, outside the field scope.
+ const headerPreview = scope => {
+   const actions=[...document.querySelectorAll(actionKind)].filter(visible);
+   const found=actions.filter(e=>previewActions.includes(actionLabel(e)));
+   const finish=actions.filter(e=>actionLabel(e)==='finish later');
+   const result={visible_next:found.length,visible_finish_later:finish.length,
+     next_inside_field_scope:found.length===1&&scope.contains(found[0]),header_pair:false,enabled:false,target:null};
+   if(found.length!==1||finish.length!==1)return result;
+   const parents=[];
+   for(let n=found[0].parentElement;n&&n!==document.body&&parents.length<5;n=n.parentElement)parents.push(n);
+   result.header_pair=parents.some(n=>n.contains(finish[0])&&!n.contains(scope));
+   result.enabled=actionable(found[0]);
+   if(result.enabled&&(result.header_pair||result.next_inside_field_scope))result.target=found[0];
+   return result;
+ };
  const {target:headerNext,...headerChecks} = ['setup','audience','content'].includes(title)&&!scopedNext ?
-   headerBinding(scope) : {};
+   headerBinding(scope) : title==='schedule'&&!scopedNext ? headerPreview(scope) : {};
  const nextControl = scopedNext || (headerNext && enabled(headerNext) && !headerNext.closest('a,[formaction]') ?
    headerNext : null);
  const next = {...state(nextControl), native_form_submission:!!nextControl?.form && nextControl.type==='submit',
@@ -1091,11 +1141,24 @@ class SMSExecutor:
                         zone_control_count=len(zone), zone_deferred=zone_deferred)
         wall_time = when.replace(tzinfo=None)
         displayed = observed.get('date_value') or (form.get('date') or {}).get('value')
-        exact = _parse_display(displayed) == wall_time
-        # A displayed schedule summary must agree; the field's own value is the readback when none is shown.
-        summary_matches = (_summary_matches(observed['summary'], wall_time, self.payload.timezone)
-                           if observed['summary'] else True)
+        if (form.get('date') or {}).get('selector'):
+            schedule['enabled'] = True  # the date field is this field's control (as the summary is the template's)
+        # Live 50613451: Apply closed the calendar and the field showed a value, but the date/summary comparison
+        # failed and the run recorded nothing about which predicate. The SMS display parser accepts the shared
+        # formats plus their comma/seconds/zone-suffix variants and dd/mm/yyyy (the tenant shows Asia/Calcutta).
+        exact = sms_schedule_display(displayed) == wall_time
+        # A displayed summary that names a time must name the approved one; the field value is the readback.
+        summary_text = ' '.join(observed['summary'])
+        summary_times = re.findall(r'\b\d{1,2}:\d\d\b', summary_text)
+        summary_matches = (not summary_times or _summary_matches(observed['summary'], wall_time, self.payload.timezone)
+                           or any(rendering in re.sub(r'\s+', ' ', summary_text).casefold()
+                                  for rendering in sms_schedule_renderings(wall_time)))
         closed = not observed['popup_count'] and not form.get('picker_open')
+        self.browser.trace.agent_event(
+            'sms_schedule_readback_check', role='observer', stage='schedule', send_later=observed['send_later'],
+            calendar_closed=closed, date_value_shape=re.sub(r'[A-Za-z]', 'a', re.sub(r'\d', '9', str(displayed or '')))[:40],
+            date_matches=exact, summary_count=len(observed['summary']), summary_has_time=bool(summary_times),
+            summary_matches=summary_matches, zone_matches=zone_matches, zone_deferred=zone_deferred)
         if observed['send_later'] and closed and (zone_matches or zone_deferred) and exact and summary_matches:
             facts['fields']['send_type']['matched'] = True
             schedule.update(matched=True, date_matches=True, time_matches=True, summary_matches=True)

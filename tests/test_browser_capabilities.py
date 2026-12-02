@@ -856,13 +856,16 @@ SMS_SCHEDULE_SHAPE = r'''(() => {
 })()'''
 
 
-LIVE_PICKER = r'''(zone => {
+LIVE_PICKER = r'''((zone, shown) => {
   // Live 46495247 (observations 6637, 7706): Send later radio group, a "Select date and time" text field, a
   // "Timezone:" text label, and an opened calendar with month and year native selects (Dec, 2026), a td day
   // grid (adjacent-month cells repeat day numbers), native hour and minute selects, Apply and Discard.
   const cells = [29, 30, ...Array.from({length: 31}, (_, i) => i + 1), ...Array.from({length: 9}, (_, i) => i + 1)];
   const opts = n => Array.from({length: n}, (_, i) => `<option>${String(i).padStart(2, '0')}</option>`).join('');
-  document.body.innerHTML = `<main id="schedule"><h2>Schedule</h2><form>
+  // Live 50613451 (terminal screenshot): FINISH LATER and PREVIEW in the campaign header, a summary card on the right.
+  document.body.innerHTML = `<header><button type="button">FINISH LATER</button>
+    <button type="button" id="preview">PREVIEW</button></header><aside id="summary"><p>Setup</p><p>Audience</p></aside>
+    <main id="schedule"><h2>Schedule</h2><form>
     <mat-radio-group><mat-radio-button><label><input type="radio" name="send"> Send now</label></mat-radio-button>
       <mat-radio-button><label><input type="radio" name="send"> Send later</label></mat-radio-button></mat-radio-group>
     <div><label for="when">Select date and time</label><input type="text" id="when" required></div>
@@ -884,21 +887,26 @@ LIVE_PICKER = r'''(zone => {
     td.setAttribute('aria-selected', 'true'); window.picked = i; });
   document.querySelector('#apply').onclick = () => {
     const day = window.picked === null ? 1 : cells[window.picked], month = window.picked >= 33 ? 'Jan' : 'Dec';
-    when.value = `${month} ${String(day).padStart(2, '0')}, 2026 ${document.querySelector('#hour').value}:${document.querySelector('#minute').value}`;
+    const dd = String(day).padStart(2, '0'), hh = document.querySelector('#hour').value, mm = document.querySelector('#minute').value;
+    const h12 = String(((Number(hh) + 11) % 12) + 1).padStart(2, '0') + ':' + mm + (Number(hh) >= 12 ? ' PM' : ' AM');
+    when.value = shown === 'numeric' ? `${dd}/${month === 'Dec' ? 12 : '01'}/2026 ${h12}` : `${month} ${dd}, 2026 ${hh}:${mm}`;
+    document.querySelector('#summary').insertAdjacentHTML('beforeend',
+      `<p>When to send: ${dd} ${month} 2026, ${h12}</p>`);
     picker.hidden = true; };
   window.publishClicks = 0; document.querySelector('#publish').onclick = () => window.publishClicks++;
 })'''
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('zone', ['Asia/Kolkata', '(GMT+05:30) IST'])
-async def test_live_46495247_open_picker_day_hour_minute_apply_and_readback_in_chromium(local_browser, zone):
+@pytest.mark.parametrize('zone,shown', [('Asia/Kolkata', 'month'), ('(GMT+05:30) IST', 'month'),
+                                        ('Asia/Calcutta', 'numeric')])
+async def test_live_46495247_open_picker_day_hour_minute_apply_and_readback_in_chromium(local_browser, zone, shown):
     """Live 46495247: the picker opened, its hour and minute selects were owned, but the approved day (repeated by
     an adjacent-month cell) and Apply were never offered, the trigger stayed offered while open, and the only
     condition was SET_APPROVED_DATE_AND_TIME. The Doer clicked the unowned day and the trigger until stuck."""
     browser = local_browser
     sms, claims = await chromium_executor(browser)
-    await browser.page.evaluate(LIVE_PICKER + '(' + json.dumps(zone) + ')')
+    await browser.page.evaluate(LIVE_PICKER + '(' + json.dumps(zone) + ',' + json.dumps(shown) + ')')
     sms.stage = 'schedule'
     tools = sms.capabilities
 
@@ -931,8 +939,15 @@ async def test_live_46495247_open_picker_day_hour_minute_apply_and_readback_in_c
     assert applied['field_verified'] is True, applied
     proof = sms.last_readbacks['schedule']
     assert proof['fields'] == {'send_type': True, 'schedule_datetime': True}
-    assert proof['timezone']['matched'] is (zone == 'Asia/Kolkata')
-    assert proof['timezone']['deferred_to_preview'] is (zone != 'Asia/Kolkata')
+    assert proof['timezone']['matched'] is (zone != '(GMT+05:30) IST')
+    assert proof['timezone']['deferred_to_preview'] is (zone == '(GMT+05:30) IST')
+    # Live 50613451: Schedule's PREVIEW is the campaign header action beside FINISH LATER.
+    facts, _ = await sms.snapshot()
+    assert facts['next']['binding']['source'] == 'CAMPAIGN_HEADER' and facts['next']['binding']['header_pair'] is True
+    assert await browser.page.evaluate('(q=>document.querySelector(q)?.id)(' + json.dumps(facts['next']['selector']) + ')') == 'preview'
+    check = [row['agent_execution'] for row in browser.trace.events
+             if (row.get('agent_execution') or {}).get('kind') == 'sms_schedule_readback_check'][-1]
+    assert check['date_matches'] and check['summary_matches'] and check['calendar_closed']
     assert await browser.page.evaluate('[window.triggerClicks, window.publishClicks]') == [1, 0] and claims == [0]
     states = [row['agent_execution'] for row in browser.trace.events if
               (row.get('agent_execution') or {}).get('kind') == 'sms_schedule_picker_state']
