@@ -516,6 +516,31 @@ async def test_passive_veil_blocks_pointers_not_focused_text_entry_and_a_modal_s
     assert await browser.page.evaluate("document.querySelector('form input:not([type])').value") == PAYLOAD.campaign_name
 
 
+@pytest.mark.asyncio
+async def test_live_eb174a55_transient_chrome_layer_is_rechecked_not_reported_unchanged_in_chromium(local_browser):
+    """Live eb174a55: a fixed application-chrome text layer covered the gallery search; inspect then reported the
+    stale obstruction as unchanged (the page digest excludes chrome) and the identical retry as one that cannot
+    differ. The same input accepted the approved text 35 s later once the layer had gone."""
+    browser = local_browser
+    sms, claims = await chromium_executor(browser)
+    tools = sms.capabilities
+    await browser.page.evaluate("""document.body.insertAdjacentHTML('beforeend',
+        '<footer id="toast" style="position:fixed;inset:0;z-index:999">Saved</footer>'); true""")
+    seen = await tools.observe()
+    name = next(row['ref'] for row in seen['owned_targets'] if row['field'] == 'campaign_name')
+    inspected = await tools.inspect(name)
+    assert inspected['hit_test_ok'] is False and inspected['obstructed_by']['scope'] == 'app_chrome'
+    for _ in range(2):
+        refused = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+        assert refused['code'] == 'SMS_TARGET_OBSTRUCTED' and refused['dispatched'] is False
+        assert 'browser_wait' in refused['note'] and 'repeated_refusal' not in refused
+    await browser.page.evaluate("document.querySelector('#toast').remove()")
+    rechecked = await tools.inspect(name)
+    assert 'unchanged' not in rechecked and rechecked['hit_test_ok'] is True
+    filled = await tools.type_text(name, PAYLOAD.campaign_name, field='campaign_name')
+    assert filled['field_verified'] is True and claims == [0]
+
+
 GALLERY = r'''(p => {
   const card = (name, id, use=false) => `<article style="border:1px solid;width:420px;padding:12px;margin:4px">
     <button type="button" aria-label="More options" aria-haspopup="menu" aria-expanded="false" class="dots"
@@ -876,6 +901,12 @@ async def test_live_9e7ddaaa_search_toggle_enter_hover_menu_use_in_chromium(loca
     assert seen['target_conditions']['template'] == ['EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET']
     menu = next(row for row in seen['owned_targets'] if row['field'] == 'template'
                 and row.get('purpose', '').startswith('three-dot menu of the exact approved card'))
+    assert 'click it with field=template' in menu['purpose']
+    # Live eb174a55: after a no-op hover the repeated observation pointed only at exploration. With a named
+    # condition it now says to take the listed action.
+    repeat = await tools.observe(query=PAYLOAD.template)
+    assert repeat['unchanged'] is True and repeat['target_conditions'] == seen['target_conditions']
+    assert 'target_conditions name the next action on a listed owned target: take it.' in repeat['note']
     # Hover the concealed menu location directly (top right of the card), then open the menu and click Use.
     assert menu.get('concealed') is True
     assert (await tools.hover(menu['ref']))['ok']

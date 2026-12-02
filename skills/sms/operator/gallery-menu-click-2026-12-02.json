@@ -1,0 +1,50 @@
+{
+  "source_run": "eb174a557a05427d93edd0f793cc2310",
+  "basis": "Live eb174a55: the gallery search worked (fill of the exact approved name at 6900, Enter at 7019). From observation 21 the Observer reported EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET and listed the card's menu button as an owned template widget, visible and in the viewport (7227). The Doer hovered it (7291, no page change), inspected it (7403: enabled, hit_test_ok true, expanded false), then observed, inspected, screenshotted and scrolled until SMS_STUCK_NO_FIELD_PROGRESS without clicking it. Teacher revision 231b0271 read the search route as failed and steered the Doer away from it, and its replacement procedure omitted the menu click. This restores the search route and makes the menu click explicit. The operator watched the menu button on screen after the hover.",
+  "operator_evidence": [
+    {"file": "2.png (2026-12-02)", "sha256": "4c87572b93965a28c98a7f8887c7487a26d41d5a47534267985a57fac4f7092e", "shows": "span.mat-mdc-button-touch-target 40x48 at the card's top right; card in nxt-sms-saved-template / sms-template-list"},
+    {"file": "3.png and 4.png (identical, 2026-12-02)", "sha256": "50e8db2847cc885cba2725dbb856a3f826bad284bb90bd0b7849514dde569c62", "shows": "open card menu with span.mat-mdc-menu-item-text Use, Edit, Duplicate"}
+  ],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "content-template-gallery-search",
+        "kind": "primary",
+        "stage": "content",
+        "field": "template",
+        "when": "Channel, sender ID and custom domain are verified and template is not; the owned template browse region lists an icon candidate with icon_hint search, or an owned template search input is listed.",
+        "steps": [
+          {"tool": "browser_observe", "instruction": "mode=dom; read the owned template targets and target_conditions. If a template target with part search is already listed, go to the typing step."},
+          {"tool": "browser_click", "instruction": "Click the browse region's icon candidate with icon_hint search once, with field=template. It toggles: never click it while the search input is listed."},
+          {"tool": "browser_type", "instruction": "mode=fill the complete approved template name into the owned template target with part search, field=template. If refused as covered by an application chrome layer, browser_wait, then retry once."},
+          {"tool": "browser_key", "instruction": "Press Enter on that search input with field=template."},
+          {"tool": "browser_observe", "instruction": "query the approved template name. EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET means the Observer bound the approved name and ID in one card; the ID text is not shown to you."},
+          {"tool": "browser_click", "instruction": "Click the owned template widget whose purpose is the three-dot menu of the exact approved card, with field=template. Hover it first only if it is listed concealed."},
+          {"tool": "browser_observe", "instruction": "mode=dom; target_conditions now say USE_AVAILABLE_CLICK_USE_TARGET; take the owned template commit target whose purpose is Use."},
+          {"tool": "browser_click", "instruction": "Click that Use target with field=template."},
+          {"tool": "observe_sms_stage", "instruction": "Confirm the Content readback verifies template, then advance to Schedule with advance_sms_stage."}
+        ],
+        "verify": "field_verified true for template: the Observer reads the approved template name and ID as selected.",
+        "evidence_refs": ["eb174a557a05427d93edd0f793cc2310:6900", "eb174a557a05427d93edd0f793cc2310:7019", "eb174a557a05427d93edd0f793cc2310:7227", "eb174a557a05427d93edd0f793cc2310:7291", "eb174a557a05427d93edd0f793cc2310:7403"]
+      }
+    ],
+    "add_notes": [
+      {
+        "section": "stage_notes.content",
+        "field": null,
+        "text": "When target_conditions for template say EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET, click the listed menu target now with field=template. Do not inspect, screenshot or scroll first, and do not look for the ID yourself: the Observer has matched it.",
+        "evidence_refs": ["eb174a557a05427d93edd0f793cc2310:7227", "eb174a557a05427d93edd0f793cc2310:7291", "eb174a557a05427d93edd0f793cc2310:7403", "eb174a557a05427d93edd0f793cc2310:7433"]
+      }
+    ],
+    "replace_notes": [
+      {
+        "handle": "stage_notes.content#3",
+        "text": "Find the template with content-template-gallery-search first: its search icon is an icon_candidate (icon_hint search) of the owned template browse region, and clicking it is permitted browsing that opens the owned search input.",
+        "evidence_refs": ["eb174a557a05427d93edd0f793cc2310:6900", "eb174a557a05427d93edd0f793cc2310:7019", "eb174a557a05427d93edd0f793cc2310:7227"]
+      }
+    ],
+    "remove_notes": []
+  }
+}

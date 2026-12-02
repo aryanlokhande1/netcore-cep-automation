@@ -3075,7 +3075,10 @@ class SMSExecutor:
             # owned target now says what it is.
             add(state.get('gallery_search_toggle'), purpose='gallery search toggle')
             add(state.get('gallery_category'), purpose='category filter (not needed to find the approved template)')
-            add(state.get('menu'), purpose='three-dot menu of the exact approved card; hover it first if concealed')
+            # Live eb174a55: "hover it first" led the Doer to hover the already visible button, see no change
+            # and return to exploring. A visible button needs only the click.
+            add(state.get('menu'), purpose='three-dot menu of the exact approved card: click it with field=template to '
+                                           'open the menu (hover first only when it is listed concealed)')
             for selector in state.get('pagination', ()):
                 add(selector, purpose='gallery page')
             add(state.get('gallery_search', {}).get('search'), 'search', purpose='gallery search input')

@@ -21,6 +21,33 @@ RCS retains validated working strategy `13c30dafd0d746acb6da2ebe240212c1` and Sc
 
 Run `c5e9faee3fa649a6ba978627e5f3892c` retained its full attempt UUID in the claim, reservation and outcome. Standard trace redaction masked the numeric first segment of the UUID in the approval and campaign seal, causing the identity check to fail. The gate now verifies those sanitized copies against the exact standard redaction of the full UUID. The seal records 21 mutation dispatches, possible persistence, and a safe stop before Preview. When mutation evidence is available, a safe historical stop with matching records and cleanup can precede an explicitly authorized independent test without relying on a terminal-code list. The original claim remains unreconciled.
 
+## Template menu click after search; transient chrome obstruction, 2 December 2026
+
+What happened in live `eb174a557a05427d93edd0f793cc2310`:
+- **Search worked.** The approved name was filled at 06:07:32 (event 6900) and Enter was pressed at 06:07:35 (7019).
+- **The Observer found the card.** From 06:07:36 it reported `EXACT_CARD_FOUND_CLICK_ITS_THREE_DOT_MENU_TARGET`. It listed the card's menu button (`e805`/`e815`, purpose "three-dot menu …; hover it first if concealed") as a visible, in-viewport owned widget.
+- **The Doer hovered instead of clicking.** At 06:07:43 it hovered `e815`; the hover was performed, but the page did not change. Inspect (7403) showed the button enabled, `hit_test_ok` true, not expanded, with click handlers.
+- **It never clicked.** The Doer observed (unchanged; the note pointed only at exploration), inspected, took a screenshot and scrolled. `SMS_STUCK_NO_FIELD_PROGRESS` then fired at 30 calls, only 7 of them after the hover.
+- **Nothing blocked the click.** No ownership, visibility, freshness or hit-test restriction was present. After the scroll the button was still listed (`e826`, in viewport, not concealed).
+
+Earlier typing refusal: at 06:06:57, `browser_type` was refused before dispatch as `SMS_TARGET_OBSTRUCTED` (event 5325).
+- **The cover:** a fixed, non-interactive text layer in application chrome, covering 7% of the viewport. The page digest excludes chrome, so later inspects reported the stale obstruction as "unchanged".
+- **The retry:** at 06:07:32 it succeeded on the same input. The layer had gone without any Doer action, so it was most likely a transient notification. That is an inference: the run recorded no description of the layer.
+- **The cost:** 11 of the 30 calls.
+
+Teacher revision `231b0271` misread the run. It said "no visible card", "toggle unbound", and steered away from search. Its replacement `content-template-gallery-search` recovery went hover → Use and omitted the menu click.
+
+Correction:
+- **Menu purpose:** "click it with field=template to open the menu (hover first only when it is listed concealed)".
+- **Unchanged-observation note:** when `target_conditions` exist, it says to take the listed action.
+- **Chrome obstruction:** inspect rechecks a failed hit test instead of caching it. An obstruction refusal from app chrome says `browser_wait, then retry`, and is not marked as a repeated refusal that cannot differ.
+- **Operator evidence revision** `skills/sms/operator/gallery-menu-click-2026-12-02.json` → active strategy `f68e8f70884a2b38417b0903735350e755bdfa908e5b81b07b32a4e6c13607f4`. It cites `eb174a55` events 6900, 7019, 7227, 7291, 7403 and 7433. It restores search-first, adds an explicit menu-click step and note, and leaves the procedure untested. Backup: `generic-backup-before-operator-menu-20261202`.
+
+Validation:
+- **Local Chromium:** passes.
+- **Focused suites:** 41 failed (the known baseline, unchanged) and 278 passed.
+- **Live:** not run.
+
 ## Post-search gallery and Schedule state guidance; Teacher readback validation, 2 December 2026
 
 In live `c5e9faee3fa649a6ba978627e5f3892c`, search worked:

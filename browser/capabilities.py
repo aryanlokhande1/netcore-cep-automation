@@ -844,7 +844,10 @@ class BrowserCapabilities:
                       'stage': self.channel.stage, 'verified_fields': self.channel.capability_verified_fields(),
                       **({'field_status': status} if (status := self.field_status()) else {}),
                       'note': ('Identical to an earlier observation of this unchanged page; its refs are still current. '
-                               'Repeating it adds no evidence. Change the page or the evidence source: scroll the page '
+                               'Repeating it adds no evidence. '
+                               + ('target_conditions name the next action on a listed owned target: take it. '
+                                  if previous['pending'] else '') +
+                               'Otherwise change the page or the evidence source: scroll the page '
                                'or a scrollable container, hover a card or row to reveal concealed controls, read text '
                                'with query/within, take a screenshot, or act on a current ref.')}
             self.event('browser_observe', mode=mode, query=bool(query), within=bool(within), unchanged=True,
@@ -983,7 +986,9 @@ class BrowserCapabilities:
         public = self.public_facts(facts)
         if handlers is not None:
             public['event_handlers'] = facts['event_handlers'] = handlers
-        if page:
+        # The page digest excludes application chrome, so a failed hit test (live eb174a55: a fixed chrome text
+        # layer over the gallery search) is rechecked rather than reported unchanged after the layer goes.
+        if page and facts.get('hit_test_ok') is not False:
             self.inspections[key] = (page, identity[:6])
         self.note_call('browser_inspect', page, ref=ref, outcome='inspected')
         self.event('browser_inspect', ref=ref, rebound=entry.get('rebound', False), ok=True, owned_by=owned_by,
@@ -1194,7 +1199,13 @@ class BrowserCapabilities:
                     details.update(obstruction=check['obstruction'],
                                    obstructed_by=self.public_facts(check.get('obstructed_by')))
                 refusal = (signature, before, check['code'])
-                if refusal in self.refusals:
+                chrome = (check.get('obstruction') or {}).get('scope') == 'app_chrome'
+                if chrome:
+                    # The digest excludes application chrome: a covering notification can go while the page is
+                    # unchanged (live eb174a55 typed successfully into the same input 35 s later).
+                    details['note'] = ('Covered by an application chrome layer outside the page content, for example '
+                                       'a notification, which can disappear on its own. browser_wait, then retry.')
+                elif refusal in self.refusals:
                     # Same operation, same page, same refusal: another identical attempt cannot differ.
                     details.update(repeated_refusal=True, note='This exact operation was already refused on this '
                                    'unchanged page. Change the page state or the method, or stop.')
