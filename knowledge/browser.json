@@ -1,0 +1,376 @@
+{
+  "layer": 1,
+  "description": "General browser interaction knowledge, independent of Netcore. Each entry cites the engineering correction or live run that established it.",
+  "entries": [
+    {
+      "id": "br.observe.evidence-sources",
+      "layer": 1, "kind": "principle",
+      "title": "Choose the evidence source that answers the open question",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": [
+        "Use a DOM observation for rendered controls, overlays, dropdown panels, chips, menus and calendars",
+        "Use the accessibility tree when roles, names, states or popup relationships are unclear",
+        "Use query or within to read the text of one region instead of re-reading the whole page",
+        "Use a privacy-checked screenshot only when structure is ambiguous and layout matters"
+      ],
+      "failure_signatures": ["The same page is observed repeatedly with different queries and no field status, target or condition changes"],
+      "limitations": ["A different query string on an unchanged page is not new evidence about an unresolved field"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "commit", "ref": "2a46460", "note": "query/within text rows, icon hints and scroll ranges added to observation"},
+        {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "observe/inspect/accessibility cycle with new queries told the Doer nothing new"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.control.absent-vs-unrecognized",
+      "layer": 1, "kind": "principle",
+      "title": "Distinguish a control that is absent from one that is present but unrecognized",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["CONTROL_UNRECOGNIZED", "REQUIRED_CONTROL_UNRECOGNIZED_AT_STOP"],
+      "preconditions": ["The field status is CONTROL_UNRECOGNIZED: no owned target is bound for the field"],
+      "procedure": [
+        "Reading the same page again cannot create an owned target for an unrecognized control",
+        "Reveal it with a page-changing action: scroll the page or a scrollable container, expand an owned section, or wait while the stage still loads; then observe once",
+        "If the control is visibly present but still unrecognized after it was revealed, report the field unresolved with that evidence"
+      ],
+      "limitations": ["A visible but unrecognized control is a recognizer gap that needs a code fix; text guidance cannot compensate for it"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "Contact limit stayed CONTROL_UNRECOGNIZED through 23 observations"},
+        {"type": "commit", "ref": "69cb1d1"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.select.overlay-options",
+      "layer": 1, "kind": "procedure",
+      "title": "Dropdown and combobox options render in a detached overlay",
+      "channels": ["*"], "stages": ["*"], "widgets": ["mat-select", "combobox", "overlay"],
+      "procedure": [
+        "Open the owned trigger once, then look for the options in the open overlay panel rather than beside the trigger",
+        "Commit only on the owned option whose label exactly matches the approved value",
+        "Read the field back after the commit; the trigger then shows the selected value instead of its placeholder"
+      ],
+      "failure_signatures": ["The popup closes and the trigger still shows its placeholder", "Options are searched for inside the trigger subtree"],
+      "recovery": ["If the panel stays closed after one opener click, focus the combobox and press ArrowDown once, then inspect the popup state"],
+      "limitations": ["A click, an open panel or typed search text is never a selection"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "e907c246e0774412988a0a88830bbdbe", "channel": "rcs", "note": "Bot opener click left the combobox closed; keyboard open recovered"},
+        {"type": "commit", "ref": "55b14f8"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.select.searchable-options",
+      "layer": 1, "kind": "procedure",
+      "title": "Searchable option lists: search with the approved value, commit the exact option",
+      "channels": ["*"], "stages": ["*"], "widgets": ["combobox", "search", "chip-grid"],
+      "procedure": [
+        "Type the complete approved value into the owned search input of the open popup",
+        "Observe the narrowed options and commit the owned option whose label is exactly the approved value",
+        "Enter on an exact approved search value is allowed where a gallery submits searches with Enter"
+      ],
+      "failure_signatures": ["Several options contain the approved text as a substring", "The search narrows the list but no exact option is owned"],
+      "limitations": ["Substring, case-only and multiple-match states are rejected by the Observer"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "6a0bcbab10c24f3699b19190d2ca6233", "channel": "sms", "note": "search narrowed 1,160 options to 24 before the exact option"},
+        {"type": "commit", "ref": "0cfe83b", "note": "Enter on an exact approved search value allowed"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.select.trigger-cue-replaced",
+      "layer": 1, "kind": "defect_signature",
+      "title": "A selection replaces the placeholder cue that identified the trigger",
+      "channels": ["*"], "stages": ["*"], "widgets": ["combobox", "mat-select"],
+      "failure_codes": ["VALUE_NOT_VERIFIED", "CONTROL_UNRECOGNIZED"],
+      "failure_signatures": ["Before the commit the trigger is bound; after a correct owned-option click it is no longer recognized"],
+      "recovery": ["Recognition must retain the trigger bound before the commit; this is a code fix, not a Doer recovery"],
+      "audience": ["teacher"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "8f38db7323be4e3fa00ba9672d290ba4", "channel": "sms", "note": "include_audience trigger lost after selection"},
+        {"type": "commit", "ref": "55b14f8"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.chips.selected-chip-readback",
+      "layer": 1, "kind": "principle",
+      "title": "In a tag or chip grid the selected chip is the readback",
+      "channels": ["*"], "stages": ["*"], "widgets": ["chip-grid"],
+      "procedure": [
+        "Open the owned chip input, search the complete approved existing value and commit its exact existing option",
+        "Verify that exactly one chip with the exact approved label is shown",
+        "Keep a verified chip selected; a missing summary line alone is not a reason to select it again"
+      ],
+      "failure_signatures": ["The popup closes with zero selected chips", "An option row shows an add icon but the click lands on the row rather than its action"],
+      "limitations": ["Only existing options may be chosen; never create a new tag value"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "6a0bcbab10c24f3699b19190d2ca6233", "channel": "sms", "note": "selection dispatched; zero chips after the popup closed"},
+        {"type": "doc", "ref": "docs/sms-tag-resolution-2026-11-30.md"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.switch.unlabeled-nearby-heading",
+      "layer": 1, "kind": "principle",
+      "title": "Switches are often unnamed; their label is a nearby heading or text",
+      "channels": ["*"], "stages": ["*"], "widgets": ["switch", "toggle"],
+      "procedure": [
+        "Read the switch's checked state before acting; a switch already in the approved state needs no click",
+        "Associate an unnamed switch with the single nearby heading or label that names it",
+        "Click it only when its state differs from the approved state, then read it back"
+      ],
+      "failure_signatures": ["A heading names the setting but no switch is bound to the field"],
+      "limitations": ["When the nesting does not let recognition anchor exactly one switch, the field stays unrecognized: a recognizer fix, not more reads"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "commit", "ref": "2e4ba66", "note": "headings may anchor exactly one nearby switch"},
+        {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.radio.checked-state",
+      "layer": 1, "kind": "principle",
+      "title": "Radio options: read the checked state, select only if needed",
+      "channels": ["*"], "stages": ["*"], "widgets": ["radio"],
+      "procedure": ["Read which option is checked", "Click the owned approved option only when another option is checked", "Wait for its checked state before acting on controls that depend on it"],
+      "limitations": ["A dependent control can appear only after the radio state settles"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "strategy", "ref": "rcs:schedule-send-later-and-time", "channel": "rcs", "note": "Send later selected then verified before the calendar"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.calendar.parts-and-apply",
+      "layer": 1, "kind": "procedure",
+      "title": "Calendar and time pickers: drive each part, Apply once, verify the displayed value",
+      "channels": ["*"], "stages": ["*"], "widgets": ["calendar", "time-picker"],
+      "procedure": [
+        "Open the date field once and never click its trigger again while the calendar is open",
+        "Navigate to the approved month first; choose the day cell of the shown month, because adjacent-month cells repeat numbers",
+        "Set hour and minute (they may be select elements), then Apply once when every part matches",
+        "Verify the value the field displays after Apply; display formats vary (comma, seconds, day-first, trailing zone)"
+      ],
+      "failure_signatures": ["The day offered is an adjacent-month cell", "Apply is clicked before hour or minute match", "The calendar closed and the field shows a value in an unexpected format"],
+      "limitations": ["The calendar closing is not verification; only the read-back value counts"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "464952473127400cb9078f404692f38f", "channel": "sms", "note": "adjacent-month day and missing Apply"},
+        {"type": "run", "ref": "506134513f714166b778bc6dabc382a8", "channel": "sms", "note": "applied value rejected by a strict display format"},
+        {"type": "commit", "ref": "0e196f3"}, {"type": "commit", "ref": "a99d9fc"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.overlay.dismiss-ordinary-popups",
+      "layer": 1, "kind": "recovery",
+      "title": "Dismiss an ordinary application popup with its own close control or Escape",
+      "channels": ["*"], "stages": ["*"], "widgets": ["overlay", "dialog"],
+      "failure_codes": ["TARGET_OBSTRUCTED", "NEXT_STEP_OBSTRUCTED"],
+      "procedure": [
+        "Inspect the covering element first",
+        "Use the popup's own close control or press Escape; never click through it",
+        "Close an owned picker popup before a stage transition"
+      ],
+      "limitations": ["Never interact with authentication, security or challenge frames; they stop autonomous execution"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "run", "ref": "c009388e6777402cb592c402598e7819", "channel": "rcs", "note": "notification iframe covered Next Step"},
+        {"type": "commit", "ref": "8ff35f8"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.obstruction.passive-wait",
+      "layer": 1, "kind": "recovery",
+      "title": "A transient cover over the target: wait passively, then act on a fresh reading",
+      "channels": ["*"], "stages": ["*"], "widgets": ["overlay"],
+      "failure_codes": ["TARGET_OBSTRUCTED", "NEXT_STEP_OBSTRUCTED"],
+      "procedure": [
+        "A refusal for an obstructed target is pre-dispatch and safe to retry",
+        "Wait for the cover to disappear with a bounded wait, then observe and act on the fresh target"
+      ],
+      "failure_signatures": ["Hit testing finds application chrome or an animation layer over the target"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "f8d13c0", "note": "app-chrome obstruction refusals suggest waiting"}, {"type": "commit", "ref": "8ff35f8"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.scroll.containers-and-values",
+      "layer": 1, "kind": "principle",
+      "title": "Scroll the right container; scrolling never changes an applied value",
+      "channels": ["*"], "stages": ["*"], "widgets": ["scroll-container"],
+      "procedure": [
+        "Check page_scroll and scrollable containers to find content outside the viewport",
+        "Scroll the container that holds the hidden control rather than the page when the page cannot move"
+      ],
+      "failure_signatures": ["A scroll that moved nothing is repeated", "A verified value reads unverified after only a scroll"],
+      "limitations": ["A value that reads unverified after only scrolling points to a readback fault, not to a lost value"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [
+        {"type": "commit", "ref": "2e4ba66", "note": "schedule readiness keyed on position; a container scroll reset it"},
+        {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}
+      ],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.hover.concealed-controls",
+      "layer": 1, "kind": "procedure",
+      "title": "Hover reveals concealed card actions; a visible control is clicked, not hovered",
+      "channels": ["*"], "stages": ["*"], "widgets": ["card", "menu"],
+      "procedure": [
+        "Hover a card or row when observation reports concealed controls or a hover-painted action",
+        "When the menu control is already visible and owned, click it directly"
+      ],
+      "failure_signatures": ["Hovering an already visible menu button produced no change and exploration continued"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "eb174a557a05427d93edd0f793cc2310", "channel": "sms"}, {"type": "commit", "ref": "f8d13c0"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.sections.collapsed",
+      "layer": 1, "kind": "procedure",
+      "title": "Expand a collapsed owned section before looking for its controls",
+      "channels": ["*"], "stages": ["*"], "widgets": ["accordion", "advanced-section"],
+      "procedure": ["When a field's control is not listed but an owned section that can hold it is collapsed, expand that section first", "Then read the field's state; it may already be correct"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "strategy", "ref": "rcs:setup-ga-tracking-state", "channel": "rcs", "note": "Google Analytics tracking sits in a collapsed Advanced section"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.refs.freshness",
+      "layer": 1, "kind": "principle",
+      "title": "Browser references are valid only for the page state that issued them",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["BROWSER_REFERENCE_STALE", "BROWSER_REFERENCE_UNKNOWN", "FRESH_OBSERVED_REFERENCE_REQUIRED", "SHARED_REFERENCE_STALE"],
+      "procedure": ["After any page-changing action, use references from a fresh observation", "On a stale-reference refusal (nothing was dispatched), observe once and act on the new reference"],
+      "limitations": ["Never record a reference in knowledge or strategy; it expires with the browser"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "docs/MCP_CONTRACT.md"}, {"type": "run", "ref": "801a1bdeac13404eadb2052f4a6c5241", "channel": "rcs", "note": "stale-reference refusals recovered by re-observation"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.ownership.owned-targets",
+      "layer": 1, "kind": "principle",
+      "title": "Field writes go to owned targets; refusals name what is missing",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["TARGET_NOT_OWNED_BY_PAYLOAD_FIELD", "TARGET_NOT_VISIBLE"],
+      "procedure": ["Pass field= on every write aimed at a payload field and act on a ref listed in owned_targets", "Read target_conditions: they name the next action on an owned part (open, search, select, Apply)"],
+      "limitations": ["A pre-dispatch refusal changed nothing and is not a failed approach"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "359a769", "note": "owned targets carry a purpose and state conditions"}, {"type": "commit", "ref": "d6bc825"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.document.route-settling",
+      "layer": 1, "kind": "principle",
+      "title": "A fragment-only route update on the same document is settling, not navigation",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["BROWSER_DOCUMENT_CHANGED"],
+      "procedure": ["Treat a same-document route settle as application loading and wait for it", "Treat any other document change as a stop: owned references are gone"],
+      "limitations": ["A stop with nothing dispatched is retry-safe and is not an uncertain write"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "b24c7dc0757d4243a1486776053ad482", "channel": "sms"}, {"type": "commit", "ref": "d9c056e"}, {"type": "commit", "ref": "bdb4075"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.settle.async-rendering",
+      "layer": 1, "kind": "principle",
+      "title": "Let a newly opened stage settle before writing; waiting is bounded",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": ["After a transition, allow loading to clear and controls to stabilize before the first write", "Use browser_wait with a condition (text or a ref appearing, or settling) instead of repeated observations"],
+      "limitations": ["Identical readings while legitimately waiting are bounded; after the bound, report the predicate that never settled"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "strategy", "ref": "rcs:stage_notes.schedule", "channel": "rcs", "note": "allow the mode control to settle and loading to clear"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.verify.independent-readback",
+      "layer": 1, "kind": "principle",
+      "title": "Only an independent readback verifies a field",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": ["Count a field only when the Observer reports it verified (field_verified true or a stage readback)"],
+      "limitations": ["A click, typed search text, an open picker, a closed calendar or a model report is never verification", "Do not repeat a verification when a current readback already establishes the state and nothing has changed since"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "AGENTS.md"}, {"type": "commit", "ref": "d6bc825"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.icons.glyph-controls",
+      "layer": 1, "kind": "procedure",
+      "title": "Icon-only controls (search, filter, menu) are real controls",
+      "channels": ["*"], "stages": ["*"], "widgets": ["icon", "gallery"],
+      "procedure": ["Use icon_hint and icon candidates in observation to find an icon-only search or filter", "Click an owned icon control to reveal its input, then continue with the revealed input"],
+      "failure_signatures": ["An owned browse region lists search icon candidates that are never clicked"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "b685a35b452b4473b73b8b3073bca39a", "channel": "sms"}, {"type": "commit", "ref": "de6caeb"}, {"type": "commit", "ref": "2a46460"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.browse.owned-regions",
+      "layer": 1, "kind": "principle",
+      "title": "Inside an owned browse region the Doer may page, filter, search and open menus",
+      "channels": ["*"], "stages": ["*"], "widgets": ["gallery", "pagination"],
+      "procedure": ["Page, filter, hover, open menus and search with approved text inside the field's owned browse region", "Commit only on the exact owned commit target"],
+      "limitations": ["Browse actions never count as failed approaches; commits still need the exact owned target"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "30eb013e0e8f49fcba1e2cfb6787cf54", "channel": "sms"}, {"type": "commit", "ref": "d9c056e"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.approach.distinct-and-exhausted",
+      "layer": 1, "kind": "principle",
+      "title": "Change the method after an ineffective action; two failed dispatched approaches end the field",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["IDENTICAL_OPERATION_HAD_NO_EFFECT", "STUCK_AFTER_TWO_VALID_APPROACHES"],
+      "procedure": ["After an ineffective action, choose a genuinely different method: another part of the widget, keyboard instead of pointer, search then select, scroll an overlay"],
+      "limitations": ["Repeated reads, invalid arguments and pre-dispatch refusals are not approaches", "Two distinct dispatched approaches that fail on one field end the attempt as STUCK with their evidence"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "d6bc825"}, {"type": "doc", "ref": "AGENTS.md"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.write.uncertain-outcome",
+      "layer": 1, "kind": "principle",
+      "title": "A dispatched write with an unverified outcome is never retried",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["OUTCOME_UNVERIFIED", "DISPATCH_OUTCOME_UNVERIFIED"],
+      "procedure": ["Stop on an uncertain write and report it with its evidence"],
+      "limitations": ["Field readback and browser cleanup do not prove absence of persistence"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "AGENTS.md"}, {"type": "run", "ref": "9453a84fb2004e64860132bdc3e82603", "channel": "rcs", "note": "Apply committed while the Observer could not read it: uncertain"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "br.upload.unsupported",
+      "layer": 1, "kind": "capability_limit",
+      "title": "No file-upload capability is registered",
+      "channels": ["*"], "stages": ["*"], "widgets": ["file-input"],
+      "procedure": ["Do not try to drive a file chooser; report the field unresolved if an upload is required"],
+      "limitations": ["Campaign payloads use existing templates and lists, so no upload is in scope"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "docs/MCP_CONTRACT.md", "note": "registered capability catalog"}],
+      "source": "documentation"
+    },
+    {
+      "id": "br.readback.regression-after-reads",
+      "layer": 1, "kind": "defect_signature",
+      "title": "A verified value read unverified after only read-only operations",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE"],
+      "failure_signatures": ["Verified, then unverified, with only observe, inspect, scroll, wait or hover in between"],
+      "recovery": ["Proven when it re-verifies with no write in between; otherwise suspected. Either way the fix is in the readback, not in Doer guidance"],
+      "limitations": ["Other fields changing at the same time, or a route or document change, point to an application state change instead"],
+      "audience": ["teacher"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "schedule 4203 verified, 5665 unverified after a container scroll"}, {"type": "commit", "ref": "2e4ba66"}],
+      "source": "engineering_correction"
+    }
+  ]
+}

@@ -1150,8 +1150,18 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
             'authentication', 'authorization', 'browser'}:
         return
     if getattr(executor, 'generic_only', False):
+        from learning.evidence_ledger import build_ledger, field_outcomes, sms_spec
+
         # The procedural Teacher reads the sealed events directly; nothing it needs is pre-truncated.
-        captured = {'events': [row['agent_execution'] for row in trace.events if 'agent_execution' in row],
+        events = [row['agent_execution'] for row in trace.events if 'agent_execution' in row]
+        # The shared model-free ledger (the same one RCS and WhatsApp use): authoritative Observer field
+        # outcomes, attempted approaches, refusals, uncertain dispatches and deterministic findings.
+        spec = sms_spec()
+        final = executor.last_readbacks.get(stage) if isinstance(executor.last_readbacks.get(stage), dict) else None
+        ledger = build_ledger(events, spec, final_readback=final, capture_gaps=gaps,
+                              dispatch_uncertain=bool(failure.get('unsafe')) and executor.possible_persistence)
+        captured = {'events': events, 'ledger': ledger, 'field_outcomes': field_outcomes(events, **spec.kwargs()),
+                    'deterministic_findings': ledger['findings'],
                     'observations': observations, 'catalogs': dict(executor.model_catalogs),
                     'payload': {key: value for key, value in executor.payload.model_dump().items()
                                 if key not in {'create_url', 'tenant'}},

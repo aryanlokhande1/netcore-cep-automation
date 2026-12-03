@@ -1,0 +1,142 @@
+{
+  "layer": 3,
+  "description": "Shared campaign workflow knowledge for Setup, Audience, Content, Schedule and Preview, and the approval boundaries that apply to every channel.",
+  "entries": [
+    {
+      "id": "cw.stage.earliest-actionable-field",
+      "layer": 3, "kind": "principle",
+      "title": "Work on the earliest unverified field whose prerequisites are verified",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"],
+      "procedure": ["Leave verified fields unchanged", "Before acting on a field, read its prerequisites in the state; a field awaiting a prerequisite is not actionable yet"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "69cb1d1"}, {"type": "doc", "ref": "docs/AGENT_INTELLIGENCE_PLAN.md"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.field.already-correct",
+      "layer": 3, "kind": "principle",
+      "title": "A field already showing the approved value needs a readback, not a procedure",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"],
+      "procedure": ["Read the stage first; a field the Observer already verifies on arrival is complete", "A procedure that was not exercised says nothing about the field's verification"],
+      "failure_signatures": ["A preset, verified field is reported unverified because its procedure was not exercised"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "Audience exclusion preset and verified at the first readback"}, {"type": "commit", "ref": "69cb1d1"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.values.existing-only",
+      "layer": 3, "kind": "principle",
+      "title": "Choose existing tags, lists and templates only",
+      "channels": ["*"], "stages": ["setup", "audience", "content"],
+      "procedure": ["Select the exact existing option for the approved value"],
+      "limitations": ["Never create tags, lists or templates, edit templates or change unrelated account settings", "Payload values are fixed: a missing option is a stop with evidence, not a substitution"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "AGENTS.md"}],
+      "source": "documentation"
+    },
+    {
+      "id": "cw.audience.include-then-exclude",
+      "layer": 3, "kind": "procedure",
+      "title": "Audience: list type, include list, then exclusion",
+      "channels": ["*"], "stages": ["audience"],
+      "procedure": ["Select the list or segment type before the include list", "Enable exclusion before choosing the exclude list; it may already be enabled and chosen", "Close an owned popup before advancing"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "strategy", "ref": "rcs:audience-mode-and-include", "channel": "rcs"}, {"type": "run", "ref": "801a1bdeac13404eadb2052f4a6c5241", "channel": "rcs", "note": "exclusion already enabled and chosen"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.schedule.approved-time",
+      "layer": 3, "kind": "principle",
+      "title": "Schedule: Send later with the approved date and time in the tenant timezone",
+      "channels": ["*"], "stages": ["schedule"],
+      "procedure": ["Select Send later, then apply exactly the approved date and time", "Defaults the payload keeps (such as an expiry) are read back, never written"],
+      "limitations": ["An expired or past approved time is a stop: schedule renewal is a separately approved payload change"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "560187b"}, {"type": "doc", "ref": "docs/DECISIONS.md"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.transition.advance-when-verified",
+      "layer": 3, "kind": "procedure",
+      "title": "Advance a stage only with the advance tool once every field verifies",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"],
+      "procedure": ["When the state says ready_to_advance, close any open popup and call the advance tool immediately", "The advance tool verifies the destination stage; the next stage's first readback starts its work"],
+      "failure_signatures": ["Requests spent re-verifying a stage that is already complete"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "b9fa979", "note": "the Doer state names the advance once a stage verifies"}, {"type": "run", "ref": "c943cd34988a4e36868ec8b6f0311c04", "channel": "sms"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.preview.stop-boundary",
+      "layer": 3, "kind": "principle",
+      "title": "Stop at independently verified Preview",
+      "channels": ["*"], "stages": ["preview"],
+      "procedure": ["Preview is read-only: observe it and stop"],
+      "limitations": ["Never click Save and Publish, Publish, Activate or Send; never finally schedule", "Never use Save and Finish Later: it is outside the authorized scope"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "AGENTS.md"}],
+      "source": "documentation"
+    },
+    {
+      "id": "cw.persistence.claims",
+      "layer": 3, "kind": "principle",
+      "title": "Persistence-capable steps are claimed; uncertain ones are never replayed",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["DISPATCH_OUTCOME_UNVERIFIED", "UNCERTAIN_CAMPAIGN_PERSISTENCE"],
+      "procedure": ["Stop on an uncertain dispatch and leave reconciliation to a separately authorized workflow"],
+      "limitations": ["Picker preparation that is proven not to persist needs no claim; a field event with unverified server effects does"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "AGENTS.md"}, {"type": "doc", "ref": "docs/DECISIONS.md"}],
+      "source": "documentation"
+    },
+    {
+      "id": "cw.stuck.semantics",
+      "layer": 3, "kind": "principle",
+      "title": "What establishes STUCK for an unresolved field",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"],
+      "failure_codes": ["STUCK_AFTER_TWO_VALID_APPROACHES", "STUCK_REPEATED_READ_ONLY_WITHOUT_EVIDENCE", "STUCK_REQUIRED_CONTROL_UNRECOGNIZED"],
+      "procedure": ["Two distinct dispatched approaches that fail on one field establish STUCK", "Reads that add no new field evidence, beyond a small bound, end the attempt as retry-safe recognition STUCK", "When only unrecognized required controls remain after page-changing exploration, the stop names them"],
+      "limitations": ["Identical reads, pre-dispatch refusals and bounded settling are not failed approaches"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "2e4ba66"}, {"type": "doc", "ref": "docs/AGENT_INTELLIGENCE_PLAN.md"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.teacher.defect-not-strategy",
+      "layer": 3, "kind": "principle",
+      "title": "Implementation defects are code fixes, never Doer guidance",
+      "channels": ["*"], "stages": ["*"],
+      "failure_codes": ["CODE_FIX_REQUIRED", "OBSERVER_PREDICATE_OUTSIDE_CONTRACT", "VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE"],
+      "procedure": ["Classify a proven contract violation as CODE_FIX_REQUIRED and describe the component, predicate, evidence, expected behavior and correction", "Treat a suspected defect as evidence: teach only a supported, untried page-changing step, otherwise report it"],
+      "limitations": ["A controller blocking Doer startup is not a model reasoning failure"],
+      "audience": ["teacher"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "three implementation defects classified MODEL_STRATEGY"}, {"type": "doc", "ref": "AGENTS.md"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.teacher.exercise-vs-verification",
+      "layer": 3, "kind": "principle",
+      "title": "Not exercised is not unverified; Preview reached is not Preview verified",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": ["Use the Observer field outcomes as ground truth for verification", "Report Preview field verification separately from reaching the Preview route"],
+      "failure_signatures": ["A field with a final verified readback is reported unverified", "A heading-only Preview recognition gap is classified NO_CHANGE"],
+      "audience": ["teacher"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "e7f2a87bcb7b4e21a3f84a3bea3fafb0", "channel": "rcs"}, {"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "commit", "ref": "de8c44a"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "cw.teacher.keep-verified-procedures",
+      "layer": 3, "kind": "principle",
+      "title": "Keep verified procedures; replace only with failure evidence",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": ["A verified procedure stays unless failure evidence from its own exercise justifies replacing it", "A commit whose readback stayed unresolved does not make its procedure failed"],
+      "failure_signatures": ["A Teacher revision rewrote a working gallery procedure into generic observe and inspect advice"],
+      "audience": ["teacher"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "b9fa979"}, {"type": "commit", "ref": "3eb9b12"}, {"type": "run", "ref": "c943cd34988a4e36868ec8b6f0311c04", "channel": "sms"}],
+      "source": "engineering_correction"
+    }
+  ]
+}

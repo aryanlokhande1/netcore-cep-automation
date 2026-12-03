@@ -65,7 +65,9 @@ def test_an_observer_predicate_outside_the_channel_contract_is_a_confirmed_defec
     assert deterministic_findings(rcs, **ledger(RCS)) == []
 
 
-def test_a_verified_value_regressing_after_only_reads_is_confirmed_but_a_write_resets_the_span():
+def test_a_verified_value_regressing_after_only_reads_is_suspected_and_a_write_resets_the_span():
+    """Milestone 2 refinement: a regression after only reads is a suspected Observer fault (an asynchronous
+    application change is not excluded); only a re-verification with no write in between proves it."""
     events = [operation(1, 'dispatch', stage='schedule', field='schedule'),
               readback(2, 'schedule', send_later=True, schedule=True),
               operation(3, 'browser_dom', stage='schedule'),
@@ -73,9 +75,13 @@ def test_a_verified_value_regressing_after_only_reads_is_confirmed_but_a_write_r
               readback(5, 'schedule', send_later=True, schedule=True),
               readback(6, 'schedule', send_later=True, schedule=False)]
     findings = deterministic_findings(events, **ledger(WHATSAPP))
-    assert [(row['code'], row['field'], row['evidence_refs']) for row in findings] == [
-        ('VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE', 'schedule', ['r:2', 'r:6'])]
-    assert has_confirmed(findings)
+    assert [(row['code'], row['field'], row['evidence_refs'], row['confidence']) for row in findings] == [
+        ('VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE', 'schedule', ['r:2', 'r:6'], 'suspected')]
+    assert not has_confirmed(findings)
+    flicker = deterministic_findings(events + [readback(7, 'schedule', send_later=True, schedule=True)],
+                                     **ledger(WHATSAPP))
+    assert [(row['confidence'], row['evidence_refs']) for row in flicker] == [('proven', ['r:2', 'r:6', 'r:7'])]
+    assert has_confirmed(flicker)
     # A dispatch between verification and the unverified read may legitimately have changed the value.
     written = events[:5] + [operation(7, 'dispatch', stage='schedule', field='schedule')] + events[5:]
     assert deterministic_findings(written, **ledger(WHATSAPP)) == []
@@ -106,10 +112,11 @@ def test_retained_cefbef90_yields_the_three_missed_defects_and_a_verified_exclus
     events = json.loads((CEFBEF90 / 'agent-trace.json').read_bytes())['events']
     sealed = json.loads((CEFBEF90 / 'whatsapp-attempt-evidence.json').read_bytes())
     findings = deterministic_findings(events, final_readback=sealed['field_readback'], **ledger(WHATSAPP))
-    assert [(row['code'], row['field'], row['confirmed']) for row in findings] == [
-        ('OBSERVER_PREDICATE_OUTSIDE_CONTRACT', 'ttl', True),
-        ('VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE', 'schedule', True),
-        ('REQUIRED_CONTROL_UNRECOGNIZED_AT_STOP', 'contact_limit', False)]
+    # The schedule regression (4203 -> 5665) re-verified only after the dispatch at 5931: suspected, not proven.
+    assert [(row['code'], row['field'], row['confirmed'], row['confidence']) for row in findings] == [
+        ('OBSERVER_PREDICATE_OUTSIDE_CONTRACT', 'ttl', True, 'proven'),
+        ('VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE', 'schedule', False, 'suspected'),
+        ('REQUIRED_CONTROL_UNRECOGNIZED_AT_STOP', 'contact_limit', False, 'candidate')]
     outcomes = field_outcomes(events, **ledger(WHATSAPP))
     assert outcomes['audience']['exclude']['final'] is True and outcomes['audience']['exclude']['action_needed'] is False
 
@@ -160,7 +167,7 @@ def test_teacher_receives_citable_facts_and_a_confirmed_defect_forces_code_fix(t
     assert assessment['classification'] == 'CODE_FIX_REQUIRED'
     assert assessment['teacher_classification'] == 'MODEL_STRATEGY'
     assert [row['code'] for row in assessment['deterministic_findings'] if row['confirmed']] == [
-        'OBSERVER_PREDICATE_OUTSIDE_CONTRACT', 'VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE']
+        'OBSERVER_PREDICATE_OUTSIDE_CONTRACT']
 
 
 def test_doer_tool_usage_counts_channel_campaign_phases():

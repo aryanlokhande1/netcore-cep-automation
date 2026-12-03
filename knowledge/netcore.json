@@ -1,0 +1,139 @@
+{
+  "layer": 2,
+  "description": "Netcore application knowledge extracted from live executions and the engineering corrections they caused. Page structures differ by channel; entries name the channels they were observed on.",
+  "entries": [
+    {
+      "id": "nc.entry.fixed-create-route",
+      "layer": 2, "kind": "fact",
+      "title": "Campaign creation starts from the channel's fixed approved create route",
+      "channels": ["*"], "stages": ["entry", "setup"],
+      "procedure": ["Open the campaign once with the channel's entry tool; it navigates the owned tab to the fixed create route", "New SMS creation needs no Campaigns search or name-availability lookup"],
+      "limitations": ["An explicit Netcore duplicate-name rejection stops the attempt; a replacement name is never invented"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "docs/ARCHITECTURE.md"}, {"type": "doc", "ref": "AGENTS.md"}],
+      "source": "documentation"
+    },
+    {
+      "id": "nc.shell.regular-stages",
+      "layer": 2, "kind": "fact",
+      "title": "RCS and WhatsApp share one regular-campaign shell; SMS has its own",
+      "channels": ["*"], "stages": ["*"],
+      "procedure": ["RCS and WhatsApp: Setup, Audience, Content, Schedule, then Preview, with a header Next Step and Save and Preview", "SMS: the same stages; at Schedule the header PREVIEW sits beside FINISH LATER (never clicked) and is reached only through the stage-advance tool"],
+      "limitations": ["Never assume one channel's page structure on another; recognition is per channel"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "commit", "ref": "bdb4075"}, {"type": "commit", "ref": "a99d9fc"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.ui.angular-material-controls",
+      "layer": 2, "kind": "fact",
+      "title": "Netcore forms use Angular Material controls",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"], "widgets": ["mat-select", "chip-grid", "switch", "overlay"],
+      "procedure": ["Pickers are comboboxes whose options render in an overlay container", "Tag inputs are chip grids; an existing option row may carry an add icon", "Settings are switches whose label is often a nearby heading"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "docs/sms-tag-resolution-2026-11-30.md"}, {"type": "commit", "ref": "2e4ba66"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.popup.notification-cover",
+      "layer": 2, "kind": "recovery",
+      "title": "Notification frames and walkthrough popups can cover Next Step",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"], "widgets": ["overlay"],
+      "failure_codes": ["NEXT_STEP_OBSTRUCTED", "AUTONOMOUS_RECOVERY_EXHAUSTED"],
+      "procedure": ["The advance tool already waits a bounded time for a covering overlay to go", "If it still reports Next Step obstructed (nothing dispatched), inspect the cover, close an ordinary popup with its own control or Escape, or wait, then advance again"],
+      "limitations": ["Security and authentication frames are never touched", "The passive wait and retry is locally verified; its live repeat is not yet recorded"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "c009388e6777402cb592c402598e7819", "channel": "rcs"}, {"type": "commit", "ref": "8ff35f8"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.summary.panel-readback",
+      "layer": 2, "kind": "fact",
+      "title": "The stage Summary panel shows committed values",
+      "channels": ["rcs", "whatsapp", "sms"], "stages": ["setup", "schedule", "content"],
+      "procedure": ["Summary rows are read by row ownership; RCS Schedule Summary shows the applied schedule and the default TTL"],
+      "limitations": ["A missing Summary line alone is not a reason to re-select a verified value", "Some Summary labels assumed from other channels did not exist live"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "e7f2a87bcb7b4e21a3f84a3bea3fafb0", "channel": "rcs"}, {"type": "commit", "ref": "7d22175"}, {"type": "commit", "ref": "af09146"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.dropdown.dependent-options",
+      "layer": 2, "kind": "principle",
+      "title": "Dependent pickers load their options only after the parent value is applied",
+      "channels": ["*"], "stages": ["setup", "content"], "widgets": ["mat-select"],
+      "procedure": ["Complete and verify the parent field first, then open the dependent picker", "A dependent field may already show the approved value once the parent is applied: read it before acting"],
+      "failure_signatures": ["The dependent picker is opened before its parent verifies and shows no approved option"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "modules/sms/executor.py:FIELD_PREREQUISITES"}, {"type": "run", "ref": "37642105354d4ca085fe107af0414dea", "channel": "sms", "note": "sender id already correct after channel"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.schedule.no-timezone-control",
+      "layer": 2, "kind": "fact",
+      "title": "The SMS and RCS Schedule pages show no timezone control",
+      "channels": ["sms", "rcs"], "stages": ["schedule", "preview"], "fields": ["schedule_datetime", "schedule"],
+      "procedure": ["Apply the approved date and time in the tenant timezone; the timezone is verified at Preview"],
+      "failure_signatures": ["No Schedule targets are offered because discovery waits for a timezone control"],
+      "status": {"sms": "engineering_confirmed", "rcs": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "9a86e94611884385bd553b76630a11e8", "channel": "sms"}, {"type": "commit", "ref": "b4d4fdd"}, {"type": "commit", "ref": "7d22175"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.schedule.mode-settles",
+      "layer": 2, "kind": "procedure",
+      "title": "Schedule: let the send-mode control settle, select Send later, then the calendar",
+      "channels": ["*"], "stages": ["schedule"],
+      "procedure": ["After opening Schedule, wait until loading clears and the mode control is stable", "Select Send later only if it is not already selected, wait for its verified state, then open the calendar"],
+      "status": {"*": "engineering_confirmed", "rcs": "live_verified"},
+      "evidence": [{"type": "strategy", "ref": "rcs:stage_notes.schedule", "channel": "rcs"}, {"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.preview.identity-variants",
+      "layer": 2, "kind": "fact",
+      "title": "Preview pages differ by channel; reaching Preview is not verifying its values",
+      "channels": ["*"], "stages": ["preview"],
+      "procedure": ["SMS Preview: a Campaign details heading with the exact campaign name and one SAVE AND PUBLISH button that is never clicked", "RCS Preview: no heading; identified by the protected route, the final action, no Save and Preview and one exact Campaign name row"],
+      "limitations": ["Preview reached and Preview fields verified are separate outcomes", "Never click Save and Publish, Publish, Activate or Send"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "37642105354d4ca085fe107af0414dea", "channel": "sms"}, {"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "commit", "ref": "7d22175"}, {"type": "commit", "ref": "bdb4075"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.preview.unreadable-values",
+      "layer": 2, "kind": "capability_limit",
+      "title": "Preview label rows can be recognized while their values stay unreadable",
+      "channels": ["sms"], "stages": ["preview"],
+      "failure_codes": ["SMS_PREVIEW_READBACK_UNVERIFIED", "PREVIEW_FIELDS_UNVERIFIED"],
+      "failure_signatures": ["Preview recognized with 13 label rows but only 3 readable values"],
+      "recovery": ["This is an Observer readback limitation recorded per label; it needs a code fix, not another Doer action at Preview"],
+      "audience": ["teacher"],
+      "status": {"sms": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "b9d2165b4a2b4537a4b4545db9d990ac", "channel": "sms"}, {"type": "commit", "ref": "de8c44a"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.route.create-settling",
+      "layer": 2, "kind": "fact",
+      "title": "The create route settles within the same document while the form installs",
+      "channels": ["*"], "stages": ["entry", "setup"],
+      "failure_codes": ["COMMIT_GUARD_UNAVAILABLE", "BROWSER_DOCUMENT_CHANGED"],
+      "procedure": ["Wait for the Setup form to install before the first write; document identity, not the full URL, binds the write guard"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "8f90fac89e224a86a6582956fb38a07f", "channel": "whatsapp"}, {"type": "run", "ref": "b24c7dc0757d4243a1486776053ad482", "channel": "sms"}, {"type": "commit", "ref": "bdb4075"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "nc.transition.next-step-persists",
+      "layer": 2, "kind": "fact",
+      "title": "Next Step and Save and Preview can persist a draft",
+      "channels": ["*"], "stages": ["setup", "audience", "content", "schedule"],
+      "procedure": ["Advance only through the channel advance tool once every field of the stage verifies; it holds the persistence claim and verifies the destination"],
+      "limitations": ["A transition whose destination stays unverified is an uncertain write and is never replayed"],
+      "status": {"*": "engineering_confirmed"},
+      "evidence": [{"type": "doc", "ref": "docs/ARCHITECTURE.md"}, {"type": "run", "ref": "e7f2a87bcb7b4e21a3f84a3bea3fafb0", "channel": "rcs"}],
+      "source": "engineering_correction"
+    }
+  ]
+}

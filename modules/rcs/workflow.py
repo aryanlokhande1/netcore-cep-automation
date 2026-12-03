@@ -30,7 +30,7 @@ from deep_agents.evidence import tokens
 from deep_agents.models import openai_model
 from deep_agents.permissions import InferenceBudget, PermissionMiddleware, restrict_harness
 from deep_agents.teacher import create_teacher
-from learning.evidence_ledger import deterministic_findings, field_outcomes
+from learning.evidence_ledger import build_ledger, field_outcomes, spec_for_channel
 from modules.login.credentials import LocalCredentials
 from modules.login.autonomous import CampaignLaunchGrant
 from modules.rcs.channel_profile import RCS
@@ -667,15 +667,14 @@ class Attempt:
             events = [row['agent_execution'] for row in self.trace.events if 'agent_execution' in row]
             # Model-free facts for the Teacher: the Observer's final outcome per field and implementation
             # defects detectable from the contract (live cefbef90 hid three behind MODEL_STRATEGY).
-            ledger = {'readback_kind': self.channel.kind('stage_readback'),
-                      'stage_fields': {name: tuple(fields) for name, fields in self.channel.stages.items()},
-                      'operation_kind': self.channel.kind('browser_operation'),
-                      'observe_tools': (self.channel.tool('observe_rcs'),)}
+            spec = spec_for_channel(self.channel)
+            ledger = build_ledger(events, spec, final_readback=sealed.get('field_readback'),
+                                  capture_gaps=[self.channel.c('TERMINAL_IMAGE_NOT_SUPPLIED')],
+                                  dispatch_uncertain=bool(sealed.get('dispatch_uncertain')))
             captured = {
-                'events': events,
-                'field_outcomes': field_outcomes(events, **ledger),
-                'deterministic_findings': deterministic_findings(events, final_readback=sealed.get('field_readback'),
-                                                                 **ledger),
+                'events': events, 'ledger': ledger,
+                'field_outcomes': field_outcomes(events, **spec.kwargs()),
+                'deterministic_findings': ledger['findings'],
                 'observations': {'terminal': None, 'capture_gaps': [self.channel.c('TERMINAL_IMAGE_NOT_SUPPLIED')],
                                  stage: sealed.get('field_readback')},
                 'catalogs': {name: sealed.get('catalog') or {} for name in STAGES},

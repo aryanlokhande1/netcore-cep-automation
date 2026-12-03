@@ -1,0 +1,151 @@
+{
+  "layer": 4,
+  "description": "Channel facts and per-channel verification evidence. Executable channel procedures live in the existing skills/<channel>/ SKILL.md and working-strategy lineage; entries here link them by procedure id and never duplicate their steps.",
+  "entries": [
+    {
+      "id": "ch.sms.content-dependency-chain",
+      "layer": 4, "kind": "fact",
+      "title": "SMS Content fields form a dependency chain ending in the template",
+      "channels": ["sms"], "stages": ["content"], "fields": ["channel", "sender_id", "custom_domain", "template"],
+      "procedure": ["Apply channel first; sender id and custom domain follow it; the template needs all three verified", "Sender id has repeatedly shown the approved value as soon as channel was applied: read it before acting"],
+      "status": {"sms": "live_verified"},
+      "evidence": [{"type": "run", "ref": "37642105354d4ca085fe107af0414dea", "channel": "sms"}, {"type": "run", "ref": "b9d2165b4a2b4537a4b4545db9d990ac", "channel": "sms"}, {"type": "doc", "ref": "modules/sms/executor.py:FIELD_PREREQUISITES"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.sms.template-gallery",
+      "layer": 4, "kind": "procedure",
+      "title": "SMS template gallery: icon search, exact card, its menu, Use",
+      "channels": ["sms"], "stages": ["content"], "fields": ["template"], "widgets": ["gallery", "icon", "menu"],
+      "procedure": ["Follow the working-strategy procedure content-template-gallery-search", "Open the icon search once, fill the approved name, Enter, find the card with the exact name and ID, click its visible three-dot menu, then Use"],
+      "failure_signatures": ["The search glyph is clicked repeatedly and closes the input again", "The visible card menu is hovered instead of clicked"],
+      "limitations": ["The selected-template summary binds name and ID within the smallest Change Template block"],
+      "procedure_ids": ["content-template-gallery-search"],
+      "status": {"sms": "live_verified"},
+      "evidence": [{"type": "run", "ref": "9a86e94611884385bd553b76630a11e8", "channel": "sms"}, {"type": "run", "ref": "464952473127400cb9078f404692f38f", "channel": "sms"}, {"type": "run", "ref": "506134513f714166b778bc6dabc382a8", "channel": "sms"}, {"type": "commit", "ref": "b9fa979"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.sms.schedule-calendar",
+      "layer": 4, "kind": "fact",
+      "title": "SMS Schedule: date field, calendar parts and Apply are owned targets",
+      "channels": ["sms"], "stages": ["schedule"], "fields": ["send_type", "schedule_datetime"], "widgets": ["calendar"],
+      "procedure": ["Select Send later, open the date field once, choose the approved day of the shown month, set hour and minute selects, Apply, then read the displayed value"],
+      "limitations": ["The timezone is not shown at Schedule; Preview verifies it"],
+      "status": {"sms": "live_verified"},
+      "evidence": [{"type": "run", "ref": "b9d2165b4a2b4537a4b4545db9d990ac", "channel": "sms", "note": "Schedule verified and Preview reached"}, {"type": "commit", "ref": "0e196f3"}, {"type": "commit", "ref": "a99d9fc"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.rcs.ttl-retained-default",
+      "layer": 4, "kind": "fact",
+      "title": "RCS TTL is a retained default: read, never written",
+      "channels": ["rcs"], "stages": ["schedule"], "fields": ["ttl"],
+      "procedure": ["Read the default TTL back from the labeled Summary row after the schedule is applied; it must equal the value read at Schedule readiness"],
+      "limitations": ["An unreadable or changed TTL fails closed before Save and Preview", "TTL belongs to RCS only; it is not a WhatsApp or SMS field"],
+      "status": {"rcs": "live_verified"},
+      "evidence": [{"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "commit", "ref": "af09146"}, {"type": "commit", "ref": "7d22175"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "ch.rcs.bot-keyboard-open",
+      "layer": 4, "kind": "recovery",
+      "title": "RCS Bot picker that stays closed after a click opens with the keyboard",
+      "channels": ["rcs"], "stages": ["setup"], "fields": ["bot_name"], "widgets": ["mat-select"],
+      "procedure": ["When the Bot opener click leaves the exact combobox closed, use keyboard_open once, verify the owned popup and unchanged selection, search the approved bot name, then select and verify it"],
+      "status": {"rcs": "live_verified"},
+      "evidence": [{"type": "run", "ref": "e907c246e0774412988a0a88830bbdbe", "channel": "rcs"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.whatsapp.waba-business-number",
+      "layer": 4, "kind": "fact",
+      "title": "WhatsApp Business number depends on the WABA; the WABA may already be selected",
+      "channels": ["whatsapp"], "stages": ["setup"], "fields": ["waba", "business_number"],
+      "procedure": ["Read the WABA first: with a single account it already shows the approved value", "Open the Business number picker only after the WABA verifies"],
+      "status": {"whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp", "note": "WABA verified on arrival; Business number picker verified at 1193"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.whatsapp.frequency-cap-contact-limit",
+      "layer": 4, "kind": "fact",
+      "title": "WhatsApp Schedule: Frequency cap and Contact limit are switches beside headings",
+      "channels": ["whatsapp"], "stages": ["schedule"], "fields": ["frequency_cap", "contact_limit"], "widgets": ["switch"],
+      "procedure": ["Read each switch state first; the Frequency cap showed its approved state without interaction", "Contact limit is a heading beside an unlabeled switch"],
+      "limitations": ["Contact limit recognition was corrected in code but has not yet been verified live"],
+      "status": {"whatsapp": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}, {"type": "commit", "ref": "2e4ba66"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "ch.whatsapp.no-ttl",
+      "layer": 4, "kind": "defect_signature",
+      "title": "A TTL predicate on WhatsApp Schedule is an Observer contract leak",
+      "channels": ["whatsapp"], "stages": ["schedule"],
+      "failure_codes": ["OBSERVER_PREDICATE_OUTSIDE_CONTRACT"],
+      "failure_signatures": ["Every WhatsApp Schedule readback carries ttl false"],
+      "recovery": ["Code fix: gate TTL predicates on the channel's TTL capability (done in 2e4ba66)"],
+      "audience": ["teacher"],
+      "status": {"whatsapp": "engineering_confirmed"},
+      "evidence": [{"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}, {"type": "commit", "ref": "2e4ba66"}],
+      "source": "engineering_correction"
+    },
+    {
+      "id": "ch.procedure.campaign-name-fill",
+      "layer": 4, "kind": "procedure",
+      "title": "Campaign name: fill the owned textbox with the complete approved name",
+      "channels": ["sms", "rcs", "whatsapp"], "stages": ["setup"], "fields": ["campaign_name"],
+      "procedure": ["Follow working-strategy procedure setup-campaign-name-fill"],
+      "procedure_ids": ["setup-campaign-name-fill"],
+      "status": {"sms": "live_verified", "rcs": "live_verified", "whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "c943cd34988a4e36868ec8b6f0311c04", "channel": "sms"}, {"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.procedure.tag-owned-option",
+      "layer": 4, "kind": "procedure",
+      "title": "Tags: open the owned chip input, search, commit the exact existing option",
+      "channels": ["sms", "rcs", "whatsapp"], "stages": ["setup"], "fields": ["tag", "tags"], "widgets": ["chip-grid"],
+      "procedure": ["Follow working-strategy procedure setup-tag-owned-option"],
+      "procedure_ids": ["setup-tag-owned-option"],
+      "status": {"sms": "live_verified", "rcs": "live_verified", "whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "9a86e94611884385bd553b76630a11e8", "channel": "sms"}, {"type": "run", "ref": "801a1bdeac13404eadb2052f4a6c5241", "channel": "rcs"}, {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.procedure.audience-include",
+      "layer": 4, "kind": "procedure",
+      "title": "Audience include list through its owned picker",
+      "channels": ["sms", "rcs", "whatsapp"], "stages": ["audience"], "fields": ["include_audience", "include"],
+      "procedure": ["Follow working-strategy procedure audience-mode-and-include"],
+      "procedure_ids": ["audience-mode-and-include"],
+      "status": {"sms": "live_verified", "rcs": "live_verified", "whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "c943cd34988a4e36868ec8b6f0311c04", "channel": "sms"}, {"type": "run", "ref": "9453a84fb2004e64860132bdc3e82603", "channel": "rcs"}, {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.procedure.template-owned-picker",
+      "layer": 4, "kind": "procedure",
+      "title": "RCS and WhatsApp template through its owned picker",
+      "channels": ["rcs", "whatsapp"], "stages": ["content"], "fields": ["template_name"],
+      "procedure": ["Follow working-strategy procedure content-template-owned-picker; the message preview must be populated"],
+      "limitations": ["SMS selects its template through the gallery, not this picker"],
+      "procedure_ids": ["content-template-owned-picker"],
+      "status": {"rcs": "live_verified", "whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}],
+      "source": "observer"
+    },
+    {
+      "id": "ch.procedure.schedule-send-later-and-time",
+      "layer": 4, "kind": "procedure",
+      "title": "RCS and WhatsApp Schedule: Send later and the approved time through the calendar",
+      "channels": ["rcs", "whatsapp"], "stages": ["schedule"], "fields": ["schedule", "send_later"],
+      "procedure": ["Follow working-strategy procedure schedule-send-later-and-time"],
+      "procedure_ids": ["schedule-send-later-and-time"],
+      "status": {"rcs": "live_verified", "whatsapp": "live_verified"},
+      "evidence": [{"type": "run", "ref": "801a1bdeac13404eadb2052f4a6c5241", "channel": "rcs"}, {"type": "run", "ref": "36ddb6c21fb24ffba51289ff9c581c11", "channel": "rcs"}, {"type": "run", "ref": "cefbef90db1f4f0a8ad291379bef385d", "channel": "whatsapp"}],
+      "source": "observer"
+    }
+  ]
+}
