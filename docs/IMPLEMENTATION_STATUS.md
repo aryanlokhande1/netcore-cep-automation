@@ -1,5 +1,54 @@
 # Implementation status
 
+## Live-run corrections, 3 December 2026 (locally verified; no live retest)
+
+- **WhatsApp startup (run `8f90fac8`, attempt `98916649`).** `WHATSAPP_COMMIT_GUARD_UNAVAILABLE` came from `CampaignTools.guard_writes`. It compared the full protected-document tuple, including the URL, before and after guard installation. The WhatsApp create route has no fragment (RCS's ends in `#setup`), and its URL settled within the same document while the guard was being installed. Both coherence events show generation 1 and document generation 2, and no top-level navigation occurred between them, so only the URL differed. The check now compares the document identity (target, session, generations, frame, loader). `protect()` still re-validates the approved route, and a different document still fails closed.
+  - No field mutation occurred: there were no claims, no dispatch, and empty readback.
+  - Doer tool trace events now carry public tool names.
+- **RCS Preview (run `36ddb6c2`).** Recognition was heading-only. The live `campaign/campaign/preview?channel&id` page names no heading and has no "Campaign details" text, so Preview was never visible. The run ended as a destination and dispatch uncertainty instead of reaching Preview.
+  - Preview identity no longer requires a named heading. When none exists, it requires all of: the Observer-protected preview route, the final action, no Save and Preview, and exactly one "Campaign name" row equal to the approved name.
+  - Include and Google Analytics were not displayed on that Preview, so each keeps its stage readback. The displayed "Time to live:" label had no readable value, so TTL still fails closed. The expected outcome is `RCS_PREVIEW_FIELDS_UNVERIFIED` until the TTL row's value is captured.
+- **SMS Preview (run `b9d2165b`).** The Preview was recognized and 13 label rows were found, but only 3 values could be read, so every displayed field was unmatched. No Preview structure was retained to show the nesting. The Observer now:
+  - records why each fixed label was or was not read (`pair_diagnostics`);
+  - records `sms_preview_outcome` with Preview reached, fields unverified and persistence uncertain until reconciled;
+  - captures the destination.
+
+  Matching rules are unchanged.
+
+## WhatsApp migrated to the shared continuous runtime, 2 December 2026
+
+Implemented and locally checked only. No live run and no provider inference took place.
+
+- **Architecture.** WhatsApp now runs on the RCS continuous runtime (`modules/rcs`), which is the Netcore regular-campaign shell and was originally built from WhatsApp's own recognition helpers. There is no third parallel stack. A `RegularChannel` profile (`modules/rcs/channel_profile.py`) supplies everything channel-specific:
+  - fields and labels, route, approved values and prerequisites;
+  - Preview requirements;
+  - the result-code prefix (`channel.c`), the trace namespace (`channel.kind`) and the public tool names (`channel.public`);
+  - state, the learning lineage, the contract, the grant and the stable skill.
+
+  RCS is the default profile and an identity mapping, so its codes, tools, events and files are unchanged.
+- **WhatsApp binding:**
+  - `modules/whatsapp/campaign_contract.py`: fields, route, Preview routes, exact payload grant.
+  - `campaign_channel.py`: `ChannelContract`, Doer prompt, `WHATSAPP` profile.
+  - `campaign_learning.py`: `LearningChannel` with an isolated lineage under `.runtime-state/whatsapp/strategies/generic`.
+  - `campaign_workflow.py`: state under `.runtime-state/whatsapp/campaign`.
+  - Stable skill and seed in `skills/whatsapp/campaign/`.
+  - CLI `whatsapp-campaign` and launcher `scripts/run-whatsapp-campaign.ps1`.
+- **Doer tools.** `open_whatsapp_campaign`, `observe_whatsapp` (DOM or accessibility), `advance_whatsapp`, and the shared generic `browser_*` capabilities. The RCS composed shortcuts, visual and pointer tools and TTL are not advertised. Unsupported combinations are rejected at the schema boundary, for example `approach=visual` or `focus`.
+- **Recognition evidence.**
+  - Setup comes from live WhatsApp `d51093cd386243ee8599067d80e55fc6`: campaign-name input, WABA and Business number `mat-select`, tag combobox, GA switch. The Setup identity uses the campaign name only, because the live WABA control exposed no label.
+  - Audience, Content and Schedule use the RCS live-verified shell labels. This includes the exclusion switch, so the WhatsApp payload approves `exclude_enabled: true` with its exclude list.
+  - The Frequency cap and Contact limit labels come from the WhatsApp contract vocabulary and are **unverified live**.
+  - Preview admits `whatsapp_campaign/preview` and Netcore's shared `email_campaign/preview?channel,id` page (SMS live `37642105`). Rows are scoped to the `Campaign details` heading ancestor that shows the exact campaign name. The campaign name is required; every other displayed value must match; an undisplayed value keeps its earlier stage readback.
+- **Common Preview rule (all channels on this runtime, including RCS).** An Observer-identified Preview whose displayed values do not all verify now ends as `<CHANNEL>_PREVIEW_FIELDS_UNVERIFIED`. The owner is `observer`, the outcome is not an uncertain write, and the capture is recorded. Before this change it ended as `DESTINATION_READBACK_UNVERIFIED`. Evidence records `preview_reached` separately from `preview_field_verification`. Save & Publish has no capability, and the commit guard blocks it. A production publish needs separate human approval outside this workflow.
+- **Payload.** `credentials/whatsapp-campaign-payload.json` (private), SHA-256 `c8980aaadc38eef6e634f166579c029f705c0118da5b2b31c4076abc7e455481`. It carries the values of `whatsapp-v2-payload.json` unchanged, in the shared structure, with the schedule renewed to 2026-12-04 16:00 Asia/Kolkata. **This needs operator approval before a live run.** No legacy V2 claim exists for `test_campaign`.
+- **Learning.** Seed `whatsapp-generic-seed-v1` (SHA `304af590...`) was adapted from the RCS seed, which was itself SMS-derived. It adds procedures for Business number after WABA, Frequency cap and Contact limit. All procedures are `untested` for WhatsApp. The shared Teacher reviews after cleanup, and the next Doer loads the latest validated version.
+- **Legacy.** The page-by-page WhatsApp graphs (`modules/whatsapp/workflow.py`) and the V2 `skills/whatsapp/SKILL.md` remain only for their separately authorized diagnostic and draft routes.
+- **Verification.**
+  - `tests/test_whatsapp_campaign_channel.py`: 9 tests, including the WhatsApp surface on a live-shaped Setup and the shared Preview page in actual local Chromium.
+  - RCS suites, including Chromium fixtures: no new failure identities.
+  - Full suite: 105 failed, the same identities as HEAD. Two exceptions: the grant test was updated for the intentional WhatsApp channel, and one flaky Login Chromium identity flipped.
+  - WhatsApp and RCS `--check-only` both pass.
+
 ## Live-evidence corrections: SMS Preview recognizer, RCS Schedule Summary/timezone, Teacher evidence, 2 December 2026
 
 Locally checked only (real local Chromium on the live-captured structures). No live run, no provider inference.

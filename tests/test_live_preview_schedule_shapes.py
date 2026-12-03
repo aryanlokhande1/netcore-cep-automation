@@ -176,7 +176,12 @@ async def test_sms_live_shaped_preview_is_recognized_and_values_verified(local_b
     # A label whose value is not in its own row is displayed and unreadable: fails closed.
     unreadable = sms_preview(payload).replace('<span>Sender ID:</span><span>' + payload.sender_id + '</span>',
                                               '<span>Sender ID:</span><span>Custom domain:</span>')
-    assert not verified_stage({**(await read(unreadable)), 'prior_verified_fields': prior})
+    shared = await read(unreadable)
+    assert not verified_stage({**shared, 'prior_verified_fields': prior})
+    # The Observer records why each fixed label was (not) read; no page text other than contract labels leaves.
+    reasons = {d['label']: d['reason'] for d in shared['shape']['pair_diagnostics']}
+    assert reasons['sender id'] == 'NEXT_IS_LABEL' and reasons['campaign name'] == 'READ'
+    assert all(d['reason'] == 'READ' for d in good['shape']['pair_diagnostics'] if d['label'] != 'tags')
     assert task.mutation_count == 0
 
 
@@ -201,3 +206,50 @@ async def test_rcs_failed_schedule_predicates_are_sealed_once_and_reach_the_teac
     started = {'kind': 'rcs_campaign_doer_invoked', 'id': 's'}
     rows, _ = generic_campaign_evidence([started, {**events[0], 'id': 'p'}], 20000, channel=CHANNEL)
     assert any(row.get('action') == 'schedule_readback_predicates' for row in rows)
+
+
+# ----- RCS Preview: live 36ddb6c2 (protected campaign/campaign/preview?channel&id; unnamed section headings, ------
+# no "Campaign details" text). Row nesting below is an assumption; the capture retained accessibility order only.
+
+def rcs_preview(values, *, name=None, final=True, save_and_preview=False):
+    row = lambda label, value: f'<div><span>{label}</span><span>{value}</span></div>'
+    bar = ('<div><button></button>' + ('<button>SAVE &amp; PUBLISH</button>' if final else '')
+           + ('<button>Save and Preview</button>' if save_and_preview else '') + '</div>')
+    card = lambda title, body: f'<div><h4><i></i></h4><button aria-expanded="true" disabled>EDIT</button><p>{title}</p>{body}</div>'
+    return ('<div>' + bar
+            + card('Content', row('Campaign name:', name or values['campaign_name']) + row('Bot name:', values['bot_name'])
+                   + f'<div><span>Tags:</span><div role="listbox"><button role="option">{values["tags"]}</button></div></div>')
+            + card('Audience', f'<div><span>Exclude list/segment:</span><span>{values["exclude"]}</span></div>')
+            + card('Schedule', '<p>Send later</p><div><span>Time to live:</span></div>')
+            + '</div>')
+
+
+@pytest.mark.asyncio
+async def test_rcs_headingless_live_preview_is_reached_and_field_verification_is_separate(local_browser):
+    from modules.rcs.channel_profile import RCS
+
+    values = contract.approved_values(json.loads(contract.PAYLOAD_FILE.read_bytes()))
+
+    async def facts(markup):
+        await local_browser.page.evaluate('(html=>{document.body.innerHTML=html})(' + json.dumps(markup) + ')')
+        # The settings Observer.sample builds for the preview stage of this channel.
+        settings = {'stage': 'preview', 'fields': RCS.stage_fields['preview'], 'values': values, 'picker': None,
+                    'setup_anchor': list(RCS.setup_anchor), 'summary_labels': dict(RCS.summary_labels),
+                    'preview_headings': list(RCS.preview_headings), 'ttl': RCS.ttl,
+                    'preview_optional': list(RCS.preview_optional), 'preview_name_scope': RCS.preview_name_scope}
+        return await local_browser.page.evaluate(SURFACE.replace('SETTINGS', json.dumps(settings)))
+
+    obs = observer()
+    obs.channel, obs.payload = RCS, {'schedule': {'timezone': 'Asia/Kolkata'}}
+    good = await facts(rcs_preview(values))
+    assert good['visible_stage'] is True
+    verdict = obs.preview(good, SCHEDULED)
+    # Preview reached; displayed values verify; the unreadable TTL keeps Preview fields unverified (fail closed).
+    assert verdict['visible'] and verdict['fields']['campaign_name'] and verdict['fields']['bot_name']
+    assert verdict['fields']['exclude'] and {'include', 'google_analytics_tracking'} <= set(verdict['not_displayed_at_preview'])
+    assert 'ttl' in verdict['unverified_fields'] and not {'campaign_name', 'bot_name', 'exclude'} & set(verdict['unverified_fields'])
+    assert verdict['fields']['ttl'] is False and verdict['preview_verified'] is False
+    # Identity still needs the exact name, the final action and no Save and Preview.
+    assert (await facts(rcs_preview(values, name='other_campaign')))['visible_stage'] is False
+    assert (await facts(rcs_preview(values, final=False)))['visible_stage'] is False
+    assert (await facts(rcs_preview(values, save_and_preview=True)))['visible_stage'] is False

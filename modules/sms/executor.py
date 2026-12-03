@@ -168,11 +168,13 @@ SURFACE = r'''(config => {
      const next = nodes[i+1];
      let row = next && !isLabel(next.value) ? n.owner : null;
      while (row && !row.contains(next.owner)) row = row.parentElement;
-     const own = !!row && labelOwners.filter(o=>row.contains(o)).length===1;
-     pairs.push({label:n.owner, key:previewKey(n.value), value:own ? next.value : null});
+     const rowLabels = row ? labelOwners.filter(o=>row.contains(o)).length : null;
+     const own = !!row && rowLabels===1;
+     pairs.push({label:n.owner, key:previewKey(n.value), value:own ? next.value : null, row_labels:rowLabels,
+                 reason:!next ? 'NO_FOLLOWING_TEXT' : isLabel(next.value) ? 'NEXT_IS_LABEL' : own ? 'READ' : 'SHARED_CONTAINER'});
    });
    for (const n of [...document.querySelectorAll('dt')].filter(visible))
-     pairs.push({label:n, key:previewKey(text(n)),
+     pairs.push({label:n, key:previewKey(text(n)), row_labels:null, reason:'DT_DD',
                  value:n.nextElementSibling?.matches('dd') && visible(n.nextElementSibling) ? text(n.nextElementSibling) : null});
    return pairs;
  })();
@@ -226,7 +228,11 @@ SURFACE = r'''(config => {
      ownedScope ? 'STAGE_CONTAINER' : null,
    ready_state:document.readyState,
    ...(title==='preview' ? {details_headings:detailsHeadings.length, final_actions:finalActions.length,
-     label_pairs:previewPairs.length, readable_pairs:previewPairs.filter(p=>p.value!==null).length} : {})};
+     label_pairs:previewPairs.length, readable_pairs:previewPairs.filter(p=>p.value!==null).length,
+     // Why each Preview label was or was not read. Only fixed contract labels leave the page; others are 'other'.
+     pair_diagnostics:previewPairs.slice(0,40).map(p=>({
+       label:Object.values(config.preview_labels||{}).flat().includes(p.key) ? p.key : 'other',
+       reason:p.reason, row_labels:p.row_labels}))} : {})};
  const buttons = (root, names, transition=false) => unique([...root.querySelectorAll('button,input[type=button],[role=button]')]
    .filter(n=>enabled(n) && !n.closest('a,[formaction]') &&
      (transition || n.type !== 'submit' || !n.form) &&
@@ -3696,6 +3702,17 @@ class SMSExecutor:
             raise V2Stop('SMS_DESTINATION_STAGE_UNVERIFIED', owner='observer', unsafe=True)
         if self.stage == 'preview':
             if not verified_stage(arrived):
+                # Shared distinction: Preview reached (identified by the Observer) is not Preview fields verified,
+                # and neither proves what persisted. The claim stays unsettled for reconciliation.
+                preview = arrived.get('preview', {})
+                self.browser.trace.agent_event('sms_preview_outcome', role='observer', stage='preview',
+                    preview_reached=True, preview_fields_verified=False, persistence='UNCERTAIN_UNTIL_RECONCILED',
+                    unmatched_displayed=sorted(key for key, state in preview.items()
+                                               if isinstance(state, dict) and state.get('displayed') and not state.get('matched')),
+                    not_displayed=sorted(key for key, state in preview.items()
+                                         if isinstance(state, dict) and not state.get('displayed')),
+                    pair_diagnostics=arrived.get('shape', {}).get('pair_diagnostics'))
+                await self.capture_unrecognized_destination()
                 raise V2Stop('SMS_PREVIEW_READBACK_UNVERIFIED', owner='observer', unsafe=True)
             self.last_verified_stage = self.stage
         else:
