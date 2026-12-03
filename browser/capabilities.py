@@ -550,6 +550,7 @@ class BrowserCapabilities:
         self.history = []  # compact per-call progress ledger: what was tried and what it changed
         self.tried = {}  # (stage, page digest) -> tool names used on that page state
         self.no_evidence = {'epoch': None, 'count': 0}  # identical read-only results since the last progress
+        self.evidence_seen = OrderedDict()  # observation content (page digest, rows without refs, ownership) -> number
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -695,12 +696,17 @@ class BrowserCapabilities:
         if self.no_evidence['count'] < NO_EVIDENCE_LIMIT:
             return
         unresolved = sorted(name for name, ok in verified.items() if ok is not True)
+        status = self.field_status() or {}
+        # When every unresolved field has no recognized control, rereading cannot help and the cause is control
+        # recognition (live cefbef90: Contact limit), not the Doer's reading: say so with a distinct outcome.
+        unrecognized = bool(unresolved) and all(status.get(name) == 'CONTROL_UNRECOGNIZED' for name in unresolved)
+        reason = 'REQUIRED_CONTROL_UNRECOGNIZED' if unrecognized else 'REPEATED_READ_ONLY_WITHOUT_EVIDENCE'
         self.browser.trace.agent_event('browser_approaches_exhausted', role='observer', stage=stage,
-                                       status='STUCK', reason='REPEATED_READ_ONLY_WITHOUT_EVIDENCE',
+                                       status='STUCK', reason=reason,
                                        dispatch_status='NOT_DISPATCHED', repeated_results=self.no_evidence['count'],
-                                       unresolved_fields=unresolved, recent_calls=self.history[-NO_EVIDENCE_LIMIT:],
-                                       verified_fields=verified)
-        raise V2Stop(self.code('STUCK_REPEATED_READ_ONLY_WITHOUT_EVIDENCE'), owner='recognition')
+                                       unresolved_fields=unresolved, field_status=status or None,
+                                       recent_calls=self.history[-NO_EVIDENCE_LIMIT:], verified_fields=verified)
+        raise V2Stop(self.code('STUCK_' + reason), owner='recognition')
 
     def untried(self, digest):
         """Exploration tools not yet used on this exact page state (a hint, never an instruction)."""
@@ -991,7 +997,33 @@ class BrowserCapabilities:
         status = self.field_status()
         if status:
             result['field_status'] = status
+        # Evidence novelty: the same content (rows without refs, ownership, conditions, gaps and field status on
+        # the same page) reached through another query, mode or scope adds no evidence. It counts toward the
+        # read-only bound like an identical observation, and its refs from the earlier observation stay current.
+        content = hashlib.sha256(json.dumps(
+            [self.channel.stage, result.get('digest') or fingerprint, mode,
+             [{name: value for name, value in item.items() if name != 'ref'} for item in elements],
+             [{name: value for name, value in row.items() if name != 'ref'} for row in owned],
+             (ownership or {}).get('pending'), (ownership or {}).get('gaps'), status],
+            sort_keys=True, default=str).encode()).hexdigest()
+        earlier = self.evidence_seen.get(content)
+        if earlier is not None:
+            self.note_call('browser_observe', result.get('digest'), mode=mode, query=bool(query), within=bool(within),
+                           outcome='unchanged')
+            self.event('browser_observe', mode=mode, query=bool(query), within=bool(within), unchanged=True,
+                       same_evidence_as_observation=earlier, digest=result.get('digest'), ok=True)
+            return {'ok': True, 'mode': mode, 'unchanged': True, 'same_evidence_as_observation': earlier,
+                    **({'owned_targets': owned} if ownership is not None else {}),
+                    **({'target_conditions': ownership['pending']} if (ownership or {}).get('pending') else {}),
+                    'stage': self.channel.stage, 'verified_fields': result['verified_fields'],
+                    **({'field_status': status} if status else {}),
+                    'note': ('This read returned the same evidence as an earlier observation of this unchanged page '
+                             '(another query, mode or scope does not change that); its refs are still current. '
+                             'Act on a current ref, change the page, or use a different evidence source.')}
         self.observation_count += 1
+        self.evidence_seen[content] = self.observation_count
+        while len(self.evidence_seen) > 64:
+            self.evidence_seen.popitem(last=False)
         self.note_call('browser_observe', result.get('digest'), mode=mode, query=bool(query), within=bool(within),
                        elements=len(elements), outcome='observed')
         untried = self.untried(result.get('digest'))
