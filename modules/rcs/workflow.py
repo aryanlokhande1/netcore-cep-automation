@@ -32,14 +32,10 @@ from deep_agents.permissions import InferenceBudget, PermissionMiddleware, restr
 from deep_agents.teacher import create_teacher
 from modules.login.credentials import LocalCredentials
 from modules.login.autonomous import CampaignLaunchGrant
-from modules.rcs.contract import (
-    APPROVED_DIGEST, SCHEDULE_RENEWAL_FROM,
-    FIELDS, PAYLOAD_FILE, ROUTE, STAGES, STAGE_FIELDS, TENANT, load_payload, schedule_time, tenant_route,
-)
+from modules.rcs.channel_profile import RCS
+from modules.rcs.contract import FIELDS, STAGE_FIELDS, STAGES, TENANT, schedule_time, tenant_route  # FIELDS: legacy RCS review
 from modules.rcs.skill import BASELINE, RECOVERY, STAGE_TARGETS, export_preview_strategy, guidance_text, install, journal, load, sha
-from modules.rcs import learning as rcs_learning
-from modules.rcs.channel_contract import RCS_CONTRACT, contract_values
-from modules.rcs.tools import CampaignTools, PREDISPATCH_TRANSITION_FAILURES
+from modules.rcs.tools import CampaignTools, predispatch_transition_failure
 from modules.whatsapp.contract import V2Stop
 from modules.whatsapp.unattended import claim_write
 from modules.sms.workflow import phase2_provider_usage as request_usage
@@ -85,6 +81,7 @@ class Diagnosis(BaseModel):
 class CampaignCompletion(AgentMiddleware):
     def __init__(self, executor, client):
         self.executor = executor
+        self.channel = executor.channel
         self.client = client
         self.ready_announced = set()
         self.fallback_used = set()
@@ -97,16 +94,16 @@ class CampaignCompletion(AgentMiddleware):
         current = tools.execution_state()
         stage = current['stage']
         last_advance = next((event for event in reversed(tools.events)
-                             if event['stage'] == stage and event['action'] == 'advance_rcs'), None)
-        safe_to_rebind = last_advance is None or last_advance.get('code') in PREDISPATCH_TRANSITION_FAILURES
+                             if event['stage'] == stage and event['action'] == self.channel.tool('advance_rcs')), None)
+        safe_to_rebind = last_advance is None or predispatch_transition_failure(last_advance.get('code'), self.channel)
         if (current['ready_to_advance'] and stage in self.ready_announced and stage not in self.fallback_used
                 and safe_to_rebind and not any(event['stage'] == stage and event['action'] == 'transition_dispatch'
                                                for event in tools.events)):
             self.fallback_used.add(stage)
             tools.operation_source = 'progression_fallback'
             try:
-                tools.event('progression_fallback', operation='advance_rcs')
-                result = await self.client.read('advance_rcs', {})
+                tools.event('progression_fallback', operation=self.channel.tool('advance_rcs'))
+                result = await self.client.read(self.channel.tool('advance_rcs'), {})
                 if result.get('terminal'):
                     return {'jump_to': 'end'}
             finally:
@@ -130,8 +127,9 @@ class CampaignCompletion(AgentMiddleware):
         state = self.executor.execution_state()
         if state['ready_to_advance']:
             self.ready_announced.add(state['stage'])
-        context = HumanMessage(content='Authoritative current state: ' + json.dumps(state, separators=(',', ':'))
-            + '. Follow the recommended executable action. When it is advance_rcs, invoke it immediately. '
+        context = HumanMessage(content='Authoritative current state: ' + json.dumps(self.channel.public(state), separators=(',', ':'))
+            + '. Follow the recommended executable action. When it is ' + self.channel.tool('advance_rcs')
+            + ', invoke it immediately. '
               'Skip every verified field. If transition_recovery_exhausted is true, inspect only a distinct, '
               'relevant recovery or report the failed predicate.')
         return await handler(request.override(messages=([human] if human else []) + [context, *paired]))
@@ -157,7 +155,7 @@ def historical_login_receipt(record):
 LEARNING_RETRY_STOPS = {'RCS_SCHEDULE_REPEATED_REJECTED_CALL', 'RCS_AUTONOMOUS_RECOVERY_EXHAUSTED'}
 
 
-def iteration_retry_blockers(report, *, autonomous, independent):
+def iteration_retry_blockers(report, *, autonomous, independent, channel=RCS):
     """Why another fresh iteration may not follow (empty: eligible). SMS learning-loop semantics:
     a retry needs a safe, cleaned-up, verified-Login stop and a validated Teacher-authored revision of
     the exact strategy this attempt loaded; verified Preview may repeat for graduation evidence."""
@@ -165,7 +163,7 @@ def iteration_retry_blockers(report, *, autonomous, independent):
 
     if report.get('cleanup') != 'CLOSED_AND_PROFILE_REMOVED':
         return ['OWNED_BROWSER_CLEANUP_UNCONFIRMED']
-    if report.get('status') == 'RCS_PREVIEW_VERIFIED':
+    if report.get('status') == channel.c('PREVIEW_VERIFIED'):
         return []
     failure = report.get('failure') or {}
     review = report.get('teacher_review') or {}
@@ -186,14 +184,14 @@ def iteration_retry_blockers(report, *, autonomous, independent):
     return [reason for reason, failed in conditions.items() if failed]
 
 
-def can_repeat_iteration(report, *, autonomous, independent):
-    return not iteration_retry_blockers(report, autonomous=autonomous, independent=independent)
+def can_repeat_iteration(report, *, autonomous, independent, channel=RCS):
+    return not iteration_retry_blockers(report, autonomous=autonomous, independent=independent, channel=channel)
 
 
-def recorded_budget_stop(record):
+def recorded_budget_stop(record, channel=RCS):
     failure = record.get('failure') or {}
     run_id = record.get('run_id') or ''
-    if (record.get('status') != 'RCS_DOER_INTERRUPTED' or failure.get('owner') != 'unknown'
+    if (record.get('status') != channel.c('DOER_INTERRUPTED') or failure.get('owner') != 'unknown'
             or record.get('dispatch_uncertain') is not False or record.get('task_doer_invoked') is not True
             or not historical_login_receipt(record) or len(run_id) != 32
             or any(character not in '0123456789abcdef' for character in run_id)):
@@ -202,17 +200,17 @@ def recorded_budget_stop(record):
     try:
         with path.open(encoding='utf-8') as log:
             return any(event.get('run_id') == run_id and event.get('kind') == 'model_boundary_rejected'
-                       and event.get('role') == 'doer' and event.get('phase') == 'rcs_campaign'
+                       and event.get('role') == 'doer' and event.get('phase') == channel.kind('campaign')
                        and event.get('code') == 'TOTAL_TOKEN_BUDGET_EXHAUSTED'
                        for event in map(json.loads, log))
     except (OSError, ValueError):
         return False
 
 
-def recorded_initial_handoff_decline(record, captured):
+def recorded_initial_handoff_decline(record, captured, channel=RCS):
     """Isolate a closed, declined initial Setup handoff; never make it retry-safe."""
     failure = record.get('failure') or {}
-    if (record.get('status') != 'RCS_OPERATOR_STOP' or failure.get('code') != 'RCS_OPERATOR_STOP'
+    if (record.get('status') != channel.c('OPERATOR_STOP') or failure.get('code') != channel.c('OPERATOR_STOP')
             or failure.get('owner') != 'authorization' or failure.get('terminal') is not True
             or failure.get('retry_safe') is not False or record.get('dispatch_uncertain') is not False
             or record.get('login_verification') != 'OPERATOR_CONFIRMED'
@@ -224,14 +222,14 @@ def recorded_initial_handoff_decline(record, captured):
     events = captured.get('events') or []
     handoffs = [event for event in events if event.get('action') == 'transition_operator_handoff']
     if (readback.get('stage') != 'setup' or readback.get('visible') is not True
-            or not all(readback.get('fields', {}).get(field) is True for field in STAGE_FIELDS['setup'])
+            or not all(readback.get('fields', {}).get(field) is True for field in channel.stage_fields['setup'])
             or 'MISMATCH' in readback.get('summary_status', {}).values()
             or len(handoffs) != 1 or handoffs[0].get('stage') != 'setup'
             or handoffs[0].get('dispatch_status') != 'NOT_DISPATCHED'
             or any(event.get('action') in ('transition_dispatch', 'transition_verified', 'failed_predicate') for event in events)
-            or not events or events[-1].get('action') != 'advance_rcs'
+            or not events or events[-1].get('action') != channel.tool('advance_rcs')
             or events[-1].get('stage') != 'setup' or events[-1].get('ok') is not False
-            or events[-1].get('code') != 'RCS_OPERATOR_STOP'):
+            or events[-1].get('code') != channel.c('OPERATOR_STOP')):
         return False
     run_id = record['run_id']  # Validated by the sealed-evidence eligibility boundary.
     directory = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id)
@@ -263,29 +261,29 @@ def contained_uncertainty(captured):
     return bool(causes) and not any(CONTAINMENT_LOSS.search(code) for code in causes)
 
 
-def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, independent=False):
-    payload, digest = load_payload(payload_path, digest)
+def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, independent=False, channel=RCS):
+    payload, digest = channel.load_payload(payload_path, digest)
     send = schedule_time(payload, now)
     if not 1 <= len(ids) <= 3 or len(set(ids)) != len(ids) or any(value.version != 4 for value in ids):
-        raise ConfigurationError('Supply one to three distinct version-4 RCS attempt UUIDs')
+        raise ConfigurationError(f'Supply one to three distinct version-4 {channel.name} attempt UUIDs')
     for value in ids:
-        if (STATE / 'attempts' / str(value) / 'reserved.json').exists():
-            raise ConfigurationError('RCS attempt UUID already reserved')
-    lock = STATE / 'locks' / (payload['campaign_name'] + '.lock')
+        if (channel.state / 'attempts' / str(value) / 'reserved.json').exists():
+            raise ConfigurationError(f'{channel.name} attempt UUID already reserved')
+    lock = channel.state / 'locks' / (payload['campaign_name'] + '.lock')
     if lock.exists() and lock != owned_lock:
-        raise ConfigurationError('RCS same-name execution is already locked')
-    for claim in (STATE / 'attempts').glob('*/claim.json'):
+        raise ConfigurationError(f'{channel.name} same-name execution is already locked')
+    for claim in (channel.state / 'attempts').glob('*/claim.json'):
         metadata = json.loads(claim.read_bytes())
         if metadata.get('campaign_name') != payload['campaign_name']:
             continue
         result = claim.with_name('outcome.json')
         if not result.is_file():
-            raise ConfigurationError('Prior RCS claim requires independent reconciliation')
+            raise ConfigurationError(f'Prior {channel.name} claim requires independent reconciliation')
         record = json.loads(result.read_bytes())
         cleanup_confirmed = record.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
         historical_digest = metadata.get('payload_sha256')
-        renewed_grant = (independent and digest == APPROVED_DIGEST
-                         and historical_digest in SCHEDULE_RENEWAL_FROM)
+        renewed_grant = (independent and digest == channel.approved_digest
+                         and historical_digest in channel.renewal_from)
         same_grant = (historical_digest == record.get('payload_sha256')
                       and (historical_digest == digest or renewed_grant)
                       and metadata.get('run_id') == record.get('run_id')
@@ -293,20 +291,20 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
                       and record.get('persistence_claim') is True)
         ended_safely = not record.get('dispatch_uncertain') and (
             (record.get('failure') or {}).get('retry_safe') is True
-            or independent and same_grant and cleanup_confirmed and recorded_budget_stop(record))
+            or independent and same_grant and cleanup_confirmed and recorded_budget_stop(record, channel))
         retained_uncertainty = False
         failure = record.get('failure') or {}
         isolated_uncertainty = record.get('dispatch_uncertain') is True and failure.get('owner') == 'uncertain_write'
         stopped_defect = (record.get('dispatch_uncertain') is False and failure.get('owner') == 'executor'
                           and failure.get('code') == 'CODE_FIX_REQUIRED')
-        stopped_operator = (record.get('status') == 'RCS_OPERATOR_STOP'
+        stopped_operator = (record.get('status') == channel.c('OPERATOR_STOP')
                             and record.get('dispatch_uncertain') is False and failure.get('owner') == 'authorization')
         evidence_intact = False
         declined_handoff = False
         if independent and same_grant and cleanup_confirmed and (isolated_uncertainty or stopped_defect or renewed_grant or stopped_operator):
             run_id = record.get('run_id') or ''
             if len(run_id) == 32 and all(character in '0123456789abcdef' for character in run_id):
-                evidence = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id) / 'rcs-attempt-evidence.json'
+                evidence = ROOT / 'outputs' / 'human-assisted' / ('login-whatsapp-' + run_id) / channel.evidence_file
                 if evidence.is_file():
                     raw = evidence.read_bytes()
                     try:
@@ -317,24 +315,27 @@ def prerequisites(payload_path, digest, ids, *, now=None, owned_lock=None, indep
                                        and captured.get('payload_sha256') == historical_digest
                                        and captured.get('attempt_id') == claim.parent.name)
                     declined_handoff = (stopped_operator and evidence_intact
-                                        and recorded_initial_handoff_decline(record, captured))
+                                        and recorded_initial_handoff_decline(record, captured, channel))
                 retained_uncertainty = evidence_intact and (
                     isolated_uncertainty and contained_uncertainty(captured) or stopped_defect)
         accepted_independent = (independent and same_grant and (ended_safely or retained_uncertainty or declined_handoff)
                                 and (not renewed_grant or evidence_intact))
         if (not cleanup_confirmed or not same_grant or renewed_grant and not evidence_intact
-                or not (record.get('status') == 'RCS_PREVIEW_VERIFIED' or accepted_independent)):
-            raise ConfigurationError('Prior RCS claim requires independent reconciliation')
+                or not (record.get('status') == channel.c('PREVIEW_VERIFIED') or accepted_independent)):
+            raise ConfigurationError(f'Prior {channel.name} claim requires independent reconciliation')
     return payload, digest, send, lock
 
 
 class Attempt:
-    def __init__(self, payload, digest, attempt_id, number):
+    channel = RCS
+
+    def __init__(self, payload, digest, attempt_id, number, channel=RCS):
+        self.channel = channel
         self.payload = payload
         self.digest = digest
         self.attempt_id = str(attempt_id)
         self.number = number
-        self.root = STATE / 'attempts' / self.attempt_id
+        self.root = channel.state / 'attempts' / self.attempt_id
         self.browser = None
         self.claimed = False
         self.tools = None
@@ -345,7 +346,7 @@ class Attempt:
         if not self.claimed:
             claim_write(self.root / 'claim.json', {'attempt_id': self.attempt_id, 'payload_sha256': self.digest,
                         'campaign_name': self.payload['campaign_name'], 'run_id': self.browser.trace.run_id},
-                        'RCS_PERSISTENCE_ALREADY_CLAIMED')
+                        self.channel.c('PERSISTENCE_ALREADY_CLAIMED'))
             self.claimed = True
 
     async def __call__(self, browser, binding, directory, *, settings, **_):
@@ -362,55 +363,56 @@ class Attempt:
             evidence['authorization_source'] = 'EXACT_LAUNCH_GRANT'
         if (not tenant_route(await browser.page.url()) or browser.login_submissions != 1
                 or browser.config.headless or not browser.config.incognito):
-            raise V2Stop('RCS_LOGIN_SESSION_SCOPE_UNVERIFIED', owner='authorization', unsafe=True)
+            raise V2Stop(self.channel.c('LOGIN_SESSION_SCOPE_UNVERIFIED'), owner='authorization', unsafe=True)
         schedule_time(self.payload)
         # Stable SKILL.md from the historical RCS store; the working strategy from the shared engine's
         # isolated RCS lineage (seeded with SMS-derived procedures that stay untested for RCS).
-        self.skill = load()[0]
-        self.strategy = rcs_learning.load_generic_strategy()
+        self.skill = self.channel.load_skill()
+        self.strategy = self.channel.learning.load_generic_strategy()
         if self.required_recovery_digest is not None and self.strategy.digest != self.required_recovery_digest:
-            raise V2Stop('RCS_BLOCKER_RECOVERY_STRATEGY_CHANGED', owner='authorization')
+            raise V2Stop(self.channel.c('BLOCKER_RECOVERY_STRATEGY_CHANGED'), owner='authorization')
         for name, snapshot in (('SKILL.md', self.skill), ('strategy.md', self.strategy)):
             self.directory.joinpath('loaded-' + name).write_bytes(snapshot.content.encode('utf-8'))
         evidence['skill_sha256'] = self.skill.digest
         evidence['strategy_sha256'] = self.strategy.digest
         evidence['strategy_version'] = self.strategy.metadata['version']
-        rcs_learning.record_loaded(self.strategy, trace)
+        self.channel.learning.record_loaded(self.strategy, trace)
         await binding.require_current(browser)
         try:
             page, campaign_binding = await create_protected_tab(browser, explicit_context=True)
         except TabProtectionError as error:
             raise V2Stop(error.code, owner='browser', unsafe=True) from error
         if not binding.same_owning_session(browser.guard):
-            raise V2Stop('RCS_CONFIRMED_DASHBOARD_UNAVAILABLE', owner='browser', unsafe=True)
+            raise V2Stop(self.channel.c('CONFIRMED_DASHBOARD_UNAVAILABLE'), owner='browser', unsafe=True)
         browser.page = page
-        self.tools = tools = CampaignTools(browser, campaign_binding, self.payload, self.claim, dashboard=binding)
+        self.tools = tools = CampaignTools(browser, campaign_binding, self.payload, self.claim, dashboard=binding,
+                                           channel=self.channel)
         from browser.capabilities import BrowserCapabilities
 
         tools.capabilities = BrowserCapabilities(browser, tools)
         tools.autonomous_mode = grant is not None
         tools.launch_grant = grant
         tools.loaded_strategy = self.strategy.metadata
-        if 'bot_name recovery. Live-observed' in self.strategy.content:
+        if self.channel.slug == 'rcs' and 'bot_name recovery. Live-observed' in self.strategy.content:
             tools.learned_bot_strategy = evidence['strategy_version']
         evidence['tab_binding'] = {'same_context': True, 'dashboard_retained': True, 'active_campaign_tab': True}
         trace.strategy_version = self.strategy.digest
-        evidence_path = str(rcs_learning.generic_root() / 'active.json')
-        trace.agent_event('rcs_strategy_loaded', role='doer', version=evidence['strategy_version'],
+        evidence_path = str(self.channel.learning.generic_root() / 'active.json')
+        trace.agent_event(self.channel.kind('strategy_loaded'), role='doer', version=evidence['strategy_version'],
                           sha256=self.strategy.digest, path=evidence_path)
         operations = frozenset(tool.name for tool in tools.registered_tools())
         usage_start = self.doer_usage_start = len(trace.model_diagnostics)
-        trace.agent_phase = 'rcs_campaign'
+        trace.agent_phase = self.channel.kind('campaign')
         budget = InferenceBudget(max_requests=DOER_REQUESTS, max_input_tokens=DOER_INPUT_TOKENS,
                                  max_output_tokens=DOER_OUTPUT_TOKENS, reconcile_reported_usage=True)
         model = openai_model('doer', settings, trace, budget, max_output_tokens=1536)
         restrict_harness(model)
-        config = {'configurable': {'thread_id': trace.run_id + '-rcs'}, 'recursion_limit': 600}
-        prompt = (
+        config = {'configurable': {'thread_id': trace.run_id + '-' + self.channel.slug}, 'recursion_limit': 600}
+        prompt = self.channel.doer_prompt(self) if self.channel.doer_prompt else (
             'You are the autonomous RCS Campaign Doer. One continuous session takes the approved campaign from the '
             'verified Netcore dashboard to the independently verified Preview screen. The payload defines WHAT to '
             'achieve; you decide HOW using the browser tools. An independent Observer verifies results.\n\n'
-            + RCS_CONTRACT.render(contract_values(self.payload)) + '\n\n'
+            + self.channel.contract.render(self.channel.contract_values(self.payload)) + '\n\n'
             'Working method:\n'
             '- Start with open_rcs_campaign once. observe_rcs reports the stage and which payload fields currently '
             'verify. Work on the earliest unverified field whose prerequisites are verified.\n'
@@ -444,14 +446,14 @@ class Attempt:
             prompt += '\nPrevious independent attempt blocker: ' + json.dumps(self.previous_blocker)
             prompt += '. Use a different supported recovery if that blocker recurs.'
         doer_started = monotonic()
-        trace.agent_event('rcs_campaign_doer_invoked', role='controller', strategy_sha256=self.strategy.digest,
+        trace.agent_event(self.channel.kind('campaign_doer_invoked'), role='controller', strategy_sha256=self.strategy.digest,
                           strategy_version=evidence['strategy_version'])
         try:
             async with tools.observer_scope() as observer:
                 tools.observer_client = observer
                 async with open_step(tools, StepTools('doer', tools.mcp_scope_stage, operations), task_doer=True) as client:
-                    available = client.agent_tools(operations - {'observe_rcs'}, image_content=False)
-                    available += client.agent_tools({'observe_rcs'}, image_content=True)
+                    available = client.agent_tools(operations - {self.channel.tool('observe_rcs')}, image_content=False)
+                    available += client.agent_tools({self.channel.tool('observe_rcs')}, image_content=True)
                     evidence['catalog'] = {name: {'description': tool.description, 'schema': tool.inputSchema}
                                            for name, tool in client.tools.items()}
                     allowed = {tool.name for tool in available}
@@ -459,11 +461,11 @@ class Attempt:
                     agent = create_deep_agent(model=model, tools=available, backend=StateBackend(),
                                                subagents=[], middleware=[CampaignCompletion(tools, client), middleware],
                                                checkpointer=InMemorySaver(),
-                                               name='rcs_campaign_doer', system_prompt=prompt)
+                                               name=self.channel.kind('campaign_doer'), system_prompt=prompt)
                     evidence['task_doer_invoked'] = True
-                    print('[CAMPAIGN DOER] Started continuous RCS campaign', flush=True)
+                    print(f'[CAMPAIGN DOER] Started continuous {self.channel.name} campaign', flush=True)
                     with tracing_context(enabled=False):
-                        await agent.ainvoke({'messages': [HumanMessage(content='Start the approved RCS campaign.')]}, config)
+                        await agent.ainvoke({'messages': [HumanMessage(content=f'Start the approved {self.channel.name} campaign.')]}, config)
                         if not tools.preview_verified and not tools.stop and not tools.pending:
                             await agent.ainvoke({'messages': [HumanMessage(content=(
                                 'Continue this same campaign only if a distinct supported approach remains. '
@@ -476,15 +478,15 @@ class Attempt:
                 if budget_stop:
                     tools.stop = {'code': str(error), 'owner': 'doer', 'terminal': False, 'retry_safe': True}
                 else:
-                    tools.stop = {'code': 'CODE_FIX_REQUIRED' if is_defect else 'RCS_DOER_INTERRUPTED',
+                    tools.stop = {'code': 'CODE_FIX_REQUIRED' if is_defect else self.channel.c('DOER_INTERRUPTED'),
                                   'owner': 'executor' if is_defect else 'unknown',
                                   'terminal': True, 'retry_safe': False}
         failure = tools.stop if not tools.preview_verified else None
         if not tools.preview_verified and failure is None:
-            failure = {'code': 'RCS_DISPATCH_OUTCOME_UNVERIFIED' if tools.pending else 'RCS_PREVIEW_UNREACHED',
+            failure = {'code': self.channel.c('DISPATCH_OUTCOME_UNVERIFIED') if tools.pending else self.channel.c('PREVIEW_UNREACHED'),
                        'owner': 'uncertain_write' if tools.pending else 'unknown',
                        'retry_safe': not tools.pending}
-        evidence.update(status='RCS_PREVIEW_VERIFIED' if tools.preview_verified else failure['code'],
+        evidence.update(status=self.channel.c('PREVIEW_VERIFIED') if tools.preview_verified else failure['code'],
                         failure=failure, last_verified_step=tools.stage_progress or evidence['last_verified_step'],
                         field_readback=tools.observer.last, verified_stages=tools.verified_stages,
                         last_recoverable_failure=next((
@@ -492,7 +494,7 @@ class Attempt:
                              'arguments': event.get('arguments', {})} for event in reversed(tools.events)
                             if event.get('ok') is False and event.get('code')
                             and ('field' in event.get('arguments', {}) or
-                                 event['action'] == 'advance_rcs' and event['code'] in PREDISPATCH_TRANSITION_FAILURES)
+                                 event['action'] == self.channel.tool('advance_rcs') and predispatch_transition_failure(event['code'], self.channel))
                         ), None),
                         persistence_claim=self.claimed, dispatch_uncertain=tools.pending,
                         task_doer_usage=request_usage(trace, usage_start, role='doer'),
@@ -501,11 +503,13 @@ class Attempt:
                             if event['action'] == 'picker_open_verified' and event.get('approach') == 'keyboard_open'}),
                         applied_working_strategy=tools.applied_working_strategy,
                         operator_assisted=tools.operator_assisted,
+                        preview_reached=tools.preview_reached is not None,
+                        preview_field_verification=tools.preview_reached,
                         progression=[{'stage': event['stage'], 'destination': event['destination'],
                                       'source': event['dispatch_source']} for event in tools.events
                                      if event['action'] == 'transition_dispatch'])
         try:
-            evidence['guidance_application'] = rcs_learning.record_application(self.strategy, trace)
+            evidence['guidance_application'] = self.channel.learning.record_application(self.strategy, trace)
         except (OSError, ValueError) as error:
             evidence['guidance_application'] = {'error': type(error).__name__}
         try:
@@ -518,19 +522,19 @@ class Attempt:
     def seal(self):
         image_digest = None
         if self.tools.last_image_bytes:
-            self.directory.joinpath('rcs-redacted.png').write_bytes(self.tools.last_image_bytes)
+            self.directory.joinpath(self.channel.slug + '-redacted.png').write_bytes(self.tools.last_image_bytes)
             image_digest = sha(self.tools.last_image_bytes)
         self.sealed = json.dumps({**self.evidence, 'events': self.tools.events,
             'stable_skill': self.skill.content, 'working_strategy': self.strategy.content,
             'document_coherence': self.tools.observer.coherence,
             'screenshot_sha256': image_digest}, indent=2).encode('utf-8')
-        self.directory.joinpath('rcs-attempt-evidence.json').write_bytes(self.sealed)
+        self.directory.joinpath(self.channel.evidence_file).write_bytes(self.sealed)
         self.evidence['attempt_evidence_sha256'] = sha(self.sealed)
 
     def prior_transition(self, stage):
         if stage not in STAGES[:-1]:
             return None
-        for path in (STATE / 'attempts').glob('*/outcome.json'):
+        for path in (channel.state / 'attempts').glob('*/outcome.json'):
             try:
                 outcome = json.loads(path.read_bytes())
             except (OSError, ValueError):
@@ -539,7 +543,7 @@ class Attempt:
             if (outcome.get('run_id') != self.trace.run_id and outcome.get('payload_sha256') == self.digest
                     and outcome.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
                     and isinstance(proof, dict)
-                    and all(proof.get('fields', {}).get(field) is True for field in STAGE_FIELDS[stage])):
+                    and all(proof.get('fields', {}).get(field) is True for field in self.channel.stage_fields[stage])):
                 return {'run_id': outcome['run_id'], 'source_stage': stage,
                         'destination': STAGES[STAGES.index(stage) + 1], 'proof': 'saved verified_stages receipt'}
         return None
@@ -561,23 +565,23 @@ class Attempt:
                              if event['action'] == 'readback'), {})
         failures = [event for event in reversed(stage_events)
                     if event.get('ok') is False and event['action'] in sealed['catalog'] and event.get('code')
-                    not in ('RCS_OBSERVATION_UNCHANGED', 'RCS_REPEAT_REQUIRES_DISTINCT_APPROACH')]
+                    not in (self.channel.c('OBSERVATION_UNCHANGED'), self.channel.c('REPEAT_REQUIRES_DISTINCT_APPROACH'))]
         ready = next((event for event in reversed(stage_events) if self.cited_ready_readback(event)), None)
-        terminal_tool = next((event for event in failures if event['action'] == 'advance_rcs'), None) if ready else None
+        terminal_tool = next((event for event in failures if event['action'] == self.channel.tool('advance_rcs')), None) if ready else None
         # A later diagnostic failure must not replace the field operation that
         # actually prevented progress. Rejected calls remain separately visible.
         field_failure = next((event for event in failures
-                              if event['action'] in ('set_rcs_field', 'rcs_picker')
-                              and event.get('arguments', {}).get('field') in FIELDS), None)
+                              if event['action'] in (self.channel.tool('set_rcs_field'), self.channel.tool('rcs_picker'))
+                              and event.get('arguments', {}).get('field') in self.channel.fields), None)
         terminal_tool = (terminal_tool or field_failure or next(iter(failures), None)) if failure else None
         transition_events = [event for event in stage_events if event['action'].startswith('transition_')]
-        if awaiting_destination or (terminal_tool and terminal_tool['action'] == 'advance_rcs') or (
+        if awaiting_destination or (terminal_tool and terminal_tool['action'] == self.channel.tool('advance_rcs')) or (
                 stage != 'preview' and transition_events and failure.get('owner') == 'uncertain_write'):
-            operation = 'advance_rcs'
+            operation = self.channel.tool('advance_rcs')
         else:
             operation = (terminal_tool or {}).get('action')
         predicate = next((event for event in reversed(transition_events) if event.get('ok') is False), None)
-        if operation != 'advance_rcs':
+        if operation != self.channel.tool('advance_rcs'):
             predicate = next((event for event in reversed(stage_events)
                               if stage == 'schedule' and event['action'] in (
                                   'schedule_send_later_readback_timeout', 'failed_predicate')
@@ -593,9 +597,9 @@ class Attempt:
                    'failure_ref': (terminal_tool or {}).get('id'), 'predicate_ref': (predicate or {}).get('id'),
                    'pending_dispatch_ref': last_transition['id'] if awaiting_destination else None,
                    'dispatch_status': 'UNCERTAIN' if sealed.get('dispatch_uncertain') else
-                       'NOT_DISPATCHED' if operation == 'advance_rcs' and not any(
+                       'NOT_DISPATCHED' if operation == self.channel.tool('advance_rcs') and not any(
                            event['action'] == 'transition_dispatch' for event in stage_events) else
-                       'DISPATCHED' if operation == 'advance_rcs' else
+                       'DISPATCHED' if operation == self.channel.tool('advance_rcs') else
                        (terminal_tool or {}).get('dispatch_status'),
                    'verified_fields': [field for field, value in readback.get('fields', {}).items() if value is True],
                    'last_success': {key: last_success[key] for key in ('id', 'stage', 'action')} if last_success else None}
@@ -611,10 +615,10 @@ class Attempt:
                                           'Use approach none for this failure. A separately cited successful procedure '
                                           'may still justify guidance.' if analysis_only else
                                           'Only supported, untried recovery with valid same-stage citations is eligible.')})
-        if operation == 'advance_rcs':
+        if operation == self.channel.tool('advance_rcs'):
             packet['prior_verified_transition'] = self.prior_transition(stage)
         causal = [event for event in (terminal_tool, predicate, ready, last_success) if event]
-        causal += transition_events[-6:] if operation == 'advance_rcs' else []
+        causal += transition_events[-6:] if operation == self.channel.tool('advance_rcs') else []
         return packet, causal
 
     async def review(self):
@@ -629,18 +633,19 @@ class Attempt:
 
         if not getattr(self, 'sealed', None):
             return {'status': 'SEALED_EVIDENCE_UNAVAILABLE'}
-        raw = (self.directory / 'rcs-attempt-evidence.json').read_bytes()
+        raw = (self.directory / self.channel.evidence_file).read_bytes()
         if raw != self.sealed:
             return {'status': 'SEALED_EVIDENCE_CHANGED'}
         sealed = json.loads(raw)
         failure = sealed.get('failure') or {}
         exercises = (sealed.get('guidance_application') or {}).get('exercises', [])
         start = len(self.trace.model_diagnostics)
-        if sealed.get('status') == 'RCS_PREVIEW_VERIFIED' or failure.get('owner') in {
+        if sealed.get('status') == self.channel.c('PREVIEW_VERIFIED') or failure.get('owner') in {
                 'authentication', 'authorization', 'browser'}:
-            document, statuses = rcs_learning.strategy_document(self.strategy)
-            statuses = rcs_learning.merge_statuses(document, statuses, exercises, document)
-            update = rcs_learning.save_revision(
+            learning = self.channel.learning
+            document, statuses = learning.strategy_document(self.strategy)
+            statuses = learning.merge_statuses(document, statuses, exercises, document)
+            update = learning.save_revision(
                 self.trace, self.digest, document, parent=self.strategy, statuses=statuses, review_sha256=None,
                 evidence_refs=[ref for row in exercises for ref in (*row['action_refs'], row['readback_ref']) if ref],
                 retired=[], source='OBSERVER_STATUS_UPDATE') if exercises else None
@@ -657,15 +662,15 @@ class Attempt:
             stage = (sealed.get('field_readback') or {}).get('stage') or self.tools.stage
             captured = {
                 'events': [row['agent_execution'] for row in self.trace.events if 'agent_execution' in row],
-                'observations': {'terminal': None, 'capture_gaps': ['RCS_TERMINAL_IMAGE_NOT_SUPPLIED'],
+                'observations': {'terminal': None, 'capture_gaps': [self.channel.c('TERMINAL_IMAGE_NOT_SUPPLIED')],
                                  stage: sealed.get('field_readback')},
                 'catalogs': {name: sealed.get('catalog') or {} for name in STAGES},
-                'payload': {key: value for key, value in contract_values(self.payload).items() if key != 'ttl'},
+                'payload': {key: value for key, value in self.channel.contract_values(self.payload).items() if key != 'ttl'},
                 'exercises': exercises, 'crops': {}, 'stage': stage, 'attempt_sha256': sha(raw)}
             result = await review_generic_campaign(
                 self.trace, settings, budget, self.directory, task_digest=self.digest, strategy=self.strategy,
-                failure=failure, captured=captured, learning=rcs_learning,
-                objective=RCS_CONTRACT.render(contract_values(self.payload)))
+                failure=failure, captured=captured, learning=self.channel.learning,
+                objective=self.channel.contract.render(self.channel.contract_values(self.payload)))
             update = result.get('working_strategy')
             result['usage'] = request_usage(self.trace, start, role='teacher')
         if update:
@@ -721,7 +726,7 @@ class Attempt:
         room = input_cap - (4350 if image_url else 3300)
         agent, _ = create_teacher(model, self.trace, budget, schema=Diagnosis, prompt_override=TEACHER_PROMPT)
         trace = self.trace
-        trace.agent_event('rcs_teacher_review', role='teacher', status='START',
+        trace.agent_event(self.channel.kind('teacher_review'), role='teacher', status='START',
                           detail=(sealed.get('failure') or {}).get('code', sealed['status']))
         validation = self.teacher_validation
         proposal = None
@@ -751,14 +756,14 @@ class Attempt:
                             {'configurable': {'thread_id': 'rcs-review-' + str(index)}})
                     proposal = Diagnosis.model_validate(result.get('structured_response'))
                     logged = self.teacher_proposal(proposal, packet['events'])
-                    trace.agent_event('rcs_teacher_review', role='teacher', status='PROPOSED', detail=logged)
+                    trace.agent_event(self.channel.kind('teacher_review'), role='teacher', status='PROPOSED', detail=logged)
                     decision = self.validate_review(proposal, packet['events'])
                     validation.append({'proposal': logged, 'decision': decision['status'],
                                        'detail': decision.get('detail')})
-                    trace.agent_event('rcs_teacher_review', role='teacher', status=decision['status'],
+                    trace.agent_event(self.channel.kind('teacher_review'), role='teacher', status=decision['status'],
                                       detail=decision.get('detail') or logged)
                     if changed := decision.get('strategy'):
-                        trace.agent_event('rcs_strategy_change', role='teacher', previous=changed['parent'],
+                        trace.agent_event(self.channel.kind('strategy_change'), role='teacher', previous=changed['parent'],
                             version=changed['version'], added_guidance=changed['added_guidance'],
                             path=str(BASELINE / 'strategy.md'))
                     return {**decision, 'validation': validation,
@@ -776,7 +781,7 @@ class Attempt:
                         reason = str(error).splitlines()[0][:260] or type(error).__name__
                     logged = self.teacher_proposal(proposal, packet['events']) if proposal else None
                     validation.append({'proposal': logged, 'decision': 'REJECTED', 'detail': reason})
-                    trace.agent_event('rcs_teacher_review', role='teacher', status='REJECTED', detail=reason)
+                    trace.agent_event(self.channel.kind('teacher_review'), role='teacher', status='REJECTED', detail=reason)
                     if str(error) == 'TEACHER_INPUT_BOUND_EXCEEDS_CAP' and index + 1 < review_limit:
                         # The provider boundary measures the fully assembled request
                         # before dispatch. Refit its packet without increasing the cap.
@@ -787,10 +792,10 @@ class Attempt:
                         return {'status': str(error), 'validation': validation,
                                 'usage': request_usage(trace, start, role='teacher')}
                     correction = '\nCorrect this validation error: ' + reason + '. Use IDs from the supplied events.'
-            return {'status': 'RCS_TEACHER_PROPOSAL_REJECTED', 'validation': validation,
+            return {'status': self.channel.c('TEACHER_PROPOSAL_REJECTED'), 'validation': validation,
                     'usage': request_usage(trace, start, role='teacher')}
         except Exception as error:
-            return {'status': 'RCS_TEACHER_UNAVAILABLE', 'error': type(error).__name__,
+            return {'status': self.channel.c('TEACHER_UNAVAILABLE'), 'error': type(error).__name__,
                     'validation': validation, 'usage': request_usage(self.trace, start, role='teacher')}
 
     @staticmethod
@@ -814,7 +819,7 @@ class Attempt:
     @staticmethod
     def cited_progression_delay(event):
         return ((event['action'] == 'tool_started'
-                 and event.get('operation') in ('observe_rcs', 'set_rcs_field', 'rcs_picker'))
+                 and event.get('operation') in (self.channel.tool('observe_rcs'), self.channel.tool('set_rcs_field'), self.channel.tool('rcs_picker')))
                 or (event['action'] == 'transition_verified' and event.get('source') == 'progression_fallback'
                     and event.get('ok') is True))
 
@@ -865,7 +870,7 @@ class Attempt:
         if approach == 'avoid_repeating_verified_field':
             if not any(event['stage'] == stage and event.get('arguments', {}).get('field') == field
                        and event['action'] == 'tool_started'
-                       and event.get('operation') in ('set_rcs_field', 'rcs_picker') and
+                       and event.get('operation') in (self.channel.tool('set_rcs_field'), self.channel.tool('rcs_picker')) and
                        any(event_number(proof) < event_number(event) for proof in readback) for event in cited):
                 raise ValueError('Cite a repeated field action after its matching readback')
             return 'efficiency'
@@ -901,12 +906,12 @@ class Attempt:
         if (proposal.field in STAGE_TARGETS and proposal.approach in ('inspect_accessibility', 'inspect_visual')
                 and failure and failure.get('retry_safe') and proposal.owner != 'code_fix_required'):
             stage = proposal.field.split(':', 1)[1]
-            if not any(event['stage'] == stage and event['action'] == 'advance_rcs'
-                       and event.get('ok') is False and event.get('code') in PREDISPATCH_TRANSITION_FAILURES
+            if not any(event['stage'] == stage and event['action'] == self.channel.tool('advance_rcs')
+                       and event.get('ok') is False and predispatch_transition_failure(event.get('code'), self.channel)
                        for event in cited):
                 raise ValueError('Cite a recoverable pre-dispatch transition failure on this stage')
             mode = 'accessibility' if proposal.approach == 'inspect_accessibility' else 'visual'
-            if any(event['stage'] == stage and event['action'] == 'observe_rcs'
+            if any(event['stage'] == stage and event['action'] == self.channel.tool('observe_rcs')
                    and event.get('arguments', {}).get('approach') == mode for event in events):
                 raise ValueError('The proposed stage inspection was already performed')
             return self.write_guidance(proposal, record, 'failed_approach')
@@ -914,7 +919,7 @@ class Attempt:
                 or proposal.owner == 'code_fix_required' or proposal.field not in FIELDS
                 or proposal.approach not in RECOVERY):
             raise ValueError('This outcome only permits analysis')
-        if not any(seen[key]['action'] in ('set_rcs_field', 'rcs_picker')
+        if not any(seen[key]['action'] in (self.channel.tool('set_rcs_field'), self.channel.tool('rcs_picker'))
                    and seen[key]['stage'] == FIELDS[proposal.field].stage
                    and seen[key].get('arguments', {}).get('field') == proposal.field
                    and seen[key].get('ok') is False for key in proposal.citations):
@@ -922,18 +927,18 @@ class Attempt:
         stage = FIELDS[proposal.field].stage
         if self.evidence['field_readback'].get('stage') != stage:
             raise ValueError('Use the stage where the current attempt stopped')
-        attempted = {'inspect_accessibility': ('observe_rcs', 'accessibility'),
-                     'inspect_visual': ('observe_rcs', 'visual'),
-                     'dismiss_picker': ('rcs_picker', 'dismiss')}.get(proposal.approach)
+        attempted = {'inspect_accessibility': (self.channel.tool('observe_rcs'), 'accessibility'),
+                     'inspect_visual': (self.channel.tool('observe_rcs'), 'visual'),
+                     'dismiss_picker': (self.channel.tool('rcs_picker'), 'dismiss')}.get(proposal.approach)
         relevant_focus = {None, proposal.field}
         if proposal.field == 'schedule' and any(
-                event['action'] == 'set_rcs_field' and event.get('arguments', {}).get('field') == 'schedule'
-                and str(event.get('code', '')).startswith('RCS_TTL_') for event in cited):
+                event['action'] == self.channel.tool('set_rcs_field') and event.get('arguments', {}).get('field') == 'schedule'
+                and str(event.get('code', '')).startswith(self.channel.c('TTL_')) for event in cited):
             relevant_focus.add('ttl')
         if attempted and any(event['stage'] == stage and event.get('ok') is False
                              and event['action'] == attempted[0]
                              and event.get('arguments', {}).get(
-                                 'focus' if attempted[0] == 'observe_rcs' else 'field')
+                                 'focus' if attempted[0] == self.channel.tool('observe_rcs') else 'field')
                                  in relevant_focus
                              and attempted[1] in event.get('arguments', {}).values() for event in events):
             raise ValueError('The proposed recovery already failed on this stage')
@@ -943,7 +948,7 @@ class Attempt:
                 and event.get('approach') == 'open' for event in events):
             raise ValueError('Keyboard hypothesis requires evidence of a closed bound picker after a click')
         if proposal.approach == 'keyboard_picker' and any(
-                event['action'] == 'rcs_picker' and event.get('arguments', {}).get('step') == 'keyboard_open'
+                event['action'] == self.channel.tool('rcs_picker') and event.get('arguments', {}).get('step') == 'keyboard_open'
                 and event.get('arguments', {}).get('field') == proposal.field for event in events):
             raise ValueError('The keyboard recovery was already attempted')
         if proposal.approach == 'ga_tracking_section' and (
@@ -967,14 +972,14 @@ class Attempt:
 USAGE_FIELDS = ('requests', 'input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens', 'reasoning_tokens')
 
 
-def write_result_artifact(report):
+def write_result_artifact(report, channel=RCS):
     """rcs-result.json beside the sealed rcs-attempt-evidence.json: the terminal outcome the shared
     learning engine reads for live exercises and graduation accounting. Written once."""
     directory = report.get('artifact_directory')
     if not directory:
         return None
-    path = Path(directory) / 'rcs-result.json'
-    sealed = Path(directory) / 'rcs-attempt-evidence.json'
+    path = Path(directory) / channel.result_file
+    sealed = Path(directory) / channel.evidence_file
     record = {key: report.get(key) for key in (
         'run_id', 'workflow', 'status', 'failure', 'cleanup', 'iteration', 'attempt_id', 'payload_sha256',
         'login_verification', 'authentication_verified', 'strategy_version', 'strategy_sha256', 'skill_sha256',
@@ -982,7 +987,7 @@ def write_result_artifact(report):
     record['attempt_evidence'] = {'file': sealed.name, 'sha256': report.get('attempt_evidence_sha256')}
     record['teacher'] = {key: (report.get('teacher_review') or {}).get(key)
                          for key in ('status', 'classification', 'strategy')}
-    claim_write(path, record, 'RCS_RESULT_ALREADY_RECORDED')
+    claim_write(path, record, channel.c('RESULT_ALREADY_RECORDED'))
     return path
 
 
@@ -990,7 +995,7 @@ def record_preview_receipt(attempt, report):
     """Append a live verified-Preview receipt for the exact loaded strategy (graduation evidence only)."""
     from modules.sms.skill import _atomic_write
 
-    folder = rcs_learning.receipt_folder(attempt.strategy.metadata['version'])
+    folder = attempt.channel.learning.receipt_folder(attempt.strategy.metadata['version'])
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / 'live-preview-receipts.json'
     rows = json.loads(path.read_bytes()) if path.exists() else []
@@ -1023,8 +1028,8 @@ def sum_usage(rows, role='Total'):
     return result
 
 
-def startup_handoff(args):
-    return argparse.Namespace(command='rcs', dashboard_handoff_only=True, operator_confirmed_login=True,
+def startup_handoff(args, channel=RCS):
+    return argparse.Namespace(command=channel.handoff_command, dashboard_handoff_only=True, operator_confirmed_login=True,
         authorized_live=True, authorized_inference=True, login_api_budget=6, task_api_budget=0,
         total_api_budget=6, operator_review_seconds=300, session_seconds=SESSION_SECONDS,
         browser_actions=BROWSER_ACTIONS, console_verbosity=getattr(args, 'console_verbosity', 'normal'),
@@ -1050,11 +1055,11 @@ def validate_startup_configuration(handoff):
             'teacher_output_per_request': settings.teacher_output}
 
 
-def iteration_not_started(number, attempt_id, error, started):
+def iteration_not_started(number, attempt_id, error, started, channel=RCS):
     """Pre-browser, pre-reservation stop recorded inside the batch lifecycle."""
     code = error.code if isinstance(error, V2Stop) else str(error)
     owner = getattr(error, 'owner', 'authorization')
-    report = {'run_id': None, 'status': 'RCS_ITERATION_NOT_STARTED', 'iteration': number, 'attempt_id': attempt_id,
+    report = {'run_id': None, 'status': channel.c('ITERATION_NOT_STARTED'), 'iteration': number, 'attempt_id': attempt_id,
               'attempt_reserved': False, 'login_verification': None, 'authentication_verified': False,
               'task_doer_invoked': False, 'dispatch_uncertain': False, 'cleanup': 'BROWSER_NOT_STARTED',
               'artifact_directory': None, 'elapsed_seconds': 0,
@@ -1067,14 +1072,14 @@ def iteration_not_started(number, attempt_id, error, started):
     return report
 
 
-def summarize_startup_failure(label, error, started, *, before_handoff, attempt_ids=()):
+def summarize_startup_failure(label, error, started, *, before_handoff, attempt_ids=(), channel=RCS):
     if isinstance(error, ConfigurationError):
         reason = str(error)
     elif isinstance(error, V2Stop):
         reason = error.code
     else:
         reason = type(error).__name__
-    status = 'RCS_STARTUP_FAILED' if before_handoff else 'RCS_HANDOFF_INTERRUPTED'
+    status = channel.c('STARTUP_FAILED') if before_handoff else channel.c('HANDOFF_INTERRUPTED')
     cleanup = 'browser not started' if before_handoff else 'unconfirmed'
     print(f'[RESULT] {label} | {status} | cleanup {cleanup}', flush=True)
     print(f'[RESULT] Failure {reason}', flush=True)
@@ -1088,11 +1093,11 @@ def summarize_startup_failure(label, error, started, *, before_handoff, attempt_
     usage = [*rows, sum_usage(rows)]
     print_token_table(usage, title=f'{label} provider usage')
     if attempt_ids:
-        path = STATE / 'startup-failures' / (uuid4().hex + '.json')
+        path = channel.state / 'startup-failures' / (uuid4().hex + '.json')
         try:
             claim_write(path, {'status': status, 'label': label, 'reason': reason, 'cleanup': cleanup,
                 'attempt_ids': [str(value) for value in attempt_ids], 'elapsed_seconds': duration,
-                'provider_usage': usage}, 'RCS_STARTUP_REPORT_ALREADY_RECORDED')
+                'provider_usage': usage}, channel.c('STARTUP_REPORT_ALREADY_RECORDED'))
         except (OSError, V2Stop) as reporting_error:
             print(f'[EVIDENCE] Startup summary could not be saved ({type(reporting_error).__name__})', flush=True)
         else:
@@ -1169,41 +1174,41 @@ async def run_login_only(args):
         raise SystemExit(1)
 
 
-async def run(args):
+async def run(args, channel=RCS):
     if getattr(args, 'autonomous_login_only', False):
         return await run_login_only(args)
     launcher_started = monotonic()
     ids = list(args.attempt_id or ())
     independent = args.independent_attempts
     first_iteration = args.first_iteration
-    handoff = startup_handoff(args)
+    handoff = startup_handoff(args, channel)
     try:
         if not ids:
-            raise ConfigurationError('Supply one to three explicit fresh RCS attempt UUIDs')
+            raise ConfigurationError(f'Supply one to three explicit fresh {channel.name} attempt UUIDs')
         if first_iteration + len(ids) > 4 or first_iteration != 1 and not independent:
-            raise ConfigurationError('RCS iteration labels must fit the authorized independent batch')
+            raise ConfigurationError(f'{channel.name} iteration labels must fit the authorized independent batch')
         if independent and not args.attempt_id:
-            raise ConfigurationError('An independent RCS grant requires explicit fresh attempt UUIDs')
+            raise ConfigurationError(f'An independent {channel.name} grant requires explicit fresh attempt UUIDs')
         autonomous = getattr(args, 'autonomous_campaign', False)
         if autonomous and (not independent or not args.attempt_id):
-            raise ConfigurationError('Autonomous RCS requires explicit independent attempt UUIDs')
+            raise ConfigurationError(f'Autonomous {channel.name} requires explicit independent attempt UUIDs')
         if not args.check_only and not (args.authorized_live and args.authorized_inference
                                         and args.accept_test_drafts and (autonomous or sys.stdin.isatty())):
-            raise ConfigurationError('RCS requires explicit live, inference and test-draft authorization')
+            raise ConfigurationError(f'{channel.name} requires explicit live, inference and test-draft authorization')
         effective = validate_startup_configuration(handoff)
         payload, digest, scheduled, lock = prerequisites(
-            args.payload, args.approve_payload_sha256, ids, independent=independent)
+            args.payload, args.approve_payload_sha256, ids, independent=independent, channel=channel)
         if autonomous and not args.check_only:
             for ident in ids:
-                CampaignLaunchGrant.from_args(args, channel='rcs', digest=digest, attempt_id=ident)
-        skill, strategy = load()[0], rcs_learning.load_generic_strategy()  # what the migrated Doer loads
+                CampaignLaunchGrant.from_args(args, channel=channel.slug, digest=digest, attempt_id=ident)
+        skill, strategy = channel.load_skill(), channel.learning.load_generic_strategy()  # what the Doer loads
     except Exception as error:
-        summarize_startup_failure('RCS launcher', error, launcher_started, before_handoff=True,
-                                  attempt_ids=ids if not args.check_only else ())
+        summarize_startup_failure(f'{channel.name} launcher', error, launcher_started, before_handoff=True,
+                                  attempt_ids=ids if not args.check_only else (), channel=channel)
         raise
-    print(json.dumps({'payload': str(Path(args.payload).resolve()), 'payload_sha256': digest, 'url': ROUTE,
+    print(json.dumps({'payload': str(Path(args.payload).resolve()), 'payload_sha256': digest, 'url': channel.route,
                      'scheduled': scheduled.isoformat(), 'startup': 'fresh owned headed Chromium, native Incognito, same-context campaign tab',
-                     'attempt_ids': [str(value) for value in ids], 'scope': 'RCS creation through Save and Preview',
+                     'attempt_ids': [str(value) for value in ids], 'scope': f'{channel.name} creation through Save and Preview (never Save & Publish)',
                      'independent_attempts': independent, 'first_iteration': first_iteration,
                      'execution_mode': 'autonomous' if autonomous else 'supervised',
                      'console': getattr(args, 'console_verbosity', 'normal'),
@@ -1217,16 +1222,17 @@ async def run(args):
         return
     try:
         claim_write(lock, {'payload_sha256': digest, 'attempt_ids': [str(value) for value in ids],
-                           'independent_attempts': independent}, 'RCS_CAMPAIGN_LOCKED')
+                           'independent_attempts': independent}, channel.c('CAMPAIGN_LOCKED'))
     except Exception as error:
-        summarize_startup_failure('RCS launcher', error, launcher_started, before_handoff=True, attempt_ids=ids)
+        summarize_startup_failure(f'{channel.name} launcher', error, launcher_started, before_handoff=True,
+                                  attempt_ids=ids, channel=channel)
         raise
 
     async def iteration(state):
         started = monotonic()
         index = len(state['attempts'])
         number = first_iteration + index
-        attempt = Attempt(payload, digest, ids[index], number)
+        attempt = Attempt(payload, digest, ids[index], number, channel)
         if state['attempts']:
             attempt.previous_blocker = state['attempts'][-1].get('last_recoverable_failure')
         before_handoff = True
@@ -1239,29 +1245,29 @@ async def run(args):
             if state['attempts']:
                 previous = state['attempts'][-1]
                 expected = ((previous.get('teacher_review') or {}).get('working_strategy') or {}).get('content_sha256')
-                if previous.get('status') != 'RCS_PREVIEW_VERIFIED' and expected:
+                if previous.get('status') != channel.c('PREVIEW_VERIFIED') and expected:
                     # The next fresh Doer must load exactly the revision the Teacher validated for this blocker.
                     try:
-                        active = rcs_learning.load_generic_strategy().digest
+                        active = channel.learning.load_generic_strategy().digest
                     except (OSError, ValueError, V2Stop) as error:
-                        raise ConfigurationError('Active RCS strategy could not be revalidated') from error
+                        raise ConfigurationError(f'Active {channel.name} strategy could not be revalidated') from error
                     if active != expected:
-                        raise ConfigurationError('Validated RCS blocker recovery is no longer the active strategy')
+                        raise ConfigurationError(f'Validated {channel.name} blocker recovery is no longer the active strategy')
                     attempt.required_recovery_digest = expected
             if autonomous:
                 handoff.launch_grant = CampaignLaunchGrant.from_args(
-                    args, channel='rcs', digest=digest, attempt_id=ids[index])
+                    args, channel=channel.slug, digest=digest, attempt_id=ids[index])
         except (V2Stop, ConfigurationError) as error:
-            return {'attempts': [*state['attempts'], iteration_not_started(number, attempt.attempt_id, error, started)]}
+            return {'attempts': [*state['attempts'], iteration_not_started(number, attempt.attempt_id, error, started, channel)]}
         try:
             claim_write(attempt.root / 'reserved.json', {'payload_sha256': digest, 'iteration': number,
                         'independent_attempt': independent, 'additional_same_name_draft_accepted': independent,
                         'historical_claims_preserved': [
                             {'attempt_id': path.parent.name, 'claim_sha256': sha(path.read_bytes()),
                              'outcome_sha256': sha(path.with_name('outcome.json').read_bytes())}
-                            for path in (STATE / 'attempts').glob('*/claim.json')
+                            for path in (channel.state / 'attempts').glob('*/claim.json')
                         ] if independent else []},
-                        'RCS_ATTEMPT_RESERVED')
+                        channel.c('ATTEMPT_RESERVED'))
             print(f'[ITERATION] {number}/{first_iteration + len(ids) - 1} fresh owned Login', flush=True)
             print(f'[LOGIN DOER] Sign in and independently verify {TENANT}' if autonomous else
                   f'[LOGIN DOER] Sign in and confirm {TENANT}', flush=True)
@@ -1269,15 +1275,15 @@ async def run(args):
             result = await run_human_assisted(handoff, after_dashboard_handoff=attempt)
         except Exception as error:
             summarize_startup_failure(f'Iteration {number}', error, started, before_handoff=before_handoff,
-                                      attempt_ids=(attempt.attempt_id,))
+                                      attempt_ids=(attempt.attempt_id,), channel=channel)
             raise
         evidence = result.get('dashboard_handoff_evidence') or {}
         report = {key: result.get(key) for key in ('run_id', 'status', 'login_verification', 'authentication_verified',
             'elapsed_seconds', 'cleanup', 'login_doer_usage', 'artifact_directory', 'reporting_error')}
         report.update(evidence)
-        report.update(workflow='rcs', campaign_name=payload['campaign_name'], iteration=number, attempt_id=attempt.attempt_id,
+        report.update(workflow=channel.slug, campaign_name=payload['campaign_name'], iteration=number, attempt_id=attempt.attempt_id,
                       failure=evidence.get('failure') or result.get('failure'))
-        claim_write(attempt.root / 'outcome.json', report, 'RCS_OUTCOME_ALREADY_RECORDED')
+        claim_write(attempt.root / 'outcome.json', report, channel.c('OUTCOME_ALREADY_RECORDED'))
         review = {'status': 'NOT_RUN'}
         teacher_started = monotonic()
         if result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED' and attempt.tools:
@@ -1285,7 +1291,7 @@ async def run(args):
                 review = await asyncio.wait_for(attempt.review(), 135)
             except Exception as error:
                 if review['status'] == 'NOT_RUN':
-                    review = {'status': 'RCS_TEACHER_INTERRUPTED', 'validation': attempt.teacher_validation,
+                    review = {'status': channel.c('TEACHER_INTERRUPTED'), 'validation': attempt.teacher_validation,
                               'usage': request_usage(attempt.trace, role='teacher')}
                 review['reporting_error'] = type(error).__name__
         elif attempt.tools:
@@ -1294,7 +1300,7 @@ async def run(args):
         review['overall_seconds'] = round(monotonic() - started, 3)
         review['strategy_before'] = report.get('strategy_version')
         review['strategy_after'] = (review.get('strategy') or {}).get('version', review['strategy_before'])
-        if report['status'] == 'RCS_PREVIEW_VERIFIED' and result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED':
+        if report['status'] == channel.c('PREVIEW_VERIFIED') and result['cleanup'] == 'CLOSED_AND_PROFILE_REMOVED':
             try:
                 path = record_preview_receipt(attempt, report)
                 review['preview_receipt'] = str(path)
@@ -1303,17 +1309,17 @@ async def run(args):
                 review['strategy_export_error'] = type(error).__name__
         report['teacher_review'] = review
         report['teacher_usage'] = review.get('usage')
-        blockers = iteration_retry_blockers(report, autonomous=autonomous, independent=independent)
+        blockers = iteration_retry_blockers(report, autonomous=autonomous, independent=independent, channel=channel)
         report['iteration_retry'] = {'eligible': not blockers, 'blockers': blockers}
         try:
-            write_result_artifact(report)
+            write_result_artifact(report, channel)
         except (OSError, TypeError, ValueError) as error:
             report['reporting_error'] = type(error).__name__
         if getattr(attempt, 'trace', None) and hasattr(attempt, 'doer_usage_start'):
             report['login_doer_usage'] = request_usage(
                 attempt.trace, stop=attempt.doer_usage_start, role='doer')
         try:
-            claim_write(attempt.root / 'review.json', review, 'RCS_REVIEW_ALREADY_RECORDED')
+            claim_write(attempt.root / 'review.json', review, channel.c('REVIEW_ALREADY_RECORDED'))
         except OSError as error:
             report['reporting_error'] = type(error).__name__
         print(f'[RESULT] Iteration {number} | {report["status"]} | '
@@ -1335,7 +1341,8 @@ async def run(args):
         attempts = state['attempts']
         if len(attempts) >= len(ids):
             return END
-        return 'iteration' if can_repeat_iteration(attempts[-1], autonomous=autonomous, independent=independent) else END
+        return 'iteration' if can_repeat_iteration(attempts[-1], autonomous=autonomous, independent=independent,
+                                                   channel=channel) else END
 
     graph = StateGraph(Iterations)
     graph.add_node('iteration', iteration)
@@ -1343,17 +1350,18 @@ async def run(args):
     graph.add_conditional_edges('iteration', next_step, {'iteration': 'iteration', END: END})
     try:
         try:
-            prerequisites(args.payload, digest, ids, owned_lock=lock, independent=independent)
+            prerequisites(args.payload, digest, ids, owned_lock=lock, independent=independent, channel=channel)
         except Exception as error:
-            summarize_startup_failure('RCS launcher', error, launcher_started, before_handoff=True, attempt_ids=ids)
+            summarize_startup_failure(f'{channel.name} launcher', error, launcher_started, before_handoff=True,
+                                  attempt_ids=ids, channel=channel)
             raise
         result = await graph.compile().ainvoke({'attempts': []})
     finally:
         lock.unlink()
     verified = {}
-    for path in (STATE / 'attempts').glob('*/outcome.json'):
+    for path in (channel.state / 'attempts').glob('*/outcome.json'):
         record = json.loads(path.read_bytes())
-        if (record.get('status') == 'RCS_PREVIEW_VERIFIED' and record.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
+        if (record.get('status') == channel.c('PREVIEW_VERIFIED') and record.get('cleanup') == 'CLOSED_AND_PROFILE_REMOVED'
                 and record.get('payload_sha256') == digest and record.get('strategy_sha256')
                 and record.get('operator_assisted') is not True
                 and not any(step.get('source') in ('progression_fallback', 'CONTROLLER_FALLBACK') for step in record.get('progression', []))):
@@ -1367,6 +1375,6 @@ async def run(args):
         print(f'[BATCH] Iteration {attempt["iteration"]} | {attempt["status"]} | {attempt["cleanup"]}', flush=True)
     qualifying = max((len(runs) for runs in verified.values()), default=0)
     print(f'[GRADUATION] {qualifying}/3 qualifying autonomous runs. Stable baseline remains ungraduated.', flush=True)
-    if any(item['status'] != 'RCS_PREVIEW_VERIFIED' or item['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED'
+    if any(item['status'] != channel.c('PREVIEW_VERIFIED') or item['cleanup'] != 'CLOSED_AND_PROFILE_REMOVED'
            for item in result['attempts']):
         raise SystemExit(1)

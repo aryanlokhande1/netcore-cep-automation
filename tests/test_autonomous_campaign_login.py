@@ -25,9 +25,11 @@ def test_exact_launch_grant_rejects_missing_or_expired_authority():
 
 
 def test_exact_launch_grant_rejects_missing_uuid_and_channel():
-    for channel, attempt in [('sms',None), ('whatsapp',uuid4())]:
+    for channel, attempt in [('sms',None), ('email',uuid4())]:
         with pytest.raises(V2Stop):
             CampaignLaunchGrant.from_args(args(), channel=channel, digest='a'*64, attempt_id=attempt)
+    # WhatsApp runs on the shared autonomous regular-campaign runtime (2 December 2026 migration).
+    assert CampaignLaunchGrant.from_args(args(), channel='whatsapp', digest='a'*64, attempt_id=uuid4()).channel == 'whatsapp'
 
 
 @pytest.mark.asyncio

@@ -1658,7 +1658,8 @@ async def run_human_assisted(args, *, after_dashboard_handoff=None, before_dashb
     """Run one Login attempt, then route to verified or separately consented read-only Doer."""
     sms_launch = getattr(args, 'command', None) == 'sms-preflight' and after_dashboard_handoff is not None
     phase2_sms = sms_launch and getattr(args, 'phase2_sms', False)
-    rcs_launch = getattr(args, 'command', None) == 'rcs' and after_dashboard_handoff is not None
+    # RCS and the migrated WhatsApp campaign share the regular-campaign runtime (modules/rcs).
+    rcs_launch = getattr(args, 'command', None) in {'rcs', 'whatsapp-campaign'} and after_dashboard_handoff is not None
     supervised_campaign = phase2_sms or rcs_launch
     autonomous_campaign = getattr(args, 'autonomous_campaign', False)
     launch_grant = getattr(args, 'launch_grant', None)

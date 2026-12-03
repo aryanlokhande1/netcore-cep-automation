@@ -1,6 +1,8 @@
 """Adapt the established custom calendar procedure to the RCS session."""
 import json
 
+from modules.rcs.channel_profile import RCS
+
 from browser.observed_control import observed_node, stagehand_locator
 from modules.rcs.contract import schedule_time
 from modules.whatsapp.contract import V2Stop
@@ -32,8 +34,11 @@ class CalendarPayload:
 
 
 class Calendar(ScheduleDraft):
+    channel = RCS
+
     def __init__(self, executor):
         self.executor = executor
+        self.channel = getattr(executor, 'channel', RCS)
         self.browser = executor.browser
         self.payload = CalendarPayload(executor.payload)
         self.operation_timeout_ms = 2500
@@ -43,9 +48,9 @@ class Calendar(ScheduleDraft):
         before = await self.executor.protect()
         data = await self.page.evaluate(RCS_SCHEDULE_VIEW.replace('SETTINGS', json.dumps(self.settings)))
         if await self.executor.protect() != before:
-            raise V2Stop('RCS_CALENDAR_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            raise V2Stop(self.channel.c('CALENDAR_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
         if not data or data.get('code'):
-            raise V2Stop('RCS_CALENDAR_SURFACE_UNRESOLVED', owner='recognition')
+            raise V2Stop(self.channel.c('CALENDAR_SURFACE_UNRESOLVED'), owner='recognition')
         return data
 
     async def choose_calendar_header(self, key, labels, facts):
@@ -62,10 +67,10 @@ class Calendar(ScheduleDraft):
             s.labels.includes(o.textContent.trim().toLowerCase())).map(o=>o.value):[];
         })(SETTINGS)""".replace('SETTINGS', json.dumps({'selector': selector, 'labels': labels})))
         if len(options) != 1 or (await self.view()).get('widget', {}).get(key) != target:
-            self.stop('RCS_CALENDAR_HEADER_OPTION_UNRESOLVED')
+            self.stop(self.channel.c('CALENDAR_HEADER_OPTION_UNRESOLVED'))
         await self.executor.guard_writes(document)
         if await observed_node(self.browser, selector) != identity:
-            self.stop('RCS_CALENDAR_HEADER_TARGET_CHANGED')
+            self.stop(self.channel.c('CALENDAR_HEADER_TARGET_CHANGED'))
         self.executor.claim()
         self.executor.count_action()
         self.executor.pending = True
@@ -88,7 +93,7 @@ class Calendar(ScheduleDraft):
         target = (facts.get('widget') or {}).get(field) or {}
         current = (facts.get('widget') or {}).get(field + '_value')
         if current is not None and not str(current).isdigit():
-            self.stop('RCS_CALENDAR_TIME_VALUE_UNREADABLE')
+            self.stop(self.channel.c('CALENDAR_TIME_VALUE_UNREADABLE'))
         native_change = target.get('tag') == 'SELECT' and (current is None or int(current) != expected)
         if native_change:
             await self.executor.guard_writes(await self.executor.protect())
@@ -104,9 +109,9 @@ class Calendar(ScheduleDraft):
         self.payload.check_schedule()
         facts = await self.view()
         if not facts['send_later']:
-            raise V2Stop('RCS_SEND_LATER_REQUIRED', owner='recognition')
+            raise V2Stop(self.channel.c('SEND_LATER_REQUIRED'), owner='recognition')
         if not self.timezone_consistent(facts):
-            raise V2Stop('RCS_SCHEDULE_TIMEZONE_UNVERIFIED', owner='recognition')
+            raise V2Stop(self.channel.c('SCHEDULE_TIMEZONE_UNVERIFIED'), owner='recognition')
         if not facts['popup_count'] and schedule_display(facts['date_value']) == self.expected:
             verified = await self.verify()
             self.executor.pending = False
@@ -114,7 +119,7 @@ class Calendar(ScheduleDraft):
         if not facts['popup_count']:
             facts = await self.click_and_check('date', facts, lambda f: f['popup_count'] == 1)
         if facts['popup_count'] != 1:
-            raise V2Stop('RCS_CALENDAR_NOT_OPEN', owner='recognition')
+            raise V2Stop(self.channel.c('CALENDAR_NOT_OPEN'), owner='recognition')
         facts = await self.set_date(facts)
         facts = await self.set_time_part('hour', self.expected.hour, facts)
         facts = await self.set_time_part('minute', self.expected.minute, facts)
@@ -122,7 +127,7 @@ class Calendar(ScheduleDraft):
         if (not picker or self.calendar_month(facts) != (self.expected.year, self.expected.month)
                 or not picker['day_selected'] or picker['hour_value'] is None or picker['minute_value'] is None
                 or int(picker['hour_value']) != self.expected.hour or int(picker['minute_value']) != self.expected.minute):
-            raise V2Stop('RCS_CALENDAR_VALUES_UNVERIFIED', owner='recognition')
+            raise V2Stop(self.channel.c('CALENDAR_VALUES_UNVERIFIED'), owner='recognition')
         await self.click('apply', facts)
         verified = await self.verify()
         self.executor.pending = False
@@ -190,7 +195,7 @@ class Calendar(ScheduleDraft):
             if details != getattr(self, 'last_failed_predicates', None):
                 self.last_failed_predicates = details
                 self.executor.event('schedule_readback_predicates', ok=False,
-                                    code='RCS_SCHEDULE_READBACK_UNVERIFIED', **details)
-            raise V2Stop('RCS_SCHEDULE_READBACK_UNVERIFIED', owner='recognition')
+                                    code=self.channel.c('SCHEDULE_READBACK_UNVERIFIED'), **details)
+            raise V2Stop(self.channel.c('SCHEDULE_READBACK_UNVERIFIED'), owner='recognition')
         return {'date': self.expected.date().isoformat(), 'time': self.expected.strftime('%H:%M'), 'timezone': self.zone,
                 'timezone_basis': 'SCHEDULE_DISPLAY' if facts['timezone'] else 'DEFERRED_TO_PREVIEW'}

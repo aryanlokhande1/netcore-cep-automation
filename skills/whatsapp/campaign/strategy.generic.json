@@ -1,0 +1,439 @@
+{
+ "procedure_status": {
+  "setup-campaign-name-fill": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-waba-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-business-number-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-tag-owned-option": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-ga-tracking-state": {
+   "status": "untested",
+   "evidence": []
+  },
+  "audience-mode-and-include": {
+   "status": "untested",
+   "evidence": []
+  },
+  "audience-exclude": {
+   "status": "untested",
+   "evidence": []
+  },
+  "content-template-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "schedule-send-later-and-time": {
+   "status": "untested",
+   "evidence": []
+  },
+  "schedule-frequency-cap-state": {
+   "status": "untested",
+   "evidence": []
+  },
+  "schedule-contact-limit-state": {
+   "status": "untested",
+   "evidence": []
+  }
+ },
+ "document": {
+  "stage_notes": {
+   "setup": [
+    {
+     "text": "Work on the earliest unverified field whose prerequisites are verified; leave already verified fields unchanged.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Google Analytics tracking can sit in a collapsed Advanced section: expand that owned section first; an already-Off switch needs no click, only a readback.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Keep a verified tag chip selected; missing tag Summary text alone is not a reason to select it again.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Select the WABA before Business number and observe again after it changes; Business number options load for the selected WABA.",
+     "evidence_refs": []
+    }
+   ],
+   "audience": [
+    {
+     "text": "Select Lists/Segments before include; enable exclusion before the exclude list.",
+     "evidence_refs": []
+    }
+   ],
+   "content": [
+    {
+     "text": "Open Template before looking for the option; the message preview must be populated.",
+     "evidence_refs": []
+    }
+   ],
+   "schedule": [
+    {
+     "text": "Wait for the Schedule controls to settle before writing; set Frequency cap and Contact limit only when they differ from the approved state.",
+     "evidence_refs": []
+    }
+   ],
+   "preview": [
+    {
+     "text": "Preview is read-only: observe it and stop. Reaching Preview and verifying its displayed values are separate outcomes.",
+     "evidence_refs": []
+    }
+   ]
+  },
+  "field_guidance": [],
+  "expected_observations": [
+   {
+    "text": "An owned picker lists its search target only while its popup is open.",
+    "evidence_refs": []
+   },
+   {
+    "text": "A Setup popup can cover Next Step; advance_whatsapp dismisses an owned popup and confirms it closed before pressing Next Step.",
+    "evidence_refs": []
+   }
+  ],
+  "procedures": [
+   {
+    "id": "setup-campaign-name-fill",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "campaign_name",
+    "when": "campaign_name is not yet verified and an owned textbox target for it is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; take the ref listed in owned_targets for campaign_name."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "mode=fill with the complete approved campaign name, field=campaign_name."
+     }
+    ],
+    "verify": "The write result reports field_verified true for campaign_name.",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-waba-owned-picker",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "waba",
+    "when": "waba is not verified and its owned picker is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for waba (WABA ID)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=waba."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=waba."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=waba."
+     }
+    ],
+    "verify": "field_verified true for waba with the exact approved WABA shown as selected.",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-business-number-owned-picker",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "business_number",
+    "when": "business_number is not verified, waba is verified and its owned picker is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom after the WABA changed; find the owned targets for business_number (Business number)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget target with field=business_number."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=business_number."
+     }
+    ],
+    "verify": "field_verified true for business_number with the exact approved number selected.",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-tag-owned-option",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "tags",
+    "when": "tags is not yet verified and the tag control is an owned target.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned target for tags with part search or widget."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click that ref with field=tags to open its owned popup."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "mode=fill the complete approved tag into the owned search target with field=tags."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; take the owned target for tags with part commit, the exact existing tag."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click that commit ref with field=tags."
+     }
+    ],
+    "verify": "The click result reports field_verified true for tags (one exact chip is shown).",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-ga-tracking-state",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "google_analytics_tracking",
+    "when": "google_analytics_tracking is not verified; its switch or the section that holds it is listed as owned.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; read the owned targets and target_conditions for google_analytics_tracking."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click an owned browse target that expands its section only when the switch is not listed."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned switch with field=google_analytics_tracking only when target_conditions say it differs from the approved state."
+     }
+    ],
+    "verify": "field_verified true for google_analytics_tracking in the approved state.",
+    "evidence_refs": []
+   },
+   {
+    "id": "audience-mode-and-include",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "include",
+    "when": "audience_type is verified and include is not.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for include (Include list/segment)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=include."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=include."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=include."
+     }
+    ],
+    "verify": "field_verified true for include with the popup closed (press Escape with field=include if it stays open).",
+    "evidence_refs": []
+   },
+   {
+    "id": "audience-exclude",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "exclude",
+    "when": "include is verified; exclude_enabled or exclude is not.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "If exclude_enabled is not verified, click its owned switch with field=exclude_enabled."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for exclude (Exclude list/segment)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=exclude."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=exclude."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=exclude."
+     }
+    ],
+    "verify": "field_verified true for exclude_enabled and exclude with the popup closed.",
+    "evidence_refs": []
+   },
+   {
+    "id": "content-template-owned-picker",
+    "kind": "primary",
+    "stage": "content",
+    "field": "template_name",
+    "when": "template_name is not verified and its owned picker is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for template_name (Template)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=template_name."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=template_name."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=template_name."
+     }
+    ],
+    "verify": "field_verified true for template_name and the message preview is populated (observe_whatsapp).",
+    "evidence_refs": []
+   },
+   {
+    "id": "schedule-send-later-and-time",
+    "kind": "primary",
+    "stage": "schedule",
+    "field": "schedule",
+    "when": "Schedule is visible; send_later is not verified, or send_later is verified and schedule is not.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "If send_later is not verified, click its owned target with field=send_later."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned calendar date field once with field=schedule; never again while open."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; read target_conditions for schedule: a month to navigate to, CLICK_APPROVED_DAY_n, HOUR_SHOWS_x_SELECT_hh or MINUTE_SHOWS_y_SELECT_mm."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned approved day (navigate months first if listed) with field=schedule."
+     },
+     {
+      "tool": "browser_select",
+      "instruction": "Select the approved hour, then the approved minute, in the owned calendar selects, with field=schedule."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "When target_conditions say APPROVED_DATE_TIME_SET_CLICK_APPLY, click the owned Apply of this calendar once with field=schedule."
+     },
+     {
+      "tool": "observe_whatsapp",
+      "instruction": "Confirm schedule and ttl verify, then call advance_whatsapp to reach Preview and stop."
+     }
+    ],
+    "verify": "field_verified true for schedule with Send later selected, the calendar closed and ttl verified unchanged.",
+    "evidence_refs": []
+   },
+   {
+    "id": "schedule-frequency-cap-state",
+    "kind": "primary",
+    "stage": "schedule",
+    "field": "frequency_cap",
+    "when": "frequency_cap is not verified and its switch is listed in owned_targets.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned target for frequency_cap (Frequency cap)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target once with field=frequency_cap only when it differs from the approved state."
+     }
+    ],
+    "verify": "field_verified true for frequency_cap in its approved state.",
+    "evidence_refs": []
+   },
+   {
+    "id": "schedule-contact-limit-state",
+    "kind": "primary",
+    "stage": "schedule",
+    "field": "contact_limit",
+    "when": "contact_limit is not verified and its switch is listed in owned_targets.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned target for contact_limit (Contact limit)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target once with field=contact_limit only when it differs from the approved state."
+     }
+    ],
+    "verify": "field_verified true for contact_limit in its approved state.",
+    "evidence_refs": []
+   }
+  ],
+  "recovery": [
+   {
+    "text": "A refusal is pre-dispatch and retry-safe. Read its owned_targets and target_conditions, then act on a listed ref or satisfy the named condition.",
+    "evidence_refs": []
+   },
+   {
+    "text": "If a picker stays closed after one opener click, focus the combobox and press browser_key ArrowDown once with its field, then observe; inspect the popup state before any other method.",
+    "evidence_refs": []
+   },
+   {
+    "text": "When an observation returns unchanged=true, switch evidence source (inspect a specific ref, accessibility mode, a screenshot) or act; do not observe the same way again.",
+    "evidence_refs": []
+   }
+  ],
+  "dos": [
+   {
+    "text": "Pass field= on every write aimed at a payload field and approach=<procedure id> when following a procedure.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Prefer refs listed in owned_targets for field writes.",
+    "evidence_refs": []
+   }
+  ],
+  "donts": [
+   {
+    "text": "Don't repeat a dispatched action whose outcome is unverified.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Don't change link tracking or any default the payload keeps unchanged.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Don't click Save & Publish, Send, Send Test, Activate or Finish Later.",
+    "evidence_refs": []
+   }
+  ]
+ },
+ "provenance": {
+  "source": "ENGINEER_REVIEWED_SEED",
+  "note": "Procedures adapted from the RCS generic seed (rcs-generic-seed-v1), itself derived from live-verified SMS procedures (SMS strategy 8797bb9d), plus WhatsApp SKILL.md knowledge (WABA before Business number). All are untested for WhatsApp until a WhatsApp Observer readback in a live WhatsApp run verifies them.",
+  "imported_from": {
+   "channel": "RCS",
+   "seed_version": "rcs-generic-seed-v1",
+   "seed_sha256": "ad4881922acd1b9c94009d91ef0e86b8ac43f65d8ed7aec24ac496c4c1275c33"
+  }
+ }
+}

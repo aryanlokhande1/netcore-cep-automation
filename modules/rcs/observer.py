@@ -8,7 +8,8 @@ from stagehand.rpc_client import RPCError
 
 from browser.observed_control import protected_document
 from browser.protected_tabs import bound_tab_observable
-from modules.rcs.contract import STAGE_FIELDS, approved_values, campaign_route, tenant_route
+from modules.rcs.channel_profile import RCS
+from modules.rcs.contract import tenant_route
 from modules.rcs.surface import SURFACE
 from modules.whatsapp.browser_baseline import reject_security_negatives
 from modules.whatsapp.contract import V2Stop
@@ -17,7 +18,10 @@ from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
 
 
 class Observer:
-    def __init__(self, browser, binding, payload, *, dashboard):
+    channel = RCS
+
+    def __init__(self, browser, binding, payload, *, dashboard, channel=RCS):
+        self.channel = channel
         self.browser = browser
         self.binding = binding
         self.dashboard = dashboard
@@ -36,7 +40,7 @@ class Observer:
             if (session == binding.session and not self.stop_code and url != 'about:blank'
                     and kind in ('DOCUMENT_REQUEST', 'DOCUMENT_COMMITTED', 'SAME_DOCUMENT_NAVIGATION')
                     and not tenant_route(url)):
-                self.stop_code = 'RCS_CAMPAIGN_TENANT_OR_ORIGIN_CHANGED'
+                self.stop_code = self.channel.c('CAMPAIGN_TENANT_OR_ORIGIN_CHANGED')
             if previous:
                 previous(kind, session, url, **kwargs)
 
@@ -59,7 +63,7 @@ class Observer:
 
     def coherence_event(self, state, failed, **details):
         facts = {'stage': self.stage, 'status': state, 'failed_predicates': failed, **details}
-        ref = self.browser.trace.agent_event('rcs_document_coherence', role='observer', **facts)
+        ref = self.browser.trace.agent_event(self.channel.kind('document_coherence'), role='observer', **facts)
         self.coherence.append({'evidence_ref': ref, **facts})
 
     def require_owned(self):
@@ -68,7 +72,7 @@ class Observer:
             raise V2Stop(self.stop_code, owner='authorization', unsafe=True)
         if not self.owned_tab_current():
             self.coherence_event('STOP', ['confirmed_dashboard_and_campaign_target_retained'])
-            raise V2Stop('RCS_PROTECTED_TAB_OWNERSHIP_CHANGED', owner='browser', unsafe=True)
+            raise V2Stop(self.channel.c('PROTECTED_TAB_OWNERSHIP_CHANGED'), owner='browser', unsafe=True)
 
     async def document_url(self):
         try:
@@ -99,7 +103,7 @@ class Observer:
             self.require_owned()
             if not active or active.page_id != self.page.page_id:
                 self.coherence_event('STOP', ['sdk_campaign_tab_active'])
-                raise V2Stop('RCS_CAMPAIGN_TAB_NOT_ACTIVE', owner='browser', unsafe=True)
+                raise V2Stop(self.channel.c('CAMPAIGN_TAB_NOT_ACTIVE'), owner='browser', unsafe=True)
             differences = navigation_url_difference(last, frame_url) if last != frame_url else []
             observed_url = frame_url
             if differences == ['fragment'] and first == last and frame.get('id') == before[4]:
@@ -113,11 +117,11 @@ class Observer:
                 if address and address != 'about:blank' and not (
                         tenant_route(address) and browser.policy.permits(address)):
                     self.coherence_event('STOP', ['tenant_and_origin_match'])
-                    raise V2Stop('RCS_PROTECTED_ROUTE_CHANGED', owner='authorization', unsafe=True)
+                    raise V2Stop(self.channel.c('PROTECTED_ROUTE_CHANGED'), owner='authorization', unsafe=True)
 
             entry = self.stage == 'entry'
             route_ok = bool(last) and (
-                last == 'about:blank' if entry else campaign_route(last, self.stage) or last == allow_source)
+                last == 'about:blank' if entry else self.channel.campaign_route(last, self.stage) or last == allow_source)
             after = protected_document(browser)
             checks = {
                 'owned_campaign_target_session_generation': before[:3] == after[:3] == self.session,
@@ -150,19 +154,24 @@ class Observer:
                 self.coherence_event('WAIT_READ_ONLY', failed, sdk_cdp_url_differences=differences)
                 prior_failure = failed
             if monotonic() >= deadline:
-                self.coherence_event('STOP', failed, code='RCS_PROTECTED_DOCUMENT_NOT_COHERENT')
-                raise V2Stop('RCS_PROTECTED_DOCUMENT_NOT_COHERENT', owner='browser', unsafe=True)
+                self.coherence_event('STOP', failed, code=self.channel.c('PROTECTED_DOCUMENT_NOT_COHERENT'))
+                raise V2Stop(self.channel.c('PROTECTED_DOCUMENT_NOT_COHERENT'), owner='browser', unsafe=True)
             await asyncio.sleep(.25)
 
     async def sample(self, *, picker=None, allow_source=None):
         document = await self.protect(allow_source=allow_source)
-        settings = {'stage': self.stage, 'fields': STAGE_FIELDS[self.stage],
-                    'values': approved_values(self.payload), 'picker': picker}
+        channel = self.channel
+        settings = {'stage': self.stage, 'fields': channel.stage_fields[self.stage],
+                    'values': channel.approved_values(self.payload), 'picker': picker,
+                    'setup_anchor': list(channel.setup_anchor), 'summary_labels': dict(channel.summary_labels),
+                    'preview_headings': list(channel.preview_headings), 'ttl': channel.ttl,
+                    'preview_optional': list(channel.preview_optional),
+                    'preview_name_scope': channel.preview_name_scope}
         facts = await self.browser.page.evaluate(SURFACE.replace('SETTINGS', json.dumps(settings)))
         if document != await self.protect(allow_source=allow_source):
-            raise V2Stop('RCS_OBSERVATION_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            raise V2Stop(self.channel.c('OBSERVATION_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
         if facts['duplicate']:
-            raise V2Stop('RCS_DUPLICATE_CAMPAIGN_NAME', owner='application', unsafe=True)
+            raise V2Stop(self.channel.c('DUPLICATE_CAMPAIGN_NAME'), owner='application', unsafe=True)
         return facts, document
 
     @staticmethod
@@ -191,7 +200,8 @@ class Observer:
                 'loading': loading, 'settle_elapsed_seconds': round(elapsed, 3)}
 
     def readback(self, facts):
-        fields = {key: self.selected(facts, key) for key in STAGE_FIELDS[self.stage]}
+        channel = getattr(self, 'channel', RCS)  # RCS unless bound (doubles may omit it)
+        fields = {key: self.selected(facts, key) for key in channel.stage_fields[self.stage]}
         summary = {key: value for key, value in facts['summary'].items() if key in fields}
         result = {'stage': self.stage, 'visible': facts['visible_stage'], 'fields': fields,
                   'bound_controls': list(facts['fields']), 'summary': summary,
@@ -262,16 +272,17 @@ class Observer:
 
     def preview(self, facts, scheduled):
         rows = facts['preview']
-        required = ('campaign_name', 'bot_name', 'tags', 'google_analytics_tracking',
-                    'include', 'exclude', 'template_name', 'send_later')
-        fields = {key: rows.get(key) is True for key in required}
-        setup_fields = ('audience_type', 'exclude_enabled')
+        fields = {key: rows.get(key) is True for key in self.channel.preview_required}
+        setup_fields = self.channel.preview_optional
         earlier = [key for key in setup_fields if rows.get(key) is None]
         fields.update({key: rows[key] is True for key in setup_fields if key not in earlier})
-        fields['schedule'] = _parse_display(rows.get('schedule')) == scheduled.replace(tzinfo=None)
-        fields['timezone'] = _zone_matches(rows.get('timezone'), self.payload['schedule']['timezone'])
-        ttl = self.ttl_expiry(rows.get('ttl'))
-        fields['ttl'] = self.original_ttl is not None and ttl == self.original_ttl
+        for key, check in (('schedule', lambda raw: _parse_display(raw) == scheduled.replace(tzinfo=None)),
+                           ('timezone', lambda raw: _zone_matches(raw, self.payload['schedule']['timezone']))):
+            if key not in earlier:  # an undisplayed optional row keeps its Schedule-stage readback
+                fields[key] = check(rows.get(key))
+        ttl = self.ttl_expiry(rows.get('ttl')) if self.channel.ttl else None
+        if self.channel.ttl:
+            fields['ttl'] = self.original_ttl is not None and ttl == self.original_ttl
         missing = sorted(field for field, ok in fields.items() if not ok)
         return {'stage': 'preview', 'visible': facts['visible_stage'], 'fields': fields,
                 'ttl': ttl.isoformat() if ttl else None, 'unverified_fields': missing,

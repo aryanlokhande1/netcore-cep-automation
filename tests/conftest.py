@@ -13,3 +13,7 @@ def isolated_generic_strategy_store(tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('strategy-store'))
     monkeypatch.setattr(rcs_learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('rcs-strategy-store'))
+    from modules.whatsapp import campaign_learning, campaign_workflow
+
+    monkeypatch.setattr(campaign_learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('whatsapp-strategy-store'))
+    monkeypatch.setattr(campaign_workflow, 'STATE', tmp_path_factory.mktemp('whatsapp-campaign-state'))

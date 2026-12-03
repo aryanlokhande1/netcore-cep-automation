@@ -1,5 +1,9 @@
 # Netcore Agent architecture
 
+## WhatsApp on the shared runtime, 2 December 2026
+
+WhatsApp campaign creation uses the same continuous Campaign Doer, Observer, transition and claim guards, LangGraph iteration lifecycle and shared Teacher as RCS. These are bound through a channel profile (`modules/rcs/channel_profile.py`). WhatsApp has its own payload grant, private state and learning lineage. The legacy WhatsApp graphs remain for their separately authorized routes. On this runtime, reaching Preview and verifying Preview values are separate recorded outcomes.
+
 This is the approved target for Phase 2. See [implementation status](IMPLEMENTATION_STATUS.md) for the current behavior and saved evidence, and [MCP contract](MCP_CONTRACT.md) for capability boundaries. Phase 1 changes storage and documentation only.
 
 ## Autonomous SMS and RCS amendment, 30 November 2026

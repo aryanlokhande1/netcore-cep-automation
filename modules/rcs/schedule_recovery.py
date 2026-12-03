@@ -6,6 +6,7 @@ from time import monotonic
 from browser.observed_control import observed_node
 from browser.operator_console import OperatorConsole
 from modules.rcs.calendar import RCS_SCHEDULE_VIEW
+from modules.rcs.channel_profile import RCS
 from modules.rcs.contract import STAGE_FIELDS, schedule_time
 from modules.whatsapp.contract import SetupStop, V2Stop
 from modules.whatsapp.schedule_draft import _zone_matches
@@ -70,8 +71,11 @@ HANDOFF_GUARD = r'''(()=>{
 
 
 class ScheduleRecovery:
+    channel = RCS
+
     def __init__(self, tools):
         self.tools = tools
+        self.channel = getattr(tools, 'channel', RCS)
         self.approaches = []
         self.handoff_used = False
         self.deadline = None
@@ -79,27 +83,27 @@ class ScheduleRecovery:
     async def confirm(self, console, prompt_id, instruction, *, done=False):
         remaining = (self.deadline or monotonic() + 40) - monotonic()
         if remaining < 1:
-            raise V2Stop('RCS_SCHEDULE_HANDOFF_TIMEOUT', owner='authorization', unsafe=True)
+            raise V2Stop(self.channel.c('SCHEDULE_HANDOFF_TIMEOUT'), owner='authorization', unsafe=True)
         try:
             return await asyncio.wait_for(console.confirm_sms_handoff(prompt_id,
                 instruction + f' Remaining handoff time: {int(remaining)} seconds.',
                 max(1, int(remaining)), done=done), remaining)
         except asyncio.TimeoutError:
-            raise V2Stop('RCS_SCHEDULE_HANDOFF_TIMEOUT', owner='authorization', unsafe=True) from None
+            raise V2Stop(self.channel.c('SCHEDULE_HANDOFF_TIMEOUT'), owner='authorization', unsafe=True) from None
 
     async def current(self, document):
         tools = self.tools
         if tools.pending or tools.stage != 'schedule' or await tools.protect() != document:
-            raise V2Stop('RCS_SCHEDULE_RECOVERY_SCOPE_CHANGED', owner='authorization', unsafe=True)
+            raise V2Stop(self.channel.c('SCHEDULE_RECOVERY_SCOPE_CHANGED'), owner='authorization', unsafe=True)
         for _ in range(5):
             facts = await tools.read()
             if (facts.get('stage') != 'schedule' or not facts.get('visible')
                     or 'MISMATCH' in facts.get('summary_status', {}).values()):
-                raise V2Stop('RCS_SCHEDULE_RECOVERY_STATE_UNVERIFIED', owner='recognition')
+                raise V2Stop(self.channel.c('SCHEDULE_RECOVERY_STATE_UNVERIFIED'), owner='recognition')
             if facts.get('schedule_readiness', {}).get('ready'):
                 return facts
             await asyncio.sleep(.35)
-        raise V2Stop('RCS_SCHEDULE_CONTROLS_NOT_STABLE', owner='recognition')
+        raise V2Stop(self.channel.c('SCHEDULE_CONTROLS_NOT_STABLE'), owner='recognition')
 
     async def accessibility(self, field):
         tools = self.tools
@@ -112,7 +116,7 @@ class ScheduleRecovery:
         identity = await observed_node(tools.browser, selector)
         tree = await tools.browser.guard.send('Accessibility.getFullAXTree', {'depth':12}, document[1])
         if await tools.protect() != document:
-            raise V2Stop('RCS_ACCESSIBILITY_DOCUMENT_CHANGED', owner='browser', unsafe=True)
+            raise V2Stop(self.channel.c('ACCESSIBILITY_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
         expected = 'send later' if field == 'send_later' else 'select date and time'
         role = 'radio' if field == 'send_later' else 'textbox'
         matches = [node for node in tree.get('nodes', []) if not node.get('ignored')
@@ -141,7 +145,7 @@ class ScheduleRecovery:
                     await tools.act('send_later', 'target', lambda loc:loc.click(timeout=tools.timeout_ms), pending=True)
                     return await tools.selected('send_later')
                 except (V2Stop, SetupStop) as error:
-                    stale = error.code in ('RCS_TARGET_STALE','STALE_CONTROL_REFERENCE',
+                    stale = error.code in (self.channel.c('TARGET_STALE'),'STALE_CONTROL_REFERENCE',
                                            'CONTROL_IDENTITY_NOT_UNIQUE','ACTION_LOCATOR_NOT_UNIQUE')
                     if not stale or tools.pending or getattr(error, 'unsafe', False):
                         raise
@@ -175,19 +179,19 @@ class ScheduleRecovery:
                        'Leave the actual default TTL unchanged. Do not click Save, Save and Preview, Publish, Activate or Send.')
         prompt_id = 'rcs_schedule_' + phase
         if await self.confirm(console, prompt_id, instruction) not in (True, 'yes'):
-            raise V2Stop('RCS_OPERATOR_STOP', owner='authorization', unsafe=True)
+            raise V2Stop(self.channel.c('OPERATOR_STOP'), owner='authorization', unsafe=True)
         await self.current(document)
         await tools.guard_writes(document)
         facts, _ = await tools.observer.sample()
         row = facts['fields'].get('send_later', {})
         if phase == 'mode':
-            tools.require(row.get('control') and row.get('target'), 'RCS_SCHEDULE_HANDOFF_TARGET_UNBOUND')
+            tools.require(row.get('control') and row.get('target'), self.channel.c('SCHEDULE_HANDOFF_TARGET_UNBOUND'))
         else:
             view = await tools.calendar.view()
             tools.require(view.get('date') and view.get('send_later') and view.get('popup_count') == 0
                           and len(view.get('timezone', [])) == 1
                           and _zone_matches(view['timezone'][0], tools.payload['schedule']['timezone']),
-                          'RCS_SCHEDULE_HANDOFF_CALENDAR_UNBOUND')
+                          self.channel.c('SCHEDULE_HANDOFF_CALENDAR_UNBOUND'))
         settings = {'phase':phase,'control':row.get('control'),'target':row.get('target'),
                     'year':scheduled.year,'hour':scheduled.hour,'minute':scheduled.minute,
                     'months':[scheduled.strftime('%b').lower(),scheduled.strftime('%B').lower()],
@@ -198,19 +202,19 @@ class ScheduleRecovery:
         expression = HANDOFF_GUARD.replace('HANDOFF_SETTINGS', json.dumps(settings)).replace(
             'CALENDAR_READ_EXPRESSION', RCS_SCHEDULE_VIEW.replace('SETTINGS', json.dumps(tools.calendar.settings)))
         tools.claim()  # Manual field events may persist; retain the existing durable claim.
-        tools.require(await tools.browser.page.evaluate(expression) is True, 'RCS_SCHEDULE_HANDOFF_GUARD_UNAVAILABLE')
+        tools.require(await tools.browser.page.evaluate(expression) is True, self.channel.c('SCHEDULE_HANDOFF_GUARD_UNAVAILABLE'))
         tools.pending = True
         tools.operator_assisted = True
         try:
             if await self.confirm(console, prompt_id, instruction, done=True) not in (True, 'yes'):
-                raise V2Stop('RCS_OPERATOR_STOP', owner='authorization', unsafe=True)
+                raise V2Stop(self.channel.c('OPERATOR_STOP'), owner='authorization', unsafe=True)
             if await tools.protect() != document:
-                raise V2Stop('RCS_SCHEDULE_HANDOFF_DOCUMENT_CHANGED', owner='authorization', unsafe=True)
+                raise V2Stop(self.channel.c('SCHEDULE_HANDOFF_DOCUMENT_CHANGED'), owner='authorization', unsafe=True)
             tools.require(await tools.browser.page.evaluate(
-                'window.__netcoreRcsScheduleRecovery?.blocked') == 0, 'RCS_SCHEDULE_HANDOFF_SCOPE_VIOLATION')
+                'window.__netcoreRcsScheduleRecovery?.blocked') == 0, self.channel.c('SCHEDULE_HANDOFF_SCOPE_VIOLATION'))
             result = await verify()
             tools.require(await tools.browser.page.evaluate(
-                'window.__netcoreRcsScheduleRecovery?.blocked') == 0, 'RCS_SCHEDULE_HANDOFF_SCOPE_VIOLATION')
+                'window.__netcoreRcsScheduleRecovery?.blocked') == 0, self.channel.c('SCHEDULE_HANDOFF_SCOPE_VIOLATION'))
             stats = await tools.browser.page.evaluate('(()=>{const s=window.__netcoreRcsScheduleRecovery;'
                 'return {clicks:s.clicks,changes:s.changes,blocked:s.blocked}})()')
             for _ in range(stats['clicks']):
@@ -227,14 +231,14 @@ class ScheduleRecovery:
             tools.event('schedule_autonomous_stop', dispatch_status='OUTCOME_UNVERIFIED' if tools.pending else 'NOT_DISPATCHED',
                         approaches=list(self.approaches), operator_assistance_permitted=False)
             from modules.rcs.tools import autonomous_exhaustion
-            raise autonomous_exhaustion(tools.pending)
+            raise autonomous_exhaustion(tools.pending, tools.channel)
         if self.handoff_used or tools.pending:
-            raise V2Stop('RCS_SCHEDULE_RECOVERY_EXHAUSTED', owner='recognition', unsafe=True)
+            raise V2Stop(self.channel.c('SCHEDULE_RECOVERY_EXHAUSTED'), owner='recognition', unsafe=True)
         deadline = getattr(tools, 'tool_deadline', None)
         if deadline is not None and deadline - monotonic() < 20:
             # No manual interaction started: let the same Doer request the composed field
             # again with a fresh MCP call window, without rerunning exhausted approaches.
-            return {'ok':False,'code':'RCS_SCHEDULE_HANDOFF_READY','retry_safe':True,'terminal':False}
+            return {'ok':False,'code':self.channel.c('SCHEDULE_HANDOFF_READY'),'retry_safe':True,'terminal':False}
         self.deadline = deadline or monotonic() + 40
         self.handoff_used = True
         document = await tools.protect()
@@ -248,14 +252,14 @@ class ScheduleRecovery:
         if not current['fields'].get('ttl'):
             current = await tools.recover_ttl()
         tools.require(current['fields'].get('ttl') and tools.observer.original_ttl is not None,
-                      'RCS_SCHEDULE_HANDOFF_DEFAULT_TTL_UNVERIFIED')
+                      self.channel.c('SCHEDULE_HANDOFF_DEFAULT_TTL_UNVERIFIED'))
         if not current['fields'].get('schedule'):
             async def verified_schedule():
                 await tools.calendar.verify()
                 result = await tools.read()
                 tools.require(all(result['fields'].get(key) for key in STAGE_FIELDS['schedule'])
                               and 'MISMATCH' not in result.get('summary_status', {}).values(),
-                              'RCS_SCHEDULE_HANDOFF_READBACK_UNVERIFIED')
+                              self.channel.c('SCHEDULE_HANDOFF_READBACK_UNVERIFIED'))
                 return result
             await self.phase('date', verified_schedule)
         tools.pending = False

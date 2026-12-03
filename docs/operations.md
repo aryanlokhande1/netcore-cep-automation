@@ -252,6 +252,10 @@ The manifest `.runtime-state/sms-preview/guarded-template-to-preview-one-attempt
 
 After supervised Login and the exact payload grant, the Campaign Doer uses current Content evidence to attempt the guarded Template opener and, if available, its owned search. It advances only after exact Template name and ID are independently verified. Schedule and Preview remain in scope. A missing or ambiguous opener, picker owner, result or verification predicate is grounds to stop and capture evidence. The owned browser closes before any Teacher review. The run cannot save, publish, activate or send.
 
+## WhatsApp campaign through Preview
+
+Run `scripts/run-whatsapp-campaign.ps1`. It is the shared continuous runtime with the WhatsApp channel. Without `-Run` it is a read-only check of the grant, schedule, eligibility and loaded strategy. A live autonomous run needs `-Run -Autonomous -IndependentAttempts -AcceptTestDrafts -AttemptId <fresh UUID>`. Evidence lands in `outputs/human-assisted/login-whatsapp-<run>/` as `whatsapp-attempt-evidence.json` and `whatsapp-result.json`. The run stops at Preview and never clicks Save & Publish.
+
 ## RCS campaign through Preview
 
 From PowerShell, `./scripts/run-rcs.ps1 -AttemptId ([guid]::NewGuid())` checks the exact payload and digest, creation URL, startup configuration, schedule and supplied UUID without creating a browser. For autonomous check-only, add `-Autonomous -IndependentAttempts`. SMS check-only uses `./scripts/run-sms.ps1 -Autonomous -AttemptId ([guid]::NewGuid())`. Both approved campaign payloads are scheduled for 2 December 2026 at 16:00 Asia/Kolkata.

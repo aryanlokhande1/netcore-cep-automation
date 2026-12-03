@@ -33,6 +33,8 @@ _TEACHER_EVENTS = {'rcs_teacher_review', 'teacher_assessment', 'sms_teacher_resu
 _OBSERVER_EVENTS = {'rcs_observer_result', 'sms_stage_readback', 'deterministic_readback', 'observer_verdict'}
 _BROWSER_EVENTS = {'browser_action', 'browser_action_started', 'browser_action_rejected', 'rcs_browser_operation'}
 _TOOL_EVENTS = {'tool_invocation', 'tool_result', 'rcs_tool_started', 'rcs_tool_finished'}
+_REGULAR_CAMPAIGN_KINDS = (set(_STRATEGY_EVENTS) | _TEACHER_EVENTS | _OBSERVER_EVENTS | _BROWSER_EVENTS | _TOOL_EVENTS
+                           | {'rcs_document_coherence'})
 _SAFE_ARGUMENTS = {
     'action', 'approach', 'destination', 'field', 'gesture', 'key', 'method', 'part', 'reference',
     'screenshot_id', 'scope', 'strategy', 'focus', 'step', 'x', 'y', 'delta_y', 'milliseconds', 'argument_count',
@@ -53,7 +55,7 @@ _COLORS = {
     'Warning': '33', 'Recovery': '33', 'Teacher': '35', 'Learning': '35',
 }
 _BROWSER_LABELS = {
-    'approved RCS Setup', 'Important Update banner close', 'Setup readiness', 'owned dropdown',
+    'approved RCS Setup', 'approved WhatsApp Setup', 'Important Update banner close', 'Setup readiness', 'owned dropdown',
     'stage observation', 'audience readiness', 'content readiness', 'schedule readiness', 'preview readiness',
 }
 _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]')
@@ -194,6 +196,10 @@ class ConsolePresenter:
 
     def emit(self, event, *, raw_line=None, fallback=None):
         kind = event.get('kind')
+        if isinstance(kind, str) and kind.startswith('whatsapp_') and 'rcs_' + kind[9:] in _REGULAR_CAMPAIGN_KINDS:
+            # WhatsApp runs on the shared regular-campaign runtime; display its events like RCS's.
+            kind = 'rcs_' + kind[9:]
+            event = {**event, 'kind': kind, 'phase': 'rcs_campaign' if event.get('phase') == 'whatsapp_campaign' else event.get('phase')}
         stamp = re.search(r'(?<!\d)\d{2}:\d{2}:\d{2}(?!\d)', str(event.get('timestamp', '')))
         self.timestamp = stamp.group() + ' ' if stamp else ''
         stage = _identifier(event.get('stage'))

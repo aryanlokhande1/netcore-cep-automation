@@ -45,6 +45,10 @@ async def run(args):
         from modules.rcs.workflow import run as run_rcs
 
         return await run_rcs(args)
+    if args.command == 'whatsapp-campaign':
+        from modules.whatsapp.campaign_workflow import run as run_whatsapp_campaign
+
+        return await run_whatsapp_campaign(args)
     if args.command == 'sms-preflight':
         from modules.sms.contract import ENGINEERING_CAMPAIGN_NAME, SCHEDULE, load_sms_payload
         from modules.sms.preflight import Preflight, verify_future_schedule
@@ -580,6 +584,18 @@ def build_parser():
     rcs.add_argument('--first-iteration', type=int, choices=(1, 2, 3), default=1)
     rcs.add_argument('--autonomous-login-only', action='store_true',
                      help='Autonomous Login diagnostic: stop at the independently verified dashboard; no campaign entry')
+    from modules.whatsapp.campaign_contract import PAYLOAD_FILE as WHATSAPP_PAYLOAD_FILE
+
+    whatsapp_campaign = sub.add_parser('whatsapp-campaign',
+                                       help='Run the approved WhatsApp campaign through Preview on the shared runtime')
+    add_console_verbosity(whatsapp_campaign)
+    whatsapp_campaign.add_argument('--payload', default=str(WHATSAPP_PAYLOAD_FILE))
+    whatsapp_campaign.add_argument('--approve-payload-sha256', required=True)
+    whatsapp_campaign.add_argument('--attempt-id', type=UUID, action='append')
+    for flag in ('--check-only', '--authorized-live', '--authorized-inference', '--accept-test-drafts',
+                 '--independent-attempts'):
+        whatsapp_campaign.add_argument(flag, action='store_true')
+    whatsapp_campaign.add_argument('--first-iteration', type=int, choices=(1, 2, 3), default=1)
     sms_preflight = sub.add_parser('sms-preflight', help='Check SMS prerequisites after protected operator-confirmed Login')
     add_console_verbosity(sms_preflight)
     sms_preflight.add_argument('--check-only', action='store_true',
@@ -618,7 +634,7 @@ def build_parser():
                                help='Authorize privacy-masked campaign UI captures for the read-only Teacher')
     sms_preflight.add_argument('--session-seconds', type=int, default=900)
     sms_preflight.add_argument('--accept-test-drafts', action='store_true')
-    for campaign_parser in (sms_preflight, rcs):
+    for campaign_parser in (sms_preflight, rcs, whatsapp_campaign):
         campaign_parser.add_argument('--autonomous-campaign', action='store_true', help='Use independently verified normal Login and exact launch payload authorization')
         campaign_parser.add_argument('--launch-tenant', default='bajajfinservmarket')
         campaign_parser.add_argument('--launch-expires-at', help='Timezone-aware ISO expiry required for an autonomous live grant')

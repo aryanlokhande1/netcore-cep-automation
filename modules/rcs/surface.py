@@ -156,8 +156,15 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  });
  const summary=oneOf(leaf(summaries));
  const summaryAreas=summary?[summary]:[];
- const finalHeading=oneOf(leaf(list(document,headings).filter(n=>exact(n.innerText,['Preview','Campaign Preview','RCS Campaign Preview','RCS Preview']))));
- const finalRoot=finalHeading?.closest('main,[role=main],[role=tabpanel],section')||finalHeading?.parentElement;
+ const finalHeading=oneOf(leaf(list(document,headings).filter(n=>exact(n.innerText,['Preview','Campaign Preview',...(s.preview_headings||['RCS Campaign Preview','RCS Preview'])]))));
+ // SMS live 37642105: Netcore's shared Preview page has no landmark; its "Campaign details" heading and
+ // the Label:/value rows share the smallest ancestor that also shows the exact approved campaign name.
+ const nameScope=s.preview_name_scope&&finalHeading?(()=>{
+   for(let n=finalHeading.parentElement,i=0;n&&n!==document.body&&i<10;n=n.parentElement,i++)
+     if(campaignText(n.innerText).includes(s.values.campaign_name))return n;
+   return null;})():null;
+ const finalRoot=s.preview_name_scope?nameScope:
+   finalHeading?.closest('main,[role=main],[role=tabpanel],section')||finalHeading?.parentElement;
  const rowElements='dt,dd,th,td,label,li,span,div,p,strong,mat-panel-title,mat-chip,mat-chip-row';
  const rows=(roots,names)=>roots.flatMap(root=>{
    const inline=n=>{
@@ -189,7 +196,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    audience_type:['Audience type','Audience mode'],include:['Include list/segment','Included list/segment','Included Audience','Include Audience','Target audience'],
    exclude_enabled:['Exclude enabled','Exclusion enabled','Exclude lists/segments enabled'],exclude:['Exclude list/segment','Excluded list/segment','Excluded Audience','Exclude Audience'],
    template_name:['Template','Template name'],send_later:['When to send','Send mode'],
-   schedule:['Scheduled date and time','Schedule','Send date and time'],ttl:['Time to live','TTL'],timezone:['Timezone','Time zone']};
+   schedule:['Scheduled date and time','Schedule','Send date and time'],ttl:['Time to live','TTL'],timezone:['Timezone','Time zone'],
+   ...(s.summary_labels||{})};
  const controls={text:'input:not([type=password]):not([type=hidden]):not([type=email]):not([type=search]):not([type=radio]):not([type=checkbox])',
    picker:'select,[role=combobox],button[aria-haspopup]',tag:'input[role=combobox],[role=combobox],button[aria-haspopup]',
    switch:'input[type=checkbox],[role=switch],[role=checkbox]',radio:'input[type=radio],[role=radio]'};
@@ -352,14 +360,21 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
      return [key,values.length===0?'UNREADABLE':values.every(value=>matching(value,wanted))?'MATCH':'MISMATCH'];
    }));
  const summaryMatches=Object.fromEntries(Object.entries(summaryStatus).map(([key,status])=>[key,status==='MATCH']));
+ // RCS live 36ddb6c2: the Observer-protected campaign/campaign/preview?channel&id page names no heading (no
+ // "Campaign details"; its section headings are unnamed). Without a recognized heading the Preview is identified
+ // by that protected route (checked before this script runs), the final action, the absence of Save and Preview
+ // and exactly one "Campaign name" row showing the exact approved name; rows are then read in that document.
+ const nameAnchored=s.stage==='preview'&&!finalHeading&&
+   uniqueValue(rows([document.body],summaryLabels.campaign_name))===s.values.campaign_name;
+ const previewRoot=finalRoot||(nameAnchored?document.body:null);
  const previewRows={};
  for(const [key,names] of Object.entries(summaryLabels)){
-   const actual=uniqueValue(rows(finalRoot?[finalRoot]:[],names));
+   const actual=uniqueValue(rows(previewRoot?[previewRoot]:[],names));
    if(['schedule','timezone','ttl'].includes(key))previewRows[key]=actual;
-   else if(['audience_type','exclude_enabled'].includes(key)&&actual===null)previewRows[key]=null;
+   else if((s.preview_optional||['audience_type','exclude_enabled']).includes(key)&&actual===null)previewRows[key]=null;
    else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
  }
- const ttlState=s.stage==='schedule'?rcsTtlState():null;
+ const ttlState=s.stage==='schedule'&&s.ttl!==false?rcsTtlState():null;
  // Labeled Summary rows of the committed schedule (live 9453a84f: the applied value and the default TTL
  // were displayed while the TTL section bound no control). Date/zone-shaped values only.
  const labeledRows=s.stage==='schedule'?Object.fromEntries(['schedule','timezone','ttl'].map(key=>{
@@ -431,11 +446,11 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    list(scheduleRoot,'[aria-busy=true],[role=progressbar]:not([aria-valuenow]),progress:not([value]),mat-spinner,mat-progress-spinner[mode=indeterminate]').length>0||
    list(scheduleRoot,'[role=status],[aria-live]').some(node=>/^loading(?: schedule)?[.\u2026]*$/i.test(campaignText(node.innerText))));
  const visibleStage={
-   setup:boundFields.includes('campaign_name')&&boundFields.includes('bot_name'),
+   setup:(s.setup_anchor||['campaign_name','bot_name']).every(key=>boundFields.includes(key)),
    audience:boundFields.includes('audience_type'),
    content:boundFields.includes('template_name'),
    schedule:boundFields.includes('send_later'),
-   preview:!!finalHeading&&!!finalRoot&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
+   preview:(!!finalHeading&&!!finalRoot||nameAnchored)&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
  }[s.stage]===true;
  return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
    advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,summary_rows:summaryRows,

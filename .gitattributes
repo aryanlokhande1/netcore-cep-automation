@@ -4,3 +4,5 @@
 /skills/rcs/*.md text eol=lf
 /skills/sms/strategy.generic.json text eol=lf
 /skills/rcs/strategy.generic.json text eol=lf
+/skills/whatsapp/campaign/*.md text eol=lf
+/skills/whatsapp/campaign/strategy.generic.json text eol=lf

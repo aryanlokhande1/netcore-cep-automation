@@ -28,7 +28,7 @@ class CampaignLaunchGrant:
         try:
             expiry = datetime.fromisoformat(args.launch_expires_at)
             ident = str(UUID(str(attempt_id)))
-            valid = (channel in {'sms','rcs'} and args.autonomous_campaign is True
+            valid = (channel in {'sms','rcs','whatsapp'} and args.autonomous_campaign is True
                 and args.authorized_live is True and args.authorized_inference is True
                 and args.accept_test_drafts is True and args.launch_tenant == 'bajajfinservmarket'
                 and isinstance(digest,str) and re.fullmatch('[a-f0-9]{64}',digest)
