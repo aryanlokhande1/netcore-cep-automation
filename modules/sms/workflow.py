@@ -995,6 +995,9 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
             # Loaded is not applied, and applied is not verified: record both separately.
             evidence['guidance_application'] = learning.record_application(strategy, trace)
             exercises = evidence['guidance_application']['exercises']
+            from learning.knowledge import observe_exercises
+
+            evidence['knowledge_observer_outcomes'] = observe_exercises('sms', trace.run_id, exercises, trace=trace)
             print(f'[LEARNING] {len(exercises)} procedure(s) exercised, '
                   f'{sum(row["outcome"] == "VERIFIED" for row in exercises)} independently verified', flush=True)
         else:

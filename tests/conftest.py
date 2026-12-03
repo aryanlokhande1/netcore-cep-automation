@@ -17,3 +17,5 @@ def isolated_generic_strategy_store(tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(campaign_learning, 'STRATEGY_ROOT', tmp_path_factory.mktemp('whatsapp-strategy-store'))
     monkeypatch.setattr(campaign_workflow, 'STATE', tmp_path_factory.mktemp('whatsapp-campaign-state'))
+    # Learned knowledge overlay: tests never touch the private runtime store.
+    monkeypatch.setenv('NETCORE_KNOWLEDGE_STATE', str(tmp_path_factory.mktemp('knowledge-state')))

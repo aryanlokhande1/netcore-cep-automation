@@ -1553,13 +1553,35 @@ GENERIC_TEACHER_PROMPT = (
     '6. Return revision null with classification NO_CHANGE only when nothing improves. Use retired only for '
     'procedures you intentionally remove, citing evidence that they failed when they were exercised.\n'
     'System-derived facts (when supplied; computed from the sealed evidence without a model): '
-    'observer_field_outcomes is the authoritative Observer result per stage and field. final true is verified '
-    'whatever procedure_exercises says; action_needed false means the application already showed the approved '
-    'value, so no procedure was required. A procedure that was not exercised is not a failed or unverified field; '
-    'never report a field with final true as unverified. deterministic_findings are implementation defects: '
-    'report every confirmed one as a capability_defect citing its evidence_refs and never teach a Doer '
-    'workaround for it. An unconfirmed one is a candidate: teach a reveal step only when the evidence shows a '
-    'supported page-changing action the Doer did not try; otherwise report it as a capability_defect.')
+    'observer_field_outcomes is the authoritative Observer result per stage and field. status VERIFIED or '
+    'VERIFIED_WITHOUT_INTERACTION (older packets: final true) is verified whatever procedure_exercises says; '
+    'VERIFIED_WITHOUT_INTERACTION (older: action_needed false) means the application already showed the approved '
+    'value, so no procedure was required; PREVIOUSLY_VERIFIED was verified earlier but not at the end; UNRESOLVED '
+    'was read and never verified; NOT_READ was never read. A procedure that was not exercised is not a failed or '
+    'unverified field; never report a verified field as unverified. execution_ledger lists recognized and '
+    'unrecognized controls, approaches (dispatched, verified), predispatch refusals by code, uncertain dispatches, '
+    'stage progression and missing evidence. Never propose again an approach the ledger shows dispatched without '
+    'verification for that field. deterministic_findings carry confidence: proven (a contract violation the '
+    'system established) is an implementation defect: report it as a capability_defect citing its evidence_refs '
+    'and never teach a Doer workaround; suspected or candidate is a hypothesis: teach a reveal step only when the '
+    'evidence shows a supported page-changing action the Doer did not try, otherwise report it as a '
+    'capability_defect; defect false (an application state change) is not a defect. engineering_diagnosis names '
+    'the component and expected behavior of each implementation finding.\n'
+    'root_cause (one of the listed values) names the responsible component: DOER_REASONING (the Doer had what it '
+    'needed and chose wrongly), PROCEDURAL_GUIDANCE (the strategy or knowledge was missing or wrong), '
+    'BROWSER_INTERACTION, CONTROL_RECOGNITION, OBSERVER_VERIFICATION, EXECUTOR_IMPLEMENTATION, ORCHESTRATION, '
+    'APPLICATION_INSTABILITY, INSUFFICIENT_EVIDENCE (say what is missing), AUTHORIZATION_SECURITY or '
+    'UNCERTAIN_PERSISTENCE (only with an uncertain dispatch in execution_ledger). CONTROL_RECOGNITION, '
+    'OBSERVER_VERIFICATION, EXECUTOR_IMPLEMENTATION and ORCHESTRATION need classification CODE_FIX_REQUIRED or '
+    'ORCHESTRATION_DEFECT. Set finding.field when a finding is about one field.\n'
+    'knowledge lists reusable entries (L1 browser, L2 Netcore, L3 campaign workflow, L4 channel) with their '
+    'status on this channel: live_verified, engineering_confirmed, transferred_untested or hypothesis. Never '
+    'treat a transferred or hypothesis entry as proven here. knowledge_proposals (at most 3) add reusable '
+    'lessons this evidence supports that are not already listed: layer 1 only for application-independent '
+    'browser behavior, layer 4 for one channel; cite E aliases in evidence_refs; also_applies_to names other '
+    'channels where the lesson is expected to transfer (recorded as transferred_untested). A proposal is '
+    'guidance only: never a payload, permission or safety change. success_observations list fields already '
+    'correct, recoveries and verified procedures: keep what worked.')
 
 
 def _compact_generic(event):
@@ -1717,12 +1739,32 @@ def system_facts(fixed, reverse):
     compacted out of chronological_events is dropped, so the Teacher is never offered an uncitable id."""
     if 'observer_field_outcomes' not in fixed:
         return {}
+
+    def refs(values):
+        return [reverse[ref] for ref in values or () if ref in reverse]
+
     outcomes = {stage: {name: {**row, 'verified_ref': reverse.get(row.get('verified_ref'))}
                         for name, row in rows.items()}
                 for stage, rows in fixed['observer_field_outcomes'].items()}
-    findings = [{**finding, 'evidence_refs': [reverse[ref] for ref in finding.get('evidence_refs', ()) if ref in reverse]}
+    findings = [{**finding, 'evidence_refs': refs(finding.get('evidence_refs'))}
                 for finding in fixed['deterministic_findings']]
-    return {'observer_field_outcomes': outcomes, 'deterministic_findings': findings}
+    facts = {'observer_field_outcomes': outcomes, 'deterministic_findings': findings}
+    if 'execution_ledger' in fixed:
+        ledger = fixed['execution_ledger']
+        dispatches = ledger.get('dispatches') or {}
+        facts['execution_ledger'] = {**ledger, 'dispatches': {**dispatches, 'uncertain': [
+            {**row, 'ref': reverse.get(row.get('ref'))} for row in dispatches.get('uncertain', ())]}}
+    if 'engineering_diagnosis' in fixed:
+        facts['engineering_diagnosis'] = [{**row, 'evidence_refs': refs(row.get('evidence_refs'))}
+                                          for row in fixed['engineering_diagnosis']]
+    return facts
+
+
+def _ledger_refs(ledger):
+    refs = {row.get('verified_ref') for rows in ledger.get('fields', {}).values() for row in rows.values()}
+    refs |= {ref for row in ledger.get('findings', ()) for ref in row.get('evidence_refs', ())}
+    refs |= {row.get('ref') for row in ledger.get('dispatches', {}).get('uncertain', ())}
+    return {ref for ref in refs if ref}
 
 
 def correction_request(packet, proposal, error, location):
@@ -1773,7 +1815,8 @@ def _citations(value, resolve):
 
 
 def validate_generic_review(wire, aliases, rows, *, parent_document, parent_statuses, exercises, catalog_names,
-                            approved, failure, learning=None, readback_kind='sms_stage_readback'):
+                            approved, failure, learning=None, readback_kind='sms_stage_readback', ledger=None,
+                            findings=(), knowledge_store=None, channel_slug='sms', run_id=''):
     if learning is None:
         from modules.sms import learning
 
@@ -1798,6 +1841,17 @@ def validate_generic_review(wire, aliases, rows, *, parent_document, parent_stat
                 'SMS_TEACHER_SUCCESS_WITHOUT_OBSERVER_READBACK',
                 f'verified_successes[{index}]: cite an Observer readback (sms_stage_readback with the field true, or '
                 f'a result with field_verified true), or move this finding to observed_failures')
+    # Claims the model-free ledger disproves are rejected with a located error for the correction round.
+    from learning.teacher_checks import check_review
+
+    check_review(data, ledger=ledger, findings=findings, failure=failure, parent_statuses=parent_statuses)
+    data['validated_knowledge'] = []
+    if data.get('knowledge_proposals') and knowledge_store is not None:
+        from learning import knowledge
+
+        data['validated_knowledge'] = knowledge.validate_proposals(
+            data['knowledge_proposals'], knowledge_store, channel=channel_slug, run_id=run_id,
+            evidence_refs_for=lambda refs: list(refs))  # already resolved from E aliases to trace ids
     forced = {'executor': 'CODE_FIX_REQUIRED', 'code': 'CODE_FIX_REQUIRED', 'controller': 'ORCHESTRATION_DEFECT',
               'provider': 'TRANSIENT_PROVIDER_ERROR'}.get(failure.get('owner'))
     if failure.get('category') in {'CODE_FIX_REQUIRED', 'PAYLOAD_OPTION_MISMATCH'}:
@@ -1871,6 +1925,26 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
     findings = captured.get('deterministic_findings') or []
     if 'field_outcomes' in captured:
         fixed.update(observer_field_outcomes=captured['field_outcomes'], deterministic_findings=findings)
+    slug = 'sms' if channel is None else channel.event
+    ledger = captured.get('ledger')
+    knowledge_store, knowledge_error = None, None
+    try:
+        from learning import knowledge
+
+        knowledge_store = knowledge.load_store()
+    except Exception as error:  # knowledge is advisory: its absence never blocks the Teacher
+        knowledge_error = getattr(error, 'code', None) or type(error).__name__
+        fixed['knowledge_unavailable'] = knowledge_error
+    if ledger:
+        from learning.evidence_ledger import ledger_view
+        from learning.teacher_checks import teacher_context
+
+        view = ledger_view(ledger, {ref: ref for ref in _ledger_refs(ledger)})
+        # The richer ledger rows replace the bare outcomes: status (verified, verified without interaction,
+        # previously verified, unresolved), exercise counts and failed approaches per field.
+        fixed.update(observer_field_outcomes=view['fields'], deterministic_findings=findings,
+                     execution_ledger={key: value for key, value in view.items() if key not in {'fields', 'findings'}},
+                     **teacher_context(ledger, knowledge_store, channel=slug, failure=failure, findings=findings))
     schema_tokens = tokens(json.dumps(learning.GenericStrategyReview.model_json_schema()))
     remaining = max(2000, settings.teacher_input - tokens(fixed) - tokens(GENERIC_TEACHER_PROMPT) - schema_tokens
                     - (1024 if image else 0) - 2500)
@@ -1941,7 +2015,8 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 data, classification, document = validate_generic_review(
                     wire, aliases, rows, parent_document=parent_document, parent_statuses=parent_statuses,
                     exercises=exercises, catalog_names=set(contracts) or None, approved=approved, failure=failure,
-                    learning=learning, readback_kind=readback_kind)
+                    learning=learning, readback_kind=readback_kind, ledger=ledger, findings=findings,
+                    knowledge_store=knowledge_store, channel_slug=slug, run_id=trace.run_id)
             except ValidationError as error:
                 detail = [{'location': issue['loc'], 'type': issue['type']} for issue in error.errors(include_input=False)]
             except EvidenceError as error:
@@ -1965,17 +2040,32 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
             else:
                 statuses = learning.merge_statuses(parent_document, parent_statuses, exercises,
                                                    document or parent_document)
+                learned = data.pop('validated_knowledge', [])
                 teacher_classification = classification
                 if has_confirmed(findings):
                     # A contract violation the system proved is an implementation defect, whatever the model
-                    # concluded; its strategy revision is still validated and saved.
+                    # concluded; its strategy revision is still validated and saved. Suspected findings are
+                    # evidence only and never block a further learning iteration.
                     classification = 'CODE_FIX_REQUIRED'
                 assessment = {'status': 'ANALYZED', 'mode': 'GENERIC_PROCEDURAL', **trace.redact_agent(
                     {key: data[key] for key in ('diagnosis', 'evidence_refs', 'verified_successes',
                                                 'observed_failures', 'capability_defects', 'retired')}),
                               'classification': classification, 'teacher_classification': teacher_classification,
+                              'root_cause': data.get('root_cause'),
                               'revision_submitted': document is not None,
                               'working_strategy_status': 'NO_CHANGE'}
+                if learned:
+                    try:
+                        from learning import knowledge
+
+                        digest = knowledge.activate_learned(learned, channel=slug, run_id=trace.run_id)
+                    except (ValueError, OSError) as error:
+                        assessment['knowledge_update'] = {'status': getattr(error, 'code', None) or type(error).__name__}
+                    else:
+                        assessment['knowledge_update'] = {
+                            'status': 'ACTIVATED' if digest else 'NO_CHANGE', 'overlay_sha256': digest,
+                            'entries': [{'id': entry['id'], 'layer': entry['layer'], 'status': entry['status']}
+                                        for entry in learned]}
                 try:
                     update = learning.save_revision(
                         trace, task_digest, document or parent_document, parent=strategy, statuses=statuses,
@@ -2024,6 +2114,17 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
     revisions = [{key: value for key, value in row.items() if key != 'proposal'} for row in revisions]
     if 'field_outcomes' in captured:
         assessment.update(deterministic_findings=findings, observer_field_outcomes=captured['field_outcomes'])
+    if ledger:
+        from learning.evidence_ledger import engineering_diagnosis, suspected
+
+        # Suspected findings stay evidence for review: they never force CODE_FIX_REQUIRED or block learning.
+        assessment.update(suspected_implementation_defects=suspected(findings),
+                          engineering_diagnosis=engineering_diagnosis(findings),
+                          ledger_summary={'fields': {stage: {name: row['status'] for name, row in rows.items()}
+                                                     for stage, rows in ledger['fields'].items()},
+                                          'missing_evidence': ledger['missing_evidence']})
+    if knowledge_store is not None:
+        assessment['knowledge_provenance'] = knowledge_store.provenance()
     assessment.update(corrections=revisions, procedure_exercises=exercises, evidence_omissions=omissions,
                       screenshot_status=visual['status'], visual_checkpoints=list(captured['crops'].values()),
                       attempt_sha256=captured['attempt_sha256'], provider_image_dispatches=dispatches,

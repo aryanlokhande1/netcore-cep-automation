@@ -574,6 +574,21 @@ def record_observer_outcomes(store, *, channel, run_id, exercises=(), root=None)
     return _activate(overlay, root, source='OBSERVER_STATUS_UPDATE', provenance={'channel': channel, 'run_id': run_id})
 
 
+def observe_exercises(channel, run_id, exercises, *, trace=None, root=None):
+    """Record Observer exercise outcomes against linked knowledge entries, for every attempt outcome. Knowledge is
+    advisory: a load or write failure is reported, never raised into the campaign lifecycle."""
+    try:
+        digest = record_observer_outcomes(load_store(root=root), channel=channel, run_id=run_id,
+                                          exercises=exercises, root=root)
+    except (ValueError, OSError) as error:
+        result = {'status': getattr(error, 'code', None) or type(error).__name__}
+    else:
+        result = {'status': 'UPDATED' if digest else 'NO_CHANGE', 'overlay_sha256': digest}
+    if trace is not None:
+        trace.agent_event('knowledge_observer_outcomes', role='observer', channel=channel, **result)
+    return result
+
+
 def success_observations(ledger):
     """Deterministic success facts from the ledger: fields already correct on arrival, procedures that verified,
     and recoveries (a field whose earlier approach failed and a later one verified)."""

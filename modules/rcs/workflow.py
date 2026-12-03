@@ -644,6 +644,9 @@ class Attempt:
         failure = sealed.get('failure') or {}
         exercises = (sealed.get('guidance_application') or {}).get('exercises', [])
         start = len(self.trace.model_diagnostics)
+        from learning.knowledge import observe_exercises
+
+        knowledge_outcomes = observe_exercises(self.channel.slug, self.trace.run_id, exercises, trace=self.trace)
         if sealed.get('status') == self.channel.c('PREVIEW_VERIFIED') or failure.get('owner') in {
                 'authentication', 'authorization', 'browser'}:
             learning = self.channel.learning
@@ -688,6 +691,7 @@ class Attempt:
             result['usage'] = request_usage(self.trace, start, role='teacher')
         if update:
             result['strategy'] = {'version': update['version'], 'sha256': update['content_sha256']}
+        result['knowledge_observer_outcomes'] = knowledge_outcomes
         return result
 
     async def legacy_review(self):

@@ -149,10 +149,34 @@ class StrategyDocument(BaseModel):
     donts: list[Note] = Field(max_length=12)
 
 
+def _require_all(schema):
+    """Strict structured output needs every property listed as required (nullable ones included). Fields that
+    default to None or [] stay optional for Python callers while the wire schema remains strict."""
+    if isinstance(schema, dict):
+        if schema.get('type') == 'object' and 'properties' in schema:
+            schema['required'] = list(schema['properties'])
+            for value in schema['properties'].values():
+                if isinstance(value, dict):
+                    value.pop('default', None)
+        for value in schema.values():
+            _require_all(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            _require_all(value)
+    return schema
+
+
+class StrictWire(BaseModel):
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return _require_all(super().model_json_schema(*args, **kwargs))
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(extra='forbid')
     summary: str
     evidence_refs: list[str] = Field(min_length=1, max_length=8)
+    field: str | None = Field(default=None, description='The payload field this finding is about, or null')
 
 
 class Retirement(BaseModel):
@@ -200,17 +224,49 @@ class StrategyRevision(BaseModel):
     remove_notes: list[NoteRemoval] = Field(max_length=12)
 
 
-class GenericStrategyReview(BaseModel):
+ROOT_CAUSES = ('DOER_REASONING', 'PROCEDURAL_GUIDANCE', 'BROWSER_INTERACTION', 'CONTROL_RECOGNITION',
+               'OBSERVER_VERIFICATION', 'EXECUTOR_IMPLEMENTATION', 'ORCHESTRATION', 'APPLICATION_INSTABILITY',
+               'INSUFFICIENT_EVIDENCE', 'AUTHORIZATION_SECURITY', 'UNCERTAIN_PERSISTENCE')
+IMPLEMENTATION_ROOT_CAUSES = frozenset({'CONTROL_RECOGNITION', 'OBSERVER_VERIFICATION', 'EXECUTOR_IMPLEMENTATION',
+                                        'ORCHESTRATION'})
+
+
+class KnowledgeProposal(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    layer: Literal[1, 2, 3, 4] = Field(description='1 browser (no application names), 2 Netcore application, '
+                                                   '3 shared campaign workflow, 4 this channel only')
+    kind: Literal['principle', 'procedure', 'pitfall', 'recovery', 'fact', 'capability_limit']
+    title: str = Field(description='One-line reusable lesson, at most 140 characters')
+    stages: list[Literal['setup', 'audience', 'content', 'schedule', 'preview']] = Field(max_length=5)
+    fields: list[str] = Field(max_length=4, description='Payload fields it concerns (layer 4 only), or empty')
+    failure_codes: list[str] = Field(max_length=4)
+    also_applies_to: list[Literal['sms', 'rcs', 'whatsapp']] = Field(
+        max_length=2, description='Other channels it plausibly applies to (they receive transferred_untested), or empty')
+    preconditions: list[str] = Field(max_length=3)
+    procedure: list[str] = Field(max_length=5)
+    recovery: list[str] = Field(max_length=3)
+    failure_signatures: list[str] = Field(max_length=3)
+    limitations: list[str] = Field(max_length=3)
+    evidence_refs: list[str] = Field(min_length=1, max_length=6)
+
+
+class GenericStrategyReview(StrictWire):
     model_config = ConfigDict(extra='forbid')
     diagnosis: str
     classification: Literal['CODE_FIX_REQUIRED', 'MODEL_STRATEGY', 'ORCHESTRATION_DEFECT', 'UI_EVIDENCE_GAP',
                             'AUTHORIZATION_FAILURE', 'PAYLOAD_OPTION_MISMATCH', 'TRANSIENT_PROVIDER_ERROR', 'NO_CHANGE']
+    root_cause: Literal['DOER_REASONING', 'PROCEDURAL_GUIDANCE', 'BROWSER_INTERACTION', 'CONTROL_RECOGNITION',
+                        'OBSERVER_VERIFICATION', 'EXECUTOR_IMPLEMENTATION', 'ORCHESTRATION', 'APPLICATION_INSTABILITY',
+                        'INSUFFICIENT_EVIDENCE', 'AUTHORIZATION_SECURITY', 'UNCERTAIN_PERSISTENCE'] | None = Field(
+        default=None, description='The component responsible for the outcome')
     evidence_refs: list[str] = Field(min_length=1, max_length=24)
     verified_successes: list[Finding] = Field(max_length=8)
     observed_failures: list[Finding] = Field(max_length=8)
     capability_defects: list[Finding] = Field(max_length=4)
     revision: StrategyRevision | None = Field(description='Changes to the parent strategy, or null')
     retired: list[Retirement] = Field(max_length=6)
+    knowledge_proposals: list[KnowledgeProposal] = Field(
+        default_factory=list, max_length=3, description='Reusable lessons for the layered knowledge base, or empty')
 
 
 # ----- revision patches ---------------------------------------------------------------------------
