@@ -238,7 +238,8 @@ class KnowledgeProposal(BaseModel):
     kind: Literal['principle', 'procedure', 'pitfall', 'recovery', 'fact', 'capability_limit']
     title: str = Field(description='One-line reusable lesson, at most 140 characters')
     stages: list[Literal['setup', 'audience', 'content', 'schedule', 'preview']] = Field(max_length=5)
-    fields: list[str] = Field(max_length=4, description='Payload fields it concerns (layer 4 only), or empty')
+    fields: list[str] = Field(max_length=4, description='Payload fields it concerns (layers 2-4; empty for layer 1). Only a '
+                        'field-scoped lesson can later be verified or failed by the Observer')
     failure_codes: list[str] = Field(max_length=4)
     also_applies_to: list[Literal['sms', 'rcs', 'whatsapp']] = Field(
         max_length=2, description='Other channels it plausibly applies to (they receive transferred_untested), or empty')
@@ -466,6 +467,45 @@ def _identity(procedure):
                        [[step['tool'], step['instruction']] for step in procedure['steps']]])
 
 
+def _words(text):
+    return re.findall(r"[A-Za-z0-9_']+", text.lower())
+
+
+def _foreign_fields(channel):
+    """Payload field names of the other channels' contracts that this channel's contract does not have."""
+    from learning.knowledge import channel_field_names
+
+    names = channel_field_names()
+    own = {name for fields in _stage_fields(channel).values() for name in fields}
+    return set().union(*names.values()) - own
+
+
+def contract_aligned(before, after, *, channel):
+    """True when ``after`` differs from ``before`` only by deleting, per changed step, one contiguous run of at most
+    three words that names a field outside this channel's contract (live cefbef90: a WhatsApp step told the Doer to
+    confirm ``ttl``, an RCS-only field). Tools, their order, stage, field and kind are identical and every other word
+    is kept, so the browser procedure is unchanged and its Observer status and evidence carry over. Any other
+    change is a real change."""
+    if channel is None or [before[key] for key in ('id', 'stage', 'field', 'kind')] != [
+            after[key] for key in ('id', 'stage', 'field', 'kind')] or len(before['steps']) != len(after['steps']):
+        return False
+    foreign, changed = None, False
+    for old, new in zip(before['steps'], after['steps']):
+        if old['tool'] != new['tool']:
+            return False
+        if old['instruction'] == new['instruction']:
+            continue
+        words, kept = _words(old['instruction']), _words(new['instruction'])
+        size = len(words) - len(kept)
+        spans = [words[start:start + size] for start in range(len(kept) + 1)
+                 if 1 <= size <= 3 and words[:start] + words[start + size:] == kept]
+        foreign = _foreign_fields(channel) if foreign is None else foreign
+        if not any(set(span) & foreign for span in spans) or set(kept) & foreign:
+            return False
+        changed = True
+    return changed
+
+
 def validate_document(document, *, catalog_names=None, approved=(), channel):
     """Structural, tool-contract and safety validation of a complete strategy document."""
     from browser.capabilities import WRITE_TOOLS
@@ -532,8 +572,9 @@ def validate_document(document, *, catalog_names=None, approved=(), channel):
     return document
 
 
-def merge_statuses(parent_document, parent_statuses, exercises, document):
-    """Carry evidence-assigned statuses; any changed or new procedure starts untested."""
+def merge_statuses(parent_document, parent_statuses, exercises, document, *, channel=None):
+    """Carry evidence-assigned statuses; any changed or new procedure starts untested (a contract-aligned
+    procedure, ``contract_aligned``, is the same procedure and keeps its status)."""
     updated = {key: dict(value) for key, value in (parent_statuses or {}).items()}
     for row in exercises or ():
         current = updated.setdefault(row['procedure'], {'status': 'untested', 'evidence': []})
@@ -543,10 +584,15 @@ def merge_statuses(parent_document, parent_statuses, exercises, document):
             continue  # the readback, not the procedure, is unresolved: keep its status
         elif current['status'] != 'verified':
             current.update(status='failed', evidence=[*current.get('evidence', []), *row['action_refs'][-1:]][-4:])
-    previous = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
+    previous = {procedure['id']: procedure for procedure in (parent_document or {}).get('procedures', ())}
+
+    def same(procedure):
+        before = previous.get(procedure['id'])
+        return before is not None and (_identity(before) == _identity(procedure)
+                                       or contract_aligned(before, procedure, channel=channel))
+
     return {procedure['id']: (updated.get(procedure['id'], {'status': 'untested', 'evidence': []})
-                              if previous.get(procedure['id']) == _identity(procedure)
-                              else {'status': 'untested', 'evidence': []})
+                              if same(procedure) else {'status': 'untested', 'evidence': []})
             for procedure in document['procedures']}
 
 
@@ -570,7 +616,8 @@ def validate_revision(document, parent_document, parent_statuses, retired, *, ex
         if statuses.get(procedure['id'], {}).get('status') != 'verified':
             continue
         kept = current.get(procedure['id'])
-        if kept is not None and _identity(kept) == _identity(procedure):
+        if kept is not None and (_identity(kept) == _identity(procedure)
+                                 or contract_aligned(procedure, kept, channel=channel)):
             continue
         row = retiring.get(procedure['id'])
         exercised = [events_by_id.get(ref) or {} for ref in (row or {}).get('evidence_refs', ())]
@@ -587,9 +634,11 @@ def validate_revision(document, parent_document, parent_statuses, retired, *, ex
                 and (row['procedure'] not in current or _identity(current[row['procedure']]) != _identity(before))):
             raise StrategyValidationError(f'{channel.code}_TEACHER_REWROTE_PROCEDURE_AWAITING_READBACK',
                                           'procedures ' + row['procedure'])
-    prior = {procedure['id']: _identity(procedure) for procedure in (parent_document or {}).get('procedures', ())}
+    prior = {procedure['id']: procedure for procedure in (parent_document or {}).get('procedures', ())}
     for index, procedure in enumerate(document['procedures']):
-        if prior.get(procedure['id']) == _identity(procedure):
+        before = prior.get(procedure['id'])
+        if before is not None and (_identity(before) == _identity(procedure)
+                                   or contract_aligned(before, procedure, channel=channel)):
             continue
         location = f'procedures[{index}] {procedure["id"]}'
         if any(ref not in events_by_id and ref not in historical for ref in procedure['evidence_refs']):
@@ -1011,7 +1060,8 @@ def rederive(version, *, reason, root=None, channel):
     parent = load_generic_strategy(root=root, channel=channel)
     parent_document, parent_statuses = strategy_document(parent, root=root, channel=channel)
     document = validate_document(meta['document'], channel=channel)
-    statuses = merge_statuses(parent_document, parent_statuses, live_exercises(parent, root=root, channel=channel), document)
+    statuses = merge_statuses(parent_document, parent_statuses, live_exercises(parent, root=root, channel=channel), document,
+                              channel=channel)
     events = []
     trace = SimpleNamespace(run_id=meta['source_run'], agent_event=lambda kind, **data: events.append(kind))
     return save_revision(trace, meta['task_sha256'], document, parent=parent, statuses=statuses,

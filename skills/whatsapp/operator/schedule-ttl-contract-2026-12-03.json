@@ -1,0 +1,57 @@
+{
+  "channel": "whatsapp",
+  "source_run": "cefbef90db1f4f0a8ad291379bef385d",
+  "basis": "Contract alignment, no new browser behavior. TTL is an RCS-only field: the WhatsApp channel contract has no ttl (modules/whatsapp/campaign_channel.py, ttl=False). In live cefbef90 the WhatsApp Observer still read back a ttl field next to the verified schedule (4203: schedule true, ttl false), the proven TTL leak since fixed in code. The verified procedure schedule-send-later-and-time still told the Doer to confirm that schedule and ttl verify. This deletes only the ttl words from its last step and its verify text; the tools, their order and every other word are unchanged, so it keeps its verified status and evidence (cefbef90:4204).",
+  "operator_evidence": [],
+  "evidence_refs": [
+    "cefbef90db1f4f0a8ad291379bef385d:4203"
+  ],
+  "retired": [],
+  "revision": {
+    "add_procedures": [],
+    "replace_procedures": [
+      {
+        "id": "schedule-send-later-and-time",
+        "kind": "primary",
+        "stage": "schedule",
+        "field": "schedule",
+        "when": "Schedule is visible; send_later is not verified, or send_later is verified and schedule is not.",
+        "steps": [
+          {
+            "tool": "browser_click",
+            "instruction": "If send_later is not verified, click its owned target with field=send_later."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "Click the owned calendar date field once with field=schedule; never again while open."
+          },
+          {
+            "tool": "browser_observe",
+            "instruction": "mode=dom; read target_conditions for schedule: a month to navigate to, CLICK_APPROVED_DAY_n, HOUR_SHOWS_x_SELECT_hh or MINUTE_SHOWS_y_SELECT_mm."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "Click the owned approved day (navigate months first if listed) with field=schedule."
+          },
+          {
+            "tool": "browser_select",
+            "instruction": "Select the approved hour, then the approved minute, in the owned calendar selects, with field=schedule."
+          },
+          {
+            "tool": "browser_click",
+            "instruction": "When target_conditions say APPROVED_DATE_TIME_SET_CLICK_APPLY, click the owned Apply of this calendar once with field=schedule."
+          },
+          {
+            "tool": "observe_whatsapp",
+            "instruction": "Confirm schedule verify, then call advance_whatsapp to reach Preview and stop."
+          }
+        ],
+        "verify": "field_verified true for schedule with Send later selected, the calendar closed.",
+        "evidence_refs": []
+      }
+    ],
+    "add_notes": [],
+    "replace_notes": [],
+    "remove_notes": []
+  }
+}

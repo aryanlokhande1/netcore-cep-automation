@@ -545,17 +545,47 @@ def activate_learned(entries, *, channel, run_id, root=None):
                      provenance={'channel': channel, 'run_id': run_id, 'entries': [entry['id'] for entry in added]})
 
 
-def record_observer_outcomes(store, *, channel, run_id, exercises=(), root=None):
+def delivered_ids(events, *, iteration=None):
+    """Knowledge entry ids the task Doer actually received in its stage guidance (``*_doer_stage_guidance``)."""
+    ids = set()
+    for row in events or ():
+        row = row.get('agent_execution', row) if isinstance(row, dict) else {}
+        if (str(row.get('kind') or '').endswith('_doer_stage_guidance') and row.get('view_bytes')
+                and (iteration is None or row.get('iteration') in (None, iteration))):
+            ids.update(row.get('knowledge_ids') or ())
+    return ids
+
+
+def _learned_links(entry, exercises, delivered):
+    """Procedures that exercised a Teacher-learned entry on this channel. A learned entry has no strategy procedure
+    of its own; it is linked to an exercised procedure only by evidence: the Doer received the entry in this run's
+    stage guidance, and the procedure wrote one of the entry's fields in one of its stages. An entry the Doer never
+    received, or one that names no field, is not linked (it stays as it is)."""
+    if entry['source'] != 'teacher' or entry['id'] not in delivered or not entry['fields']:
+        return set()
+    return {row['procedure'] for row in exercises if row.get('field') in entry['fields']
+            and ('*' in entry['stages'] or row.get('stage') in entry['stages'])}
+
+
+def record_observer_outcomes(store, *, channel, run_id, exercises=(), root=None, delivered=()):
     """Learning from success, without a model. Procedures the Observer verified on this channel promote linked
     knowledge entries to ``live_verified`` for this channel (with this run's evidence); a learned hypothesis
-    whose procedure failed when exercised becomes ``failed`` for this channel. Returns the new digest or None."""
+    whose procedure failed when exercised becomes ``failed`` for this channel. Returns the new digest or None.
+
+    Engineering entries are linked through ``procedure_ids``; Teacher-learned entries through ``delivered`` (the
+    ids the Doer received this run) and their fields (``_learned_links``). A readback that stayed unresolved is
+    neither outcome."""
     exercises = list(exercises or ())
+    delivered = set(delivered or ())
     verified = {row['procedure'] for row in exercises if row.get('outcome') == 'VERIFIED'}
-    failed = {row['procedure'] for row in exercises if row.get('outcome') == 'NOT_VERIFIED'}
+    # A learned entry fails only where its field was never verified in this run.
+    verified_fields = {row.get('field') for row in exercises if row.get('outcome') == 'VERIFIED'}
+    failed = {row['procedure'] for row in exercises if row.get('outcome') == 'NOT_VERIFIED'
+              and row.get('field') not in verified_fields}
     overlay = _active_overlay(root)
     changed = False
     for entry in store.entries:
-        linked = set(entry.get('procedure_ids') or ())
+        linked = set(entry.get('procedure_ids') or ()) or _learned_links(entry, exercises, delivered)
         if not linked:
             continue
         current = effective_status(entry, channel)
@@ -565,7 +595,7 @@ def record_observer_outcomes(store, *, channel, run_id, exercises=(), root=None)
                 'status': 'live_verified', 'evidence': [{'type': 'trace_event', 'channel': channel,
                     'ref': str(ref.get('readback_ref') or run_id), 'note': f'Observer verified {ref["procedure"]}'}]}
             changed = True
-        elif linked & failed and current == 'hypothesis' and entry['source'] == 'teacher':
+        elif (linked & failed and current in {'hypothesis', 'transferred_untested'} and entry['source'] == 'teacher'):
             overlay['status_updates'].setdefault(entry['id'], {})[channel] = {'status': 'failed', 'evidence': [
                 {'type': 'run', 'channel': channel, 'ref': run_id, 'note': 'linked procedure exercised without readback'}]}
             changed = True
@@ -577,13 +607,15 @@ def record_observer_outcomes(store, *, channel, run_id, exercises=(), root=None)
 def observe_exercises(channel, run_id, exercises, *, trace=None, root=None):
     """Record Observer exercise outcomes against linked knowledge entries, for every attempt outcome. Knowledge is
     advisory: a load or write failure is reported, never raised into the campaign lifecycle."""
+    delivered = delivered_ids(getattr(trace, 'events', ()), iteration=getattr(trace, 'iteration', None))
     try:
         digest = record_observer_outcomes(load_store(root=root), channel=channel, run_id=run_id,
-                                          exercises=exercises, root=root)
+                                          exercises=exercises, root=root, delivered=delivered)
     except (ValueError, OSError) as error:
         result = {'status': getattr(error, 'code', None) or type(error).__name__}
     else:
         result = {'status': 'UPDATED' if digest else 'NO_CHANGE', 'overlay_sha256': digest}
+    result['delivered_knowledge_ids'] = sorted(delivered)
     if trace is not None:
         trace.agent_event('knowledge_observer_outcomes', role='observer', channel=channel, **result)
     return result

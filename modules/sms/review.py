@@ -1580,7 +1580,9 @@ GENERIC_TEACHER_PROMPT = (
     'lessons this evidence supports that are not already listed: layer 1 only for application-independent '
     'browser behavior, layer 4 for one channel; cite E aliases in evidence_refs; also_applies_to names other '
     'channels where the lesson is expected to transfer (recorded as transferred_untested). A proposal is '
-    'guidance only: never a payload, permission or safety change. success_observations list fields already '
+    'guidance only: never a payload, permission or safety change. Name the fields a proposal concerns: a later '
+    'run that receives it and has its field independently verified or not verified marks it live_verified or '
+    'failed; a proposal without fields stays a hypothesis. success_observations list fields already '
     'correct, recoveries and verified procedures: keep what worked.')
 
 
@@ -2039,7 +2041,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 location = getattr(error, 'location', None)
             else:
                 statuses = learning.merge_statuses(parent_document, parent_statuses, exercises,
-                                                   document or parent_document)
+                                                   document or parent_document, channel=learning.CHANNEL)
                 learned = data.pop('validated_knowledge', [])
                 teacher_classification = classification
                 if has_confirmed(findings):

@@ -38,7 +38,7 @@
       "id": "cw.audience.include-then-exclude",
       "layer": 3, "kind": "procedure",
       "title": "Audience: list type, include list, then exclusion",
-      "channels": ["*"], "stages": ["audience"],
+      "channels": ["rcs", "whatsapp"], "stages": ["audience"],
       "procedure": ["Select the list or segment type before the include list", "Enable exclusion before choosing the exclude list; it may already be enabled and chosen", "Close an owned popup before advancing"],
       "status": {"*": "engineering_confirmed"},
       "evidence": [{"type": "strategy", "ref": "rcs:audience-mode-and-include", "channel": "rcs"}, {"type": "run", "ref": "801a1bdeac13404eadb2052f4a6c5241", "channel": "rcs", "note": "exclusion already enabled and chosen"}],

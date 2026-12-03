@@ -1,5 +1,16 @@
 # Implementation status
 
+## Pre-live corrections, 3 December 2026 (locally verified; no live retest)
+
+- **WhatsApp strategy without TTL.** The active WhatsApp version is now `8a52f43d` (`OPERATOR_EVIDENCE_REVISION`, parent `c3b662eb`, bytes kept). The verified procedure `schedule-send-later-and-time` no longer tells the Doer to confirm `ttl`, which is an RCS-only field (evidence: `cefbef90:4203`). The patch is `skills/whatsapp/operator/schedule-ttl-contract-2026-12-03.json`, applied by `python -m learning.operator_revision`, which is the channel-generic form of the SMS operator tool.
+- **Contract alignment rule.** `learning.procedural.contract_aligned`: deleting one run of at most three words that names a field outside the channel's contract keeps the procedure's identity, so it keeps its Observer status and evidence. Any other change to a verified procedure is still refused.
+- **SMS knowledge.** `cw.audience.include-then-exclude` now applies only to RCS and WhatsApp, since SMS has no exclusion field. The base sha256 is now `08c485d9…`.
+- **Learned-knowledge lifecycle.** A Teacher-learned entry is linked by evidence: the Doer must have received it in that iteration's stage guidance, and a procedure must have exercised one of its fields. The Observer's verdict then marks it `live_verified`, or `failed` when the field never verified in that run. Entries without fields stay `hypothesis`, and the Teacher is told so.
+- **Checks.**
+  - The contradiction scan is clean for all three active strategies and their retrieved knowledge.
+  - `tests/test_agent_intelligence_m7.py`: 20 tests.
+  - The focused suites have the same pre-existing failures before and after.
+
 ## Core intelligence architecture, milestones A to F, 3 December 2026 (locally verified; no live retest)
 
 The full design, measurements and alternatives are in [the plan, section 9](AGENT_INTELLIGENCE_PLAN.md#9-core-intelligence-architecture-3-december-2026-implemented-and-locally-verified-no-live-retest). No live Netcore run and no paid runtime inference took place.
