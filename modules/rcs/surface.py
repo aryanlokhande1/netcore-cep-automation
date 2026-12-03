@@ -255,6 +255,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  const popupBackdrop=overlayContainer&&recoveryOverlays.length===1?
    oneOf(list(overlayContainer,'.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')):null;
 
+ const switchDiagnostics={};
  for(const [key,spec] of Object.entries(s.fields)){
    if(!controls[spec.kind])continue;
    let candidates=[...document.querySelectorAll(controls[spec.kind])].filter(e=>
@@ -269,7 +270,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
      if(owned)candidates=[owned];
    }
    if(!candidates.length&&(spec.kind==='tag'||spec.kind==='picker'||spec.kind==='switch')){
-     const anchors=leaf(list(document,'label,mat-label,span,div').filter(n=>
+     // Live cefbef90: WhatsApp's "Contact limit" is a role=heading followed by an unlabeled switch.
+     const anchors=leaf(list(document,'label,mat-label,span,div,h1,h2,h3,h4,h5,h6,[role=heading]').filter(n=>
        exact(n.innerText,spec.labels)&&!n.closest('header,nav,[role=listbox],mat-expansion-panel')));
      const nearby=new Set();
      for(const anchor of anchors){
@@ -279,6 +281,14 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
        }
      }
      if(nearby.size===1)candidates=[...nearby];
+     // Retained evidence for an unbound switch: how many exact label anchors, and how many switches the nearest
+     // ancestor of each held (live cefbef90 kept no DOM for Contact limit).
+     if(spec.kind==='switch'&&nearby.size!==1)switchDiagnostics[key]={anchors:anchors.length,
+       anchor_tags:anchors.slice(0,4).map(n=>n.getAttribute('role')==='heading'?'heading':n.localName.slice(0,12)),
+       nearest_switch_counts:anchors.slice(0,4).map(anchor=>{
+         for(let n=anchor.parentElement,i=0;n&&n!==document.body&&i<4;n=n.parentElement,i++){
+           const found=leaf(list(n,controls[spec.kind])).length;if(found)return found;}
+         return 0;})};
    }
    const e=oneOf(candidates);
    if(!e)continue;
@@ -454,7 +464,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  }[s.stage]===true;
  return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
    advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,summary_rows:summaryRows,
-   summary_status:summaryStatus,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
+   summary_status:summaryStatus,switch_diagnostics:switchDiagnostics,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
      card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},
    ga_expand:ga?.advanced.toggle?cssPath(ga.advanced.toggle):null,
    ga_section:gaAnchors.length===1?cssPath(gaAnchors[0]):null,

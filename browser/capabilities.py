@@ -56,6 +56,10 @@ ICON_HINTS = frozenset({'expand', 'search', 'filter', 'more', 'close', 'next', '
                         'calendar', 'time', 'check', 'menu', 'refresh', 'settings', 'copy', 'view', 'sort', 'upload',
                         'download', 'info'})
 EXPLORATION_TOOLS = ('browser_scroll', 'browser_screenshot', 'browser_hover', 'browser_wait')
+# Read-only results that add no evidence: an identical observation/inspection of an unchanged page, or a
+# scroll that moved nothing. Live cefbef90 spent over two minutes of the Doer budget on these.
+NO_EVIDENCE_OUTCOMES = frozenset({'unchanged', 'did_not_move'})
+NO_EVIDENCE_LIMIT = 6  # per page-state epoch; distinct new observations and any page change reset it
 IMAGE_SECONDS = 30
 
 
@@ -543,6 +547,7 @@ class BrowserCapabilities:
         self.page_states = {}  # stage -> recent page digests, to recognise an action that only toggles
         self.history = []  # compact per-call progress ledger: what was tried and what it changed
         self.tried = {}  # (stage, page digest) -> tool names used on that page state
+        self.no_evidence = {'epoch': None, 'count': 0}  # identical read-only results since the last progress
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -672,6 +677,28 @@ class BrowserCapabilities:
         self.tried.setdefault((stage, digest), set()).add(tool)
         row = {'stage': stage, 'tool': tool, **{key: value for key, value in facts.items() if value not in (None, '', [], {})}}
         self.history = [*self.history, row][-40:]
+        self.bound_no_evidence(stage, facts.get('outcome'))
+
+    def bound_no_evidence(self, stage, outcome):
+        """STUCK after repeated identical read-only results with no progress. A page-changing action, a verified-
+        field change or a stage change starts a new epoch; a new distinct observation is not counted. Nothing is
+        dispatched by this stop, so it is retry-safe recognition evidence, not an uncertain write."""
+        verified = self.channel.capability_verified_fields()
+        epoch = (stage, json.dumps(verified, sort_keys=True, default=str))
+        if epoch != self.no_evidence['epoch'] or outcome in {'changed', 'moved', 'captured', 'met'}:
+            self.no_evidence = {'epoch': epoch, 'count': 0}
+        if outcome not in NO_EVIDENCE_OUTCOMES:
+            return
+        self.no_evidence['count'] += 1
+        if self.no_evidence['count'] < NO_EVIDENCE_LIMIT:
+            return
+        unresolved = sorted(name for name, ok in verified.items() if ok is not True)
+        self.browser.trace.agent_event('browser_approaches_exhausted', role='observer', stage=stage,
+                                       status='STUCK', reason='REPEATED_READ_ONLY_WITHOUT_EVIDENCE',
+                                       dispatch_status='NOT_DISPATCHED', repeated_results=self.no_evidence['count'],
+                                       unresolved_fields=unresolved, recent_calls=self.history[-NO_EVIDENCE_LIMIT:],
+                                       verified_fields=verified)
+        raise V2Stop(self.code('STUCK_REPEATED_READ_ONLY_WITHOUT_EVIDENCE'), owner='recognition')
 
     def untried(self, digest):
         """Exploration tools not yet used on this exact page state (a hint, never an instruction)."""

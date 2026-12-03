@@ -262,3 +262,105 @@ def test_whatsapp_tool_events_use_public_tool_names():
 
     assert WHATSAPP.tool('open_rcs_campaign') == 'open_whatsapp_campaign'
     assert RCS.tool('open_rcs_campaign') == 'open_rcs_campaign'
+
+
+# ----- Live cefbef90 Schedule: TTL leakage, the Contact limit heading/switch and scroll-reset readiness -----------
+
+SCHEDULE = ('<main><section><h3>When to send</h3><label><input type="radio">Send now</label>'
+            '<label><input type="radio" checked>Send later</label>'
+            '<label for="d">Select date and time</label><input id="d" value="Dec 04, 2099 04:00 PM"></section>'
+            '<div><div><h4 role="heading">Frequency cap</h4><button role="switch" aria-checked="true" '
+            'aria-label="Frequency cap"></button><a href="#">Frequency cap</a></div></div>'
+            # Assumed nesting (the live run kept only roles/names): a heading with its own description, the
+            # switch beside that block, so no label/span/div holds exactly "Contact limit".
+            '<div><div><h4 role="heading">Contact limit</h4><p>Limit messages per contact</p></div>{contact}</div></main>')
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_contact_limit_heading_binds_its_single_switch_and_reads_off(local_browser):  # noqa: F811
+    off = '<button role="switch" aria-checked="false"></button>'
+    facts = await surface(local_browser, SCHEDULE.format(contact=off), 'schedule')
+    obs = Observer.__new__(Observer)
+    obs.channel, obs.stage = WHATSAPP, 'schedule'
+    result = obs.readback(facts)
+    assert 'ttl' not in result['fields']  # WhatsApp has no TTL predicate
+    assert result['fields']['frequency_cap'] is True and result['fields']['contact_limit'] is True  # approved Off
+    on = await surface(local_browser, SCHEDULE.format(contact='<button role="switch" aria-checked="true"></button>'), 'schedule')
+    assert obs.readback(on)['fields']['contact_limit'] is False  # a different actual state never verifies
+    two = await surface(local_browser, SCHEDULE.format(contact=off + off), 'schedule')
+    assert obs.readback(two)['fields']['contact_limit'] is False  # ambiguous: no binding (fail closed)
+    assert 'contact_limit' not in two['fields']
+    assert two['switch_diagnostics']['contact_limit'] == {'anchors': 1, 'anchor_tags': ['heading'],
+                                                          'nearest_switch_counts': [2]}
+
+
+def test_schedule_readiness_survives_scroll_but_not_resize():
+    obs = Observer.__new__(Observer)
+    obs.schedule_document, obs.schedule_signature, obs.schedule_unchanged_since = None, None, None
+    row = lambda y, h=20: {'fields': {'send_later': {'target': 't', 'control': 'c', 'selected': True,
+                                                    'rect': {'x': 10, 'y': y, 'width': 100, 'height': h}}},
+                           'visible_stage': True, 'schedule_loading': False}
+    obs.schedule_readiness(row(100), 'doc')
+    obs.schedule_seen_at = obs.schedule_unchanged_since = 0  # settled long ago
+    assert obs.schedule_readiness(row(100), 'doc')['ready'] is True
+    assert obs.schedule_readiness(row(-750), 'doc')['ready'] is True  # container scroll: same control, same state
+    assert obs.schedule_readiness(row(-750, h=40), 'doc')['ready'] is False  # layout change restarts settling
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('channel', ['whatsapp', 'rcs'])
+async def test_observer_schedule_read_adds_ttl_only_for_ttl_channels(channel):
+    from modules.rcs.tools import ObserverMCP
+
+    profile = WHATSAPP if channel == 'whatsapp' else RCS
+    checked = []
+
+    async def sample(allow_source=None):
+        return {'fields': {}}, ('t', 's', 1, 2, 'f', 'l', 'url')
+
+    def ttl_check(facts, scheduled, remember=False):
+        checked.append(True)
+        return {'status': 'VERIFIED', 'expiry': '2027-01-01T00:00:00'}
+
+    async def verify(**_):
+        return {'date': '2099-12-04', 'time': '16:00'}
+
+    fields = {'send_later': True, 'schedule': False}
+    observer = SimpleNamespace(stage='schedule', payload=PAYLOAD, sample=sample, original_ttl='kept',
+                               readback=lambda facts: {'fields': dict(fields)}, ttl_check=ttl_check,
+                               schedule_readiness=lambda facts, document: {'ready': True})
+    executor = SimpleNamespace(channel=profile, observer=observer, browser=None, transition_source=None,
+                               calendar=SimpleNamespace(verify=verify))
+    result = await ObserverMCP(executor).inspect()
+    assert result['fields']['schedule'] is True
+    assert ('ttl' in result['fields']) is (channel == 'rcs') and bool(checked) is (channel == 'rcs')
+
+
+def test_repeated_identical_read_only_results_end_as_retry_safe_stuck():
+    """Live cefbef90: >2 minutes of unchanged observe/inspect results exhausted the Doer budget."""
+    from browser.capabilities import NO_EVIDENCE_LIMIT, BrowserCapabilities
+    from modules.whatsapp.contract import V2Stop
+
+    verified = {'send_later': True, 'schedule': True, 'contact_limit': False}
+    caps = BrowserCapabilities.__new__(BrowserCapabilities)
+    caps.channel = SimpleNamespace(stage='schedule', capability_verified_fields=lambda: dict(verified),
+                                   code=lambda suffix: 'WHATSAPP_' + suffix)
+    caps.browser, caps.history, caps.tried = SimpleNamespace(trace=Trace()), [], {}
+    caps.no_evidence = {'epoch': None, 'count': 0}
+    caps.code = lambda suffix: 'WHATSAPP_' + suffix
+    # New, distinct evidence and page-changing actions never count; identical repeats do.
+    for _ in range(NO_EVIDENCE_LIMIT - 1):
+        caps.note_call('browser_observe', 'd1', outcome='unchanged')
+    caps.note_call('browser_scroll', 'd1', outcome='moved')  # the page changed: a new epoch
+    for _ in range(NO_EVIDENCE_LIMIT - 1):
+        caps.note_call('browser_inspect', 'd2', outcome='unchanged')
+        caps.note_call('browser_inspect', 'd2', outcome='inspected')  # genuinely new evidence is free
+    verified['contact_limit'] = True  # Observer progress starts a new epoch
+    for _ in range(NO_EVIDENCE_LIMIT - 1):
+        caps.note_call('browser_observe', 'd3', outcome='unchanged')
+    with pytest.raises(V2Stop) as stop:
+        caps.note_call('browser_scroll', 'd3', outcome='did_not_move')
+    assert stop.value.code == 'WHATSAPP_STUCK_REPEATED_READ_ONLY_WITHOUT_EVIDENCE'
+    assert stop.value.owner == 'recognition' and not stop.value.unsafe
+    event = caps.browser.trace.events[-1]
+    assert event['status'] == 'STUCK' and event['dispatch_status'] == 'NOT_DISPATCHED' and event['unresolved_fields'] == []

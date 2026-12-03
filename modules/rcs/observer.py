@@ -189,7 +189,9 @@ class Observer:
             self.schedule_signature = None
         signature = None
         if bound and not loading:
-            rect = tuple(round(value) for value in row['rect'].values())
+            # Size, not position: live cefbef90 container scrolling moved the settled control and reset readiness,
+            # which left an applied, verified schedule unchecked and reported unresolved.
+            rect = tuple(round(row['rect'][key]) for key in ('width', 'height') if key in row['rect'])
             signature = (row['control'], row['target'], row['selected'], rect)
         if signature != self.schedule_signature or self.schedule_unchanged_since is None:
             self.schedule_signature = signature
@@ -208,6 +210,7 @@ class Observer:
                   'message_populated': facts['message_populated'], 'validation_count': facts['validation_count'],
                   'summary_status': {key: value for key, value in facts['summary_status'].items() if key in fields},
                   'ga_diagnostics': facts['ga_diagnostics'],
+                  **({'switch_diagnostics': facts['switch_diagnostics']} if facts.get('switch_diagnostics') else {}),
                   'setup_popup_count': facts['popup']['count']}
         self.last = result
         return result

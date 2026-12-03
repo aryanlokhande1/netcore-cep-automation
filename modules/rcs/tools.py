@@ -144,10 +144,11 @@ class ObserverMCP:
         if self.stage == 'schedule':
             readiness = self.observer.schedule_readiness(facts, document)
             result['schedule_readiness'] = readiness
-            ttl = self.observer.ttl_check(facts, scheduled, remember=readiness['ready'])
-            result['ttl_diagnostics'] = ttl
-            result['ttl'] = ttl.get('expiry')
-            result['fields']['ttl'] = ttl['status'] == 'VERIFIED' and self.observer.original_ttl is not None
+            if self.channel.ttl:  # TTL preservation is a channel capability (RCS), never a WhatsApp predicate
+                ttl = self.observer.ttl_check(facts, scheduled, remember=readiness['ready'])
+                result['ttl_diagnostics'] = ttl
+                result['ttl'] = ttl.get('expiry')
+                result['fields']['ttl'] = ttl['status'] == 'VERIFIED' and self.observer.original_ttl is not None
             if readiness['ready'] and result['fields']['send_later']:
                 try:
                     result['schedule'] = await self.executor.calendar.verify(
@@ -753,9 +754,9 @@ class CampaignTools(RCSCapabilityAdapter):
         kind = self.channel.fields[field].kind
         if kind == 'calendar':
             self.require(first['fields'].get('send_later'), self.channel.c('SEND_LATER_REQUIRED'))
-            if not first['fields'].get('ttl'):
+            if self.channel.ttl and not first['fields'].get('ttl'):
                 first = await self.recover_ttl()
-            self.require(first['fields'].get('ttl') and self.observer.original_ttl is not None,
+            self.require(not self.channel.ttl or first['fields'].get('ttl') and self.observer.original_ttl is not None,
                          self.channel.c('TTL_') + first.get('ttl_diagnostics', {}).get('status', 'UNVERIFIED'))
             try:
                 await self.calendar.apply()

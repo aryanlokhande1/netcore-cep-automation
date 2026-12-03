@@ -249,9 +249,9 @@ class ScheduleRecovery:
             current = await tools.read()
         # Capture the complete actual original expiry after Send later exposes its controls.
         # December 30 or explanatory duration text is never a substitute for this readback.
-        if not current['fields'].get('ttl'):
+        if self.channel.ttl and not current['fields'].get('ttl'):
             current = await tools.recover_ttl()
-        tools.require(current['fields'].get('ttl') and tools.observer.original_ttl is not None,
+        tools.require(not self.channel.ttl or current['fields'].get('ttl') and tools.observer.original_ttl is not None,
                       self.channel.c('SCHEDULE_HANDOFF_DEFAULT_TTL_UNVERIFIED'))
         if not current['fields'].get('schedule'):
             async def verified_schedule():

@@ -1,5 +1,35 @@
 # Netcore CEP workstation migration
 
+## Current checkpoint, 3 December 2026 (supersedes the values below where they differ)
+
+The code checkpoint is the head of `checkpoint/codex-2026-11-30`, at the commit that adds this section. The 2 December private ZIP and its manifest predate the WhatsApp runtime migration and the 3 December runs. A new manifest must be built at packaging time; `scripts/workstation_migration.py` only verifies, restores and repacks an existing manifest. Nothing has been packaged or transferred for this checkpoint.
+
+**Required private state.** All of it is Git-ignored. Teacher knowledge, claims and eligibility depend on these items:
+
+| Path | Size (approx.) | Why it is required |
+| --- | --- | --- |
+| `.runtime-state/` (entire tree) | 11 MB | Active strategy pointers, every version, journal and provenance (`skill_history/sms`, `skill_history/login`, `rcs/strategies`, `whatsapp/strategies`). Also attempt reservations, outcomes, claims, locks, startup failures, reconciliation and rollback records, `sms-preview`, and the `whatsapp-v2` receipts. |
+| `outputs/human-assisted/` | 720 MB | Sealed attempt evidence, results and Teacher reviews. 129 of its 143 run directories are referenced by strategy provenance, claims or learning records. SMS eligibility and the RCS budget-stop check read them by run ID. Teacher provenance cites them. |
+| `outputs/<run_id>-summary.json` | 14 MB | Cleanup receipts. SMS (`modules/sms/eligibility.py`) and RCS (`modules/rcs/workflow.py`) eligibility read them. |
+| Ignored `learning/` paths (`attempts/`, `strategies/`, `cycles/`, `pass1_candidates/`, `whatsapp_setup/`, candidates, reports) | 3 MB | Legacy strategy and candidate history |
+| `credentials/` | 5 MB | Private approved payloads (for example `whatsapp-campaign-payload.json`, SHA-256 `c8980aaa…`) and private login material. **Transfer only through the approved secret channel.** |
+| `.env` | 1 KB | Do not copy. Re-provision on the office machine from the approved credential source. |
+
+**Optional historical outputs (archive; not needed for current runtime):** about 1.5 GB of `outputs/<run_id>.json` raw traces, read only by legacy WhatsApp/SMS replay helpers, and the other `outputs/*` folders (`engineering`, `live-integration`, `p0-*`, `docker-*`, `codex`).
+
+**Do not transfer:** `.venv/` (rebuild it), `.cache/`, `.pytest_cache/`, `__pycache__/`, `.superpowers/`, and any browser profile. The runtime removes its owned profiles after each run.
+
+**Current active versions (verify after restore):**
+- SMS working strategy `8797bb9d…43f`, digest `770efd56…b908`, with 21 retained versions.
+- RCS working strategy `e32df44f…2593`, digest `21e7d0e2…ecbf8`.
+- RCS stable skill digest `879a533d…ff8d`.
+- WhatsApp working strategy `c3b662eb…14cf`, digest `211892fe…5bfc`. Its parent is `whatsapp-generic-seed-v1`.
+- Login skill bundle approved.
+
+All payloads are pinned to **4 December 2026, 16:00 Asia/Kolkata**.
+
+**Before packaging:** review `modules/rcs/payload.json` and `modules/sms/payload.json`. They are tracked in Git by design, because the launchers pin their digests. They hold approved campaign values, not credentials.
+
 ## Checkpoint and scope
 
 The source implementation is `e122cbe0d215407b822956f4def11da3dafc60fe` on `checkpoint/codex-2026-11-30`. The local migration commit immediately above it adds this guide, the updated implementation status and the archive verifier. The private runtime ZIP records the implementation commit in `migration-manifest.json`. Use the migration branch from an approved Git destination or from the local Git bundle. The source remote uses the workstation-specific SSH host alias `github-work`; configure your office Git access using the approved destination URL.
@@ -117,8 +147,8 @@ login = SkillStore().snapshot()
 assert login is not None and login.approved
 assert module_baseline('whatsapp').digest
 sms = load_generic_strategy()
-assert sms.metadata['version'] == '231b0271d2adebfdaaff7af8235d18d533613f190ffdc09f3d59a2468e19fda4'
-assert sms.digest == 'e2884d15acf345ec63dffeaea71a3d6124ecc9c6d865dac6a6e5336431d4d1c2'
+assert sms.metadata['version'] == '8797bb9ddb396a33ba8aac79c7e6492b9518fecc90fd5cea183fb66dd3a2f43f'
+assert sms.digest == '770efd5634515f0c22bfbc26cfb2e5f19311316e48970d5c7c99dc8cafdcb908'
 versions = generic_root() / 'versions'
 seed = load_seed()
 for folder in versions.iterdir():
@@ -137,13 +167,17 @@ assert report['working_strategy']['content_sha256'] == sms.digest
 assert sha(evidence / 'sms-attempt-evidence.json') == report['attempt_sha256']
 _, rcs = load_rcs()
 assert rcs.digest == '879a533da512cecede9993dd932f432c02d313b85c0b3e9a760fb42ee56dff8d'
-print('Login, WhatsApp, SMS and RCS skill checks passed')
+from modules.rcs import learning as rcs_learning
+from modules.whatsapp import campaign_learning as whatsapp_learning
+assert rcs_learning.load_generic_strategy().digest == '21e7d0e27c01159cf38f89b8b9ca9bbbda80798e8dfc830a86381ba4532ecbf8'
+assert whatsapp_learning.load_generic_strategy().digest == '211892fe3a278928f4584b691ba9c74be7934585013cf7652f9fe18a3d1b5bfc'
+print('Login, WhatsApp, SMS and RCS skill and strategy checks passed')
 '@ | .\.venv\Scripts\python.exe -
 ```
 
 ### Run the existing check-only launchers
 
-Both campaign payloads are pinned to **2 December 2026, 16:00 Asia/Kolkata**. After that time the unchanged launchers should report schedule expiry. Keep the original bytes and system clock. Renew the payload only under a separate task and approved digest. SMS historical eligibility also needs explicit test-draft acceptance for the retained claimed stops. In check-only this exercises eligibility without reserving the UUID or starting a browser.
+The SMS, RCS and WhatsApp payloads are pinned to **4 December 2026, 16:00 Asia/Kolkata**. After that time the unchanged launchers should report schedule expiry. Keep the original bytes and system clock. Renew the payload only under a separate task and approved digest. SMS historical eligibility also needs explicit test-draft acceptance for the retained claimed stops. In check-only this exercises eligibility without reserving the UUID or starting a browser.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '& .\scripts\run-sms.ps1 -Run:$false -Autonomous -AcceptTestDrafts'
