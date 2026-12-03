@@ -30,6 +30,12 @@ All payloads are pinned to **4 December 2026, 16:00 Asia/Kolkata**.
 
 **Before packaging:** review `modules/rcs/payload.json` and `modules/sms/payload.json`. They are tracked in Git by design, because the launchers pin their digests. They hold approved campaign values, not credentials.
 
+**Agent-intelligence milestone 1 (3 December):**
+- It adds no runtime state to transfer. The evidence ledger (`learning/evidence_ledger.py`) is recomputed from each run's trace.
+- New Teacher reviews gain the keys `observer_field_outcomes`, `deterministic_findings` and `teacher_classification`.
+- `tests/test_agent_intelligence_m1.py` replays the retained WhatsApp run `outputs/human-assisted/login-whatsapp-cefbef90db1f4f0a8ad291379bef385d` when it is present. That run is already in the required `outputs/human-assisted/` transfer. Without it, those two tests skip.
+- The knowledge base proposed in [the plan](AGENT_INTELLIGENCE_PLAN.md) would be tracked in Git, not in private state.
+
 ## Checkpoint and scope
 
 The source implementation is `e122cbe0d215407b822956f4def11da3dafc60fe` on `checkpoint/codex-2026-11-30`. The local migration commit immediately above it adds this guide, the updated implementation status and the archive verifier. The private runtime ZIP records the implementation commit in `migration-manifest.json`. Use the migration branch from an approved Git destination or from the local Git bundle. The source remote uses the workstation-specific SSH host alias `github-work`; configure your office Git access using the approved destination URL.

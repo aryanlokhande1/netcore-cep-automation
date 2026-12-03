@@ -1,5 +1,30 @@
 # Implementation status
 
+## Agent intelligence milestone 1, 3 December 2026 (locally verified; no live retest)
+
+This milestone comes from the offline assessment in [the agent intelligence plan](AGENT_INTELLIGENCE_PLAN.md), which covers retained SMS, RCS and WhatsApp evidence. No live run or provider inference took place.
+- **Teacher (cause).** In `cefbef90` the Teacher had to infer Observer outcomes and contract violations from a compacted narrative.
+  - It read the preset Audience exclusion (verified at readback 1845, with no action needed) as unverified, because its procedure was "not exercised".
+  - It missed the TTL outside the WhatsApp contract, the schedule regression across read-only calls, and the unrecognized Contact limit.
+  - `doer_tool_usage` was empty on the shared runtime, because it counted only phase `task_doer`.
+- **Teacher (change).** `learning/evidence_ledger.py` derives, without a model:
+  - per-field Observer outcomes (final value, first verifying readback, whether an action was needed);
+  - deterministic findings: `OBSERVER_PREDICATE_OUTSIDE_CONTRACT` and `VERIFIED_FIELD_REGRESSED_WITHOUT_WRITE` (both confirmed), and `REQUIRED_CONTROL_UNRECOGNIZED_AT_STOP` (a candidate).
+
+  `Attempt.review` passes both to `review_generic_campaign`. The packet carries them with citable `E` aliases, and the prompt makes them authoritative. A confirmed finding sets `classification` to `CODE_FIX_REQUIRED` and keeps the model's answer as `teacher_classification`. The strategy revision is still validated and saved. Usage now counts `<channel>_campaign` phases.
+- **Doer (cause).** The shared runtime keeps only the last three tool exchanges and never ported SMS's `progress_summary`. Its recommendation for a remaining field was always "browser_observe owned_targets", even when the Observer recognized no control. `cefbef90` spent 76 requests after the schedule first verified, mostly in a four-read cycle.
+- **Doer (change).**
+  - `execution_state` adds `completed_stages`, `unresolved` (the Observer status and unmet prerequisites of each remaining field) and `progress`.
+  - The recommendation prefers the earliest field the Doer can act on now. For an unrecognized control it says to reveal it with a page-changing action or report it unresolved.
+  - Doer requests are attributed to the campaign stage instead of `login`.
+  - The added state costs about 318 tokens per request.
+- **Unchanged:** payloads, grants, guards, claims, Observer rules, the six-result bound, the system prompt, the strategy bytes, the SMS runtime and the result codes.
+- **Replay:** the 28 retained traces produce the three `cefbef90` defects (two confirmed) and no confirmed finding elsewhere.
+- **Checks.**
+  - `tests/test_agent_intelligence_m1.py`: 12 passed.
+  - Focused WhatsApp, RCS, capability, Teacher and SMS procedural suites with local Chromium: 375 passed, including the 12 above.
+  - 9 failures in `test_capability_contract.py` and `test_whatsapp_teacher_saved_native_validation.py` are identical at `2e4ba66` without these changes.
+
 ## WhatsApp Schedule and Doer observation bound, 3 December 2026 (locally verified; no live retest)
 
 Run `cefbef90` (attempt `dd964b08`) was the first live WhatsApp run to get past Setup. Login, Setup, Audience and Content verified, popup recovery and the calendar worked, and the schedule was applied. The run ended `MODEL_BUDGET_EXHAUSTED` after 120 Doer requests and 1,125,782 tokens. It was retry-safe, and a claim exists.

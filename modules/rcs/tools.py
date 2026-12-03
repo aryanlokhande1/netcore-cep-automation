@@ -95,6 +95,13 @@ class PointerArgs(EmptyArguments):
     field: POINTER_FIELDS | None = None
 
 
+# The recommended method when the Observer recognizes no control for the field the Doer must resolve next.
+UNRECOGNIZED_FIELD_METHOD = (
+    'No control for this field is recognized on the current page, so observing or inspecting this page again '
+    'cannot resolve it (see progress). Reveal it with a page-changing action: scroll the page or a scrollable '
+    'container, expand an owned browse section, or browser_wait while the stage still loads; then observe once. '
+    'If no such action remains, end your turn and report this field unresolved.')
+
 def tool(name, schema, handler, description, middleware=None, *, visual=False, public=None):
     async def invoke(**arguments):
         validated = schema.model_validate(arguments).model_dump()
@@ -252,15 +259,31 @@ class CampaignTools(RCSCapabilityAdapter):
         exhausted = any(event['stage'] == self.stage and event['action'] == self.channel.tool('advance_rcs')
                         and event.get('source') == 'progression_fallback'
                         and predispatch_transition_failure(event.get('code'), self.channel) for event in self.events)
+        # Why each remaining field is unresolved: the Observer's status for it (a recognized control whose value
+        # does not verify yet, or no recognized control) and any unverified prerequisite.
+        status = (self.capability_field_status() or {}) if self.capabilities is not None else {}
+        unresolved = {}
+        for name in remaining:
+            awaits = self.channel.unresolved_prerequisites(name, current.get('fields', {}))
+            unresolved[name] = {'observer': status.get(name, 'NOT_READ'), **({'awaits': awaits} if awaits else {})}
         recommendation = None
         if ready and not exhausted:
             recommendation = {'tool': 'advance_rcs', 'arguments': {}}
         elif self.stage == 'entry':
             recommendation = {'tool': 'open_rcs_campaign', 'arguments': {}}
         elif remaining and current.get('visible') and not conflicts and self.capabilities is not None:
-            recommendation = {'field': remaining[0], 'method': 'browser_observe owned_targets and target_conditions '
-                              'for this field, act with field= set, and verify' + (
-                                  '; set_rcs_field is an optional shortcut' if self.channel.shortcuts else '')}
+            # Prefer the earliest field the Doer can act on now. A field with no recognized control cannot be
+            # resolved by reading the same page again (live cefbef90: 76 requests, mostly observe/inspect cycles, on
+            # an unrecognized Contact limit), only by a page change that reveals it.
+            actionable = [name for name in remaining if unresolved[name]['observer'] != 'CONTROL_UNRECOGNIZED'
+                          and 'awaits' not in unresolved[name]]
+            target = actionable[0] if actionable else remaining[0]
+            if unresolved[target]['observer'] == 'CONTROL_UNRECOGNIZED':
+                recommendation = {'field': target, 'method': UNRECOGNIZED_FIELD_METHOD}
+            else:
+                recommendation = {'field': target, 'method': 'browser_observe owned_targets and target_conditions '
+                                  'for this field, act with field= set, and verify' + (
+                                      '; set_rcs_field is an optional shortcut' if self.channel.shortcuts else '')}
         elif remaining and current.get('visible') and not conflicts:
             recommendation = {'tool': 'set_rcs_field', 'arguments': {'field': remaining[0]}}
             picker = picker_state.get(remaining[0], {})
@@ -273,8 +296,15 @@ class CampaignTools(RCSCapabilityAdapter):
             approach = next((mode for mode in ('dom', 'accessibility') if mode not in attempted), None)
             recommendation = ({'tool': 'observe_rcs', 'arguments': {'approach': approach, 'focus': 'ttl'}}
                               if approach and not self.stop and not self.pending else None)
+        progress = {}
+        if self.capabilities is not None:
+            # Bounded memory of this stage. The Doer's context keeps only its last few tool exchanges, so without
+            # this it cannot tell which observations and methods it already tried (the SMS Doer state carries
+            # it; the shared runtime lacked it).
+            progress = {'completed_stages': [name for name in STAGES if name in self.verified_stages],
+                        'unresolved': unresolved, 'progress': self.capabilities.progress_summary()}
         return {'stage': self.stage, 'page_visible': bool(current.get('visible')), 'ready_to_advance': ready,
-                'verified': verified, 'remaining': remaining, 'summary_conflicts': conflicts,
+                'verified': verified, 'remaining': remaining, **progress, 'summary_conflicts': conflicts,
                 'picker_state': picker_state, 'last_unresolved_failure': blocker,
                 'transition_recovery_exhausted': exhausted, 'next': recommendation,
                 'transition_obstruction': self.transition_obstruction,

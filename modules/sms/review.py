@@ -18,6 +18,7 @@ from deep_agents.models import openai_model
 from deep_agents.review_contract import EvidenceError
 from deep_agents.evidence import canonical, tokens
 from deep_agents.teacher import create_teacher
+from learning.evidence_ledger import has_confirmed
 from app.browser_mcp import EmptyArguments
 from app.browser_mcp_client import StepTools, open_step
 from app.config import ROOT
@@ -1550,7 +1551,15 @@ GENERIC_TEACHER_PROMPT = (
     'Never change approved values, permissions or safety boundaries. Never instruct publish, send, activate, '
     'final scheduling, draft or finish-later actions (they may appear only as donts).\n'
     '6. Return revision null with classification NO_CHANGE only when nothing improves. Use retired only for '
-    'procedures you intentionally remove, citing evidence that they failed when they were exercised.')
+    'procedures you intentionally remove, citing evidence that they failed when they were exercised.\n'
+    'System-derived facts (when supplied; computed from the sealed evidence without a model): '
+    'observer_field_outcomes is the authoritative Observer result per stage and field. final true is verified '
+    'whatever procedure_exercises says; action_needed false means the application already showed the approved '
+    'value, so no procedure was required. A procedure that was not exercised is not a failed or unverified field; '
+    'never report a field with final true as unverified. deterministic_findings are implementation defects: '
+    'report every confirmed one as a capability_defect citing its evidence_refs and never teach a Doer '
+    'workaround for it. An unconfirmed one is a candidate: teach a reveal step only when the evidence shows a '
+    'supported page-changing action the Doer did not try; otherwise report it as a capability_defect.')
 
 
 def _compact_generic(event):
@@ -1695,11 +1704,25 @@ def doer_tool_usage(events, stages):
     """Calls per tool per stage, and the registered tools of that stage the Doer never called."""
     usage = {}
     for event in events:
-        if event.get('kind') == 'tool_invocation' and event.get('phase') == 'task_doer' and event.get('tool'):
+        if (event.get('kind') == 'tool_invocation' and event.get('tool')
+                and (event.get('phase') == 'task_doer' or str(event.get('phase', '')).endswith('_campaign'))):
             counts = usage.setdefault(event.get('stage') or 'unknown', {})
             counts[event['tool']] = counts.get(event['tool'], 0) + 1
     return {stage: {'calls': counts, 'never_called': sorted(set(stages.get(stage, ())) - set(counts))}
             for stage, counts in usage.items()}
+
+
+def system_facts(fixed, reverse):
+    """The model-free ledger with trace ids replaced by this packet's E aliases. A reference whose event was
+    compacted out of chronological_events is dropped, so the Teacher is never offered an uncitable id."""
+    if 'observer_field_outcomes' not in fixed:
+        return {}
+    outcomes = {stage: {name: {**row, 'verified_ref': reverse.get(row.get('verified_ref'))}
+                        for name, row in rows.items()}
+                for stage, rows in fixed['observer_field_outcomes'].items()}
+    findings = [{**finding, 'evidence_refs': [reverse[ref] for ref in finding.get('evidence_refs', ()) if ref in reverse]}
+                for finding in fixed['deterministic_findings']]
+    return {'observer_field_outcomes': outcomes, 'deterministic_findings': findings}
 
 
 def correction_request(packet, proposal, error, location):
@@ -1845,6 +1868,9 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                                  if key not in {'terminal', 'tag', 'capture_gaps'}},
              'capture_gaps': observations.get('capture_gaps'), 'visual_evidence': visual,
              'sealed_attempt_sha256': captured['attempt_sha256']}
+    findings = captured.get('deterministic_findings') or []
+    if 'field_outcomes' in captured:
+        fixed.update(observer_field_outcomes=captured['field_outcomes'], deterministic_findings=findings)
     schema_tokens = tokens(json.dumps(learning.GenericStrategyReview.model_json_schema()))
     remaining = max(2000, settings.teacher_input - tokens(fixed) - tokens(GENERIC_TEACHER_PROMPT) - schema_tokens
                     - (1024 if image else 0) - 2500)
@@ -1861,7 +1887,8 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 return [alias(item) for item in value]
             return reverse.get(value, value) if isinstance(value, str) else value
 
-        packet = {**fixed, 'procedure_exercises': alias(exercises), 'evidence_omissions': omissions,
+        packet = {**fixed, **system_facts(fixed, reverse), 'procedure_exercises': alias(exercises),
+                  'evidence_omissions': omissions,
                   'chronological_events': [{'E': reverse[row['id']], **alias({key: value for key, value in row.items()
                                                                                if key != 'id'})} for row in rows]}
         trace.agent_event(f'{prefix}_teacher_evidence_prepared', role='teacher', stage=captured['stage'],
@@ -1938,10 +1965,16 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
             else:
                 statuses = learning.merge_statuses(parent_document, parent_statuses, exercises,
                                                    document or parent_document)
+                teacher_classification = classification
+                if has_confirmed(findings):
+                    # A contract violation the system proved is an implementation defect, whatever the model
+                    # concluded; its strategy revision is still validated and saved.
+                    classification = 'CODE_FIX_REQUIRED'
                 assessment = {'status': 'ANALYZED', 'mode': 'GENERIC_PROCEDURAL', **trace.redact_agent(
                     {key: data[key] for key in ('diagnosis', 'evidence_refs', 'verified_successes',
                                                 'observed_failures', 'capability_defects', 'retired')}),
-                              'classification': classification, 'revision_submitted': document is not None,
+                              'classification': classification, 'teacher_classification': teacher_classification,
+                              'revision_submitted': document is not None,
                               'working_strategy_status': 'NO_CHANGE'}
                 try:
                     update = learning.save_revision(
@@ -1989,6 +2022,8 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                   for row in trace.boundary_diagnostics[boundary_start:]
                   if row.get('role') == 'teacher' and row.get('teacher_image_inputs', 0) > 0]
     revisions = [{key: value for key, value in row.items() if key != 'proposal'} for row in revisions]
+    if 'field_outcomes' in captured:
+        assessment.update(deterministic_findings=findings, observer_field_outcomes=captured['field_outcomes'])
     assessment.update(corrections=revisions, procedure_exercises=exercises, evidence_omissions=omissions,
                       screenshot_status=visual['status'], visual_checkpoints=list(captured['crops'].values()),
                       attempt_sha256=captured['attempt_sha256'], provider_image_dispatches=dispatches,
