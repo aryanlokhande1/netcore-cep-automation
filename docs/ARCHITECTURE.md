@@ -1,5 +1,21 @@
 # Netcore Agent architecture
 
+## Core intelligence architecture, 3 December 2026 (locally verified; no live retest)
+
+The lifecycle and every safety boundary are unchanged. The order is: Controller → fresh Login → Doer → MCP → Observer → sealed evidence → cleanup → Teacher → validated updates → next Doer. Three layers were added around it, shared by SMS, RCS and WhatsApp:
+- **Evidence ledger** (`learning/evidence_ledger.py`). It is computed from the sealed trace without a model. It gives every field's Observer status, approaches, refusals, uncertain dispatches and findings with proven, suspected or informational confidence. It is authoritative for the Teacher, and only proven findings force `CODE_FIX_REQUIRED`.
+- **Layered knowledge** (`knowledge/*.json`, `learning/knowledge.py`):
+  - four layers: browser, Netcore, campaign workflow and channel;
+  - per-channel status and evidence;
+  - deterministic scope retrieval;
+  - a Git-tracked base, with Teacher and Observer updates in a private, versioned, rollback-capable overlay (`.runtime-state/knowledge`).
+- **Doer context** (`learning/doer_context.py`):
+  - a stage view of the validated strategy plus stage knowledge replaces the full strategy text in the system message, with its exact bytes and digest recorded per stage;
+  - a block-stable history window with the state message last;
+  - run metrics in every attempt's evidence (`learning/run_metrics.py`).
+
+Teacher reviews are checked deterministically against the ledger (`learning/teacher_checks.py`) and corrected through the existing bounded loop. Details, measurements and alternatives are in [the plan](AGENT_INTELLIGENCE_PLAN.md#9-core-intelligence-architecture-3-december-2026-implemented-and-locally-verified-no-live-retest).
+
 ## WhatsApp on the shared runtime, 2 December 2026
 
 WhatsApp campaign creation uses the same continuous Campaign Doer, Observer, transition and claim guards, LangGraph iteration lifecycle and shared Teacher as RCS. These are bound through a channel profile (`modules/rcs/channel_profile.py`). WhatsApp has its own payload grant, private state and learning lineage. The legacy WhatsApp graphs remain for their separately authorized routes. On this runtime, reaching Preview and verifying Preview values are separate recorded outcomes.
@@ -28,7 +44,7 @@ The grant is expiring, binds the protected browser and tenant/attempt/channel, a
 | Login Doer | Existing protected Login capabilities and one credential submission per fresh session. The trusted credential broker retains credentials. Independent verification routes may continue to enforce their stronger evidence gate. |
 | Campaign Doer | One Deep Agents context, MCP tool selection, navigation and approved campaign interactions. Uses current target evidence and reports unresolved predicates. |
 | Observer | Deterministic field and destination readback over the protected session. Uses actual entered/selected values. No campaign writes or reliance on Doer completion claims. |
-| Teacher | Analysis of captured browser evidence after cleanup and validated updates to working strategy guidance. Separate strategy, deterministic executor, orchestration, evidence and authorization failures. Report `CODE_FIX_REQUIRED` for implementation defects. On the shared runtime, the model-free evidence ledger (`learning/evidence_ledger.py`) supplies authoritative Observer field outcomes and deterministic findings. A confirmed finding classifies the review `CODE_FIX_REQUIRED` regardless of the model's answer ([plan](AGENT_INTELLIGENCE_PLAN.md)). Guidance may cite failed actions. No campaign actions, payload changes, permission expansion, security-boundary changes or source edits. |
+| Teacher | Analysis of captured browser evidence after cleanup and validated updates to working strategy guidance. Separate strategy, deterministic executor, orchestration, evidence and authorization failures. Report `CODE_FIX_REQUIRED` for implementation defects. On every channel, the model-free evidence ledger (`learning/evidence_ledger.py`) supplies authoritative Observer field outcomes and deterministic findings. A proven finding classifies the review `CODE_FIX_REQUIRED` regardless of the model's answer; suspected findings stay evidence. Reviews are checked against the ledger, name a root cause and may propose layered knowledge entries, which are validated, versioned and channel-scoped ([plan](AGENT_INTELLIGENCE_PLAN.md)). Guidance may cite failed actions. No campaign actions, payload changes, permission expansion, security-boundary changes or source edits. |
 | MCP | One browser capability layer shared by Login, WhatsApp, SMS and RCS. Registration, provider visibility, dispatcher, executor and independent verification agree on each role, field, action and allowed argument. |
 
 ## Skills and strategy

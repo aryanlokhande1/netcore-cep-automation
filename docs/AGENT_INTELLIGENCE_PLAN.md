@@ -157,6 +157,8 @@ Compare against equivalent fresh starts with the same channel, payload and strat
 
 ## 7. Next phases (prioritized)
 
+> Status, 3 December 2026: phases 2 to 4 and the explicit STUCK outcome of phase 5 are implemented and locally verified (section 9). An append-only within-stage history became a block-stable window. Efficient execution of verified procedures and every live validation remain open.
+
 1. **Live validation of Milestone 1** (separately authorized). Run one WhatsApp iteration on the fixed code and measure the targets above.
 2. **Phase 2: Doer context.**
    - A stage-scoped strategy view in the system prompt: the current stage's procedures plus shared notes, and none of the duplicated sections 1 and 3. Record the exact bytes and hash of the view as well as the stored strategy.
@@ -179,3 +181,181 @@ Compare against equivalent fresh starts with the same channel, payload and strat
 - Should a confirmed deterministic finding force `CODE_FIX_REQUIRED`, and so block further iterations? It is implemented: AGENTS.md classifies deterministic defects as code fixes, and retrying them wastes the attempt. Withdrawing it is a one-line change.
 - The knowledge-base location and schema (section 4), and whether L1 to L3 entries need human review before the Doer sees them. The proposal is review for engineering-sourced entries, and cross-channel verification for Teacher-proposed ones.
 - The Phase 2 prompt restructuring changes what the Doer sees. It needs an equivalent-start live comparison before it becomes the default.
+
+## 9. Core intelligence architecture, 3 December 2026 (implemented and locally verified; no live retest)
+
+Sections 4, 7 and 8 above were the proposal. This section records what was built, in six local commits on `checkpoint/codex-2026-11-30`. No live Netcore run and no paid runtime inference took place. Nothing here is live-verified.
+
+| Milestone | Commit | What changed |
+| --- | --- | --- |
+| A, B | `16963eb` | One evidence ledger for SMS, RCS and WhatsApp; four-layer knowledge base seeded with 62 entries |
+| C | `213cc81` | Teacher checks against the ledger, root-cause taxonomy, knowledge proposals and Observer-driven knowledge status |
+| D | `79f280b` | Stage-scoped strategy and knowledge in the Doer prompt; richer progress memory |
+| E | `cd6d53b` | Evidence-novelty read bound; `STUCK_REQUIRED_CONTROL_UNRECOGNIZED` |
+| F | `bb361d4` | Block-stable history window, state message last, run metrics in every attempt's evidence |
+
+### Lifecycle (unchanged order)
+
+Controller → fresh owned Chromium and autonomous Login → Doer (stage view of the validated strategy plus stage knowledge) → MCP → Observer → sealed evidence → cleanup → ledger → Teacher (ledger, knowledge, checks) → validated strategy revision and knowledge overlay → next Doer. Graduation still needs three independent verified live runs of the same strategy bytes.
+
+### Evidence ledger (`learning/evidence_ledger.py`)
+
+One ledger for every channel, configured by `LedgerSpec` (`sms_spec()`, `spec_for_channel(profile)`). SMS no longer has a separate path. For each stage field it records one status:
+- `VERIFIED`: verified after a write.
+- `VERIFIED_WITHOUT_INTERACTION`: the application already showed the approved value.
+- `PREVIOUSLY_VERIFIED`: verified earlier, not at the end.
+- `UNRESOLVED`: read and never verified.
+- `NOT_READ`: never read.
+
+Each field row also carries the verifying readback reference, exercise counts, regressions and failed approaches. The ledger also lists recognized and unrecognized controls, approaches (dispatched, refused, verified, uncertain), pre-dispatch refusals, dispatches with uncertain ones, verified mutations, stage progression, contradictions, findings and missing evidence.
+
+Findings carry a confidence, and only proven ones are defects:
+- **Proven:** `OBSERVER_PREDICATE_OUTSIDE_CONTRACT`, and a verified field that regresses with nothing but reads in between and is re-verified with no write.
+- **Informational, not a defect:** a regression that happens alongside other field changes or a route or navigation event (`VERIFIED_FIELD_CHANGED_WITH_APPLICATION_STATE`).
+- **Suspected:** any other regression, and `REQUIRED_CONTROL_UNRECOGNIZED_AT_STOP`.
+
+Only proven findings force `CODE_FIX_REQUIRED`. The Teacher's own classification is kept as `teacher_classification`. `engineering_diagnosis` gives the component, the expected behavior and a suggested correction for each implementation finding. It never feeds a Doer workaround.
+
+Replaying the retained traces leaves one proven finding: the `cefbef90` TTL outside the WhatsApp contract. Before this change, the `cefbef90` schedule regression was classed as confirmed. It is now suspected, because it happened alongside other application state changes.
+
+### Knowledge (`learning/knowledge.py`, `knowledge/*.json`)
+
+| Layer | File | Entries | Scope |
+| --- | --- | --- | --- |
+| L1 browser | `knowledge/browser.json` | 25 | Every channel (`*`); names no application field |
+| L2 Netcore | `knowledge/netcore.json` | 12 | Application behavior |
+| L3 campaign workflow | `knowledge/campaign.json` | 12 | Shared stage and safety workflow |
+| L4 channel | `knowledge/channels.json` | 13 | One or more named channels; never `*` |
+
+**Entry schema.** Each entry has:
+- identity and scope: `id`, `layer`, `kind`, `channels`, `stages`, `fields`, `widgets` and `failure_codes`;
+- content: `preconditions`, `procedure`, `expected`, `alternatives`, `failure_signatures`, `recovery` and `limitations`;
+- `audience` and a per-channel `status`;
+- `evidence` (run, commit, doc, strategy or trace event, each with its channel);
+- history: `source`, `procedure_ids`, `version`, `history` and `supersedes`.
+
+**Status.** Status is per channel:
+- `engineering_confirmed` (established by code and tests);
+- `live_verified` (needs same-channel run, strategy or trace evidence);
+- `transferred_untested`;
+- `hypothesis`;
+- `failed`.
+
+The seed is 47 entries `engineering_confirmed` for all channels, and per-channel `live_verified`: SMS 6, RCS 8, WhatsApp 6. These come from the live procedure statuses of the active strategies (SMS `8797bb9d`, RCS `e32df44f`, WhatsApp `c3b662eb`).
+
+**Validation.** Validation rejects:
+- final actions that are not negated;
+- weakened verification;
+- payload changes;
+- code, URLs and browser refs;
+- secrets;
+- an L1 entry that is not `*`, or an L4 entry that is `*`;
+- a field outside its channel;
+- `live_verified` without same-channel evidence.
+
+**Base and overlay.** The base is Git-tracked and its digest is LF-normalized, so it is stable across checkouts. `knowledge/KNOWLEDGE.md` is the generated human projection (`python -m learning.knowledge --project`); a test fails when it is stale. Learned knowledge is a private overlay in `.runtime-state/knowledge` (or `NETCORE_KNOWLEDGE_STATE`): `versions/<sha>.json`, `active.json` and `journal.jsonl`, with `rollback(sha|'empty')`. Teacher entries never overwrite engineering entries.
+
+**Retrieval.** Retrieval is a deterministic scope filter: channel, stage, field, widget, failure code and audience. A Doer entry must match specifically (`require_scope`). There is no vector store, because the corpus is small and its keys are structured.
+
+### Teacher (`modules/sms/review.py`, `learning/teacher_checks.py`, `learning/procedural.py`)
+
+**Packet.** The packet now carries:
+- the ledger: field rows with their status, and `execution_ledger`;
+- findings with their confidence, and `engineering_diagnosis`;
+- up to 10 scoped knowledge entries, with knowledge provenance;
+- known defect signatures and `success_observations` (already correct, recoveries, verified procedures).
+
+**Review schema.** The review adds a `root_cause` from a taxonomy of 11 values:
+- `DOER_REASONING`, `PROCEDURAL_GUIDANCE`;
+- `BROWSER_INTERACTION`, `CONTROL_RECOGNITION`, `OBSERVER_VERIFICATION`, `EXECUTOR_IMPLEMENTATION`, `ORCHESTRATION`;
+- `APPLICATION_INSTABILITY`, `INSUFFICIENT_EVIDENCE`, `AUTHORIZATION_SECURITY`, `UNCERTAIN_PERSISTENCE`.
+
+It also adds `Finding.field` and up to three `knowledge_proposals`.
+
+**Deterministic checks.** A review is rejected and returned through the existing bounded correction loop when it:
+- claims a failure on a finally verified field;
+- claims a success the Observer never verified;
+- omits a proven defect;
+- names a root cause the ledger disproves (uncertain persistence without an uncertain dispatch, authorization against the failure owner, or an implementation cause with a strategy classification);
+- replaces a verified procedure with read-only advice;
+- re-proposes an approach already dispatched without verification;
+- makes an invalid knowledge proposal: no evidence, a duplicate, an L1 entry naming application fields, a cross-channel assumption, or a field outside the channel.
+
+There is no separate model evaluator.
+
+**Learned knowledge.** Valid proposals activate automatically into the overlay. They are `hypothesis` on the source channel, and `transferred_untested` on channels named in `also_applies_to`. A proposal is guidance only: it can never change a payload, a permission or a safety boundary.
+
+**Learning from outcomes, without a model.** Each attempt passes its Observer exercise outcomes, whatever the attempt's result, to `observe_exercises`:
+- a verified procedure promotes linked entries to `live_verified` on that channel;
+- a failed exercise of a learned hypothesis marks it `failed`.
+
+A knowledge failure never blocks the Teacher or the Doer.
+
+### Doer (`learning/doer_context.py`, `browser/capabilities.py`)
+
+**Stage guidance.** `StageGuidance` middleware is used by both runtimes. It replaces the full strategy text in the system message with `stage_view`, a deterministic projection of the same validated document for the current stage, plus at most six stage knowledge entries:
+- **Kept:** the stage's procedures of every kind, field guidance, prerequisites, expected observations, recovery and every do and don't.
+- **Omitted:** the objective and the tool list, which the fixed contract and tool schemas already carry.
+
+The stored strategy and its digest are unchanged. Each stage view is written as `loaded-strategy-<stage>.md` and recorded in `<channel>_doer_stage_guidance` with its sha256, bytes, knowledge ids and knowledge provenance. If the strategy source cannot be re-read, the Doer keeps the full text, and `FULL_STRATEGY_SUPPLIED` is recorded.
+
+**Progress memory.** `progress_summary` adds:
+- attempted approaches per unverified field, with the distinct dispatched approaches remaining before STUCK;
+- refusals in the stage;
+- `page_changed_since_last_observation` (stale refs);
+- `unchanged_reads_before_stuck`.
+
+The shared state already carried the completed stages, the verified and remaining fields, the Observer status and the prerequisites.
+
+**Novelty bound.** A `browser_observe` whose content was already seen counts as unchanged, even when it came through another query, mode or scope. Content means the rows without refs, the owned targets, conditions, gaps and field status on the same page. Such a read gets a compact reply. The six-result bound, its reset on page change and progress, bounded waiting and the two-distinct-approaches STUCK rule are unchanged. Refusals, waits and reads are not approaches. When the bound fires and every unresolved field is `CONTROL_UNRECOGNIZED`, the stop is `<CH>_STUCK_REQUIRED_CONTROL_UNRECOGNIZED`: retry-safe, owned by recognition, with the field status recorded.
+
+**History window.** The window is block-stable: two to four exchanges on RCS and WhatsApp (previously the last three), two to three on SMS (previously two). The start moves only at block boundaries, and the per-request state message now comes after the history. Each request records `window_start`, `prefix_stable` and the state and history sizes.
+
+### Telemetry (`learning/run_metrics.py`)
+
+`campaign_metrics(trace.events)` is stored as `campaign_metrics` in each attempt's evidence. `python -m learning.run_metrics <run dir>` produces the same figures for a retained run. It reports:
+- requests and provider-reported tokens by role (Login Doer, task Doer, Teacher) and by Doer stage: input, cached, uncached, output and reasoning, with cached and reasoning as subsets and missing usage counted separately, never as zero;
+- the locally estimated prompt composition;
+- browser calls by tool, channel operations, dispatches and uncertain dispatches;
+- Observer readbacks by stage and observation repetition;
+- stage-guidance sizes and history-window reuse.
+
+It reproduces the recorded baselines exactly: WhatsApp `cefbef90` 120 Doer requests, 1,118,492 input, 823,461 cached, 295,031 uncached and 7,290 output; `36ddb6c2` 43 requests, 477,573 input, 291,737 cached and 185,836 uncached.
+
+### Offline context measurement (not a live saving)
+
+The table re-renders the exact strategy each retained run loaded as stage views. Token counts use `o200k_base`; the views include stage knowledge.
+
+| Run | Full strategy per request | Stage view per request (setup, audience, content, schedule, preview) | Strategy text over that run's request mix |
+| --- | --- | --- | --- |
+| WhatsApp `cefbef90` | 3,287 | 1,653, 952, 759, 1,286, 656 | 394,440 → 153,356 |
+| `36ddb6c2` | 3,003 | 1,562, 1,034, 841, 1,215, 776 | 129,129 → 53,897 |
+
+These figures are static text at an unchanged request count. Most of that text was cache-read on the provider. A stage change now also invalidates the cached prefix once per stage. Actual uncached-token, cost and request effects are unknown until a live equivalent-start run. The ~45-request and ≤ 350k-input targets in section 6 are not yet measured.
+
+### Per-channel status
+
+| Channel | Ledger | Teacher checks and knowledge | Stage guidance and window | Novelty bound and metrics |
+| --- | --- | --- | --- | --- |
+| SMS (generic runtime) | Implemented, tested | Implemented, tested | Implemented, tested | Implemented, tested with local Chromium |
+| RCS | Implemented, tested | Implemented, tested | Implemented, tested | Implemented, tested with local Chromium |
+| WhatsApp (shared runtime) | Implemented, tested, replayed on `cefbef90` | Implemented, tested | Implemented, tested | Implemented, tested with local Chromium |
+
+None of these is live-verified.
+
+### Alternatives considered
+
+- **A vector store or embeddings for knowledge retrieval.** Rejected. There are 62 structured entries with exact keys, so deterministic filters are reproducible and auditable.
+- **A separate LLM evaluator for Teacher output.** Rejected. Deterministic checks on ledger facts reuse the existing correction loop, cost no extra inference and cannot hallucinate.
+- **Rewriting the stored strategy per stage.** Rejected. A projection keeps one validated lineage, one digest and its rollback.
+- **Summarizing old history with a model.** Rejected. It adds inference and loses exact evidence. A block-stable window keeps raw tool pairs and lets the provider cache them.
+- **A second exploration limit on novel-but-unproductive reads.** Rejected as an arbitrary guardrail. The existing bound now counts repeated content, and a distinct stop names unrecognized controls.
+- **Forcing `CODE_FIX_REQUIRED` on suspected findings.** Rejected. It would block learning on application state changes; suspected findings stay evidence.
+
+### Remaining limitations
+
+- No live run validates any of this. Stage views change what the Doer sees and need an equivalent-start live comparison.
+- The per-stage prefix invalidation could offset part of the gain.
+- Teacher-proposed knowledge is activated without human review, under the existing guidance-only rule. Wrong hypotheses are corrected only by later Observer outcomes or rollback.
+- The novelty bound covers `browser_observe`. `browser_inspect` keeps its per-element rule.
+- The legacy SMS (non-generic) Doer path does not use stage views.

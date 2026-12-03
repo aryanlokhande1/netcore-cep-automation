@@ -36,6 +36,18 @@ All payloads are pinned to **4 December 2026, 16:00 Asia/Kolkata**.
 - `tests/test_agent_intelligence_m1.py` replays the retained WhatsApp run `outputs/human-assisted/login-whatsapp-cefbef90db1f4f0a8ad291379bef385d` when it is present. That run is already in the required `outputs/human-assisted/` transfer. Without it, those two tests skip.
 - The knowledge base proposed in [the plan](AGENT_INTELLIGENCE_PLAN.md) would be tracked in Git, not in private state.
 
+**Core intelligence architecture (3 December, commits `16963eb` to `bb361d4` and the documentation commit after them):**
+- **Git-tracked (transfer with the repository):**
+  - the knowledge base `knowledge/browser.json`, `netcore.json`, `campaign.json` and `channels.json`, with base digest `61806bc0…f35b` (LF-normalized, so it is stable under `core.autocrlf`);
+  - the generated projection `knowledge/KNOWLEDGE.md` (regenerate with `python -m learning.knowledge --project`; a test fails when it is stale);
+  - `.gitattributes`, which pins LF for `knowledge/`.
+- **Private learned knowledge (transfer with `.runtime-state/`):** `.runtime-state/knowledge/active.json`, `versions/<sha>.json` and `journal.jsonl`. They are created by the first Teacher proposal or Observer status update, and no overlay exists yet at this checkpoint. `NETCORE_KNOWLEDGE_STATE` overrides the location; tests always redirect it. Roll back with `learning.knowledge.rollback(<sha>|'empty')`.
+- **Per-attempt artifacts (inside the run directory, already covered by `outputs/human-assisted/`):** `loaded-strategy-<stage>.md` (the exact stage views), and new evidence keys: `campaign_metrics`, `knowledge_observer_outcomes` and, in Teacher reviews, `root_cause`, `knowledge_update`, `suspected_implementation_defects`, `engineering_diagnosis` and `ledger_summary`.
+- **Verify after restore:**
+  - `python -c "from learning import knowledge; print(knowledge.load_store().provenance())"` prints the base digest above;
+  - `python -m learning.run_metrics outputs/human-assisted/login-whatsapp-cefbef90db1f4f0a8ad291379bef385d` reports 120 Doer requests and 1,118,492 input tokens;
+  - `tests/test_agent_intelligence_m*.py` pass. The retained-run tests skip without `outputs/`, and the Chromium tests need `RUN_RCS_TTL_FIXTURE=1`.
+
 ## Checkpoint and scope
 
 The source implementation is `e122cbe0d215407b822956f4def11da3dafc60fe` on `checkpoint/codex-2026-11-30`. The local migration commit immediately above it adds this guide, the updated implementation status and the archive verifier. The private runtime ZIP records the implementation commit in `migration-manifest.json`. Use the migration branch from an approved Git destination or from the local Git bundle. The source remote uses the workstation-specific SSH host alias `github-work`; configure your office Git access using the approved destination URL.

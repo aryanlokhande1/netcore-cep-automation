@@ -1,5 +1,21 @@
 # Browser MCP contract
 
+## Observation novelty and progress memory, 3 December 2026
+
+These rules apply to every channel using `browser/capabilities.py`. Tool names, schemas, authorization, ownership and write paths are unchanged.
+
+**Repeated observation content.** A `browser_observe` whose content was already returned is reported as unchanged, even through another `query`, `mode`, `within` or `include_offscreen`. Content means the rows without refs, the owned targets, `target_conditions`, `target_gaps` and `field_status` on the same page digest.
+- The result is `unchanged: true` with `same_evidence_as_observation`, current `owned_targets`, `target_conditions`, `verified_fields` and `field_status`. The full inventory is not re-sent, and the earlier refs stay current.
+- The read counts toward the existing six-result bound.
+
+**Bound outcome.** When that bound fires and every unresolved stage field has `field_status` `CONTROL_UNRECOGNIZED`, the stop is `<CH>_STUCK_REQUIRED_CONTROL_UNRECOGNIZED`. Otherwise it stays `<CH>_STUCK_REPEATED_READ_ONLY_WITHOUT_EVIDENCE`. Both are owned by recognition and retry-safe, and nothing was dispatched.
+
+**Progress memory.** `progress_summary` (in the Doer state) adds four keys:
+- `approaches`: dispatches per approach for each unverified field, and `distinct_dispatched_remaining` before STUCK;
+- `refused_before_dispatch`;
+- `page_changed_since_last_observation`: refs from that observation may be stale, and stale refs are re-resolved or refused as before;
+- `unchanged_reads_before_stuck`.
+
 ## Shared generic capabilities, 1 December 2026
 
 For the continuous SMS Campaign Doer, `browser/capabilities.py` is the advertised browser surface. It supersedes the V2 projection in "Current SMS provider surface" below. That projection remains in code only as the private helper of the composed shortcuts. `SMSExecutor.registered_tools` and `stage_operations` derive the catalog. `BrowserRouter` does not project V2 tools for a Doer that has `capabilities`. `validate_mcp_operation` checks stage scope, the stage field, and the payload grant for writes.

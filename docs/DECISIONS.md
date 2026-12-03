@@ -1,5 +1,15 @@
 # Architecture decisions
 
+## Core intelligence architecture, 3 December 2026
+
+- Facts the system can prove (the evidence ledger) are authoritative over model judgment for both Doer and Teacher. Only proven contract violations force `CODE_FIX_REQUIRED`. Suspected findings and application state changes stay evidence and do not block learning.
+- Teacher quality control is deterministic: reviews contradicting the ledger go back through the existing bounded correction loop. A separate LLM evaluator was rejected because it adds cost and non-determinism.
+- Knowledge is four layers of structured, Git-reviewed files with per-channel status and deterministic retrieval. Vector stores were rejected for a corpus of tens of keyed entries. Learned entries live in a private, versioned overlay with rollback, and never overwrite engineering entries. Cross-channel transfer is `transferred_untested` until that channel's Observer verifies it.
+- The Doer receives a deterministic stage view of the one validated strategy, not a rewritten strategy, so lineage, digest, rollback and graduation stay tied to the stored bytes. The view's exact bytes and digest are recorded per stage.
+- History stays raw tool pairs in a block-stable window for prompt-prefix reuse. Model summarization of history was rejected.
+- No new exploration limit was added. The existing read bound counts repeated content, and a distinct stop names unrecognized required controls.
+- Token or cost savings are claimed only from live provider-reported usage. Offline figures are context-size measurements.
+
 ## Autonomous normal execution amendment, 30 November 2026
 
 - The operator explicitly replaces routine Login/tenant and redundant payload terminal confirmation in selected autonomous SMS/RCS launches with an exact, expiring payload/attempt/tenant/channel grant and independent protected DOM/AX Login verification. The original supervised and diagnostic capabilities remain selectable; WhatsApp is kept compatible without migrating its campaign architecture.

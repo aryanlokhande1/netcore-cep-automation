@@ -1,5 +1,29 @@
 # Implementation status
 
+## Core intelligence architecture, milestones A to F, 3 December 2026 (locally verified; no live retest)
+
+The full design, measurements and alternatives are in [the plan, section 9](AGENT_INTELLIGENCE_PLAN.md#9-core-intelligence-architecture-3-december-2026-implemented-and-locally-verified-no-live-retest). No live Netcore run and no paid runtime inference took place.
+
+| Milestone | Commit | Implemented | Locally verified by |
+| --- | --- | --- | --- |
+| A, B: shared ledger and seeded knowledge | `16963eb` | SMS uses the same ledger as RCS and WhatsApp. Field statuses, approaches, refusals, uncertain dispatches and findings carry confidence (proven, suspected or informational). Four-layer knowledge has 62 entries, validation, retrieval, a private overlay, rollback and a generated `knowledge/KNOWLEDGE.md`. | `tests/test_agent_intelligence_m1.py`, `tests/test_agent_intelligence_m2.py`; retained-trace replay |
+| C: Teacher | `213cc81` | Ledger and knowledge in the packet; root-cause taxonomy; `Finding.field`; deterministic review checks with correction; knowledge proposals activated as `hypothesis` or `transferred_untested`; Observer exercises promote linked knowledge on every channel | `tests/test_agent_intelligence_m3.py` |
+| D: Doer guidance | `79f280b` | Stage view and stage knowledge in place of the full strategy (bytes and sha recorded per stage); progress memory of approaches, refusals, ref freshness and the remaining read budget | `tests/test_agent_intelligence_m4.py`, local Chromium capability suite |
+| E: novelty bound | `cd6d53b` | Repeated observation content counts as unchanged across queries, modes and scopes; `<CH>_STUCK_REQUIRED_CONTROL_UNRECOGNIZED` | `tests/test_agent_intelligence_m5.py`, including local Chromium |
+| F: context and telemetry | `bb361d4` | Block-stable history window with the state message last; `campaign_metrics` in each attempt's evidence; `python -m learning.run_metrics` | `tests/test_agent_intelligence_m6.py`; reproduces the `cefbef90` and `36ddb6c2` baselines exactly |
+
+**Behavior changes to watch live:**
+- Reviews contradicting the Observer are corrected rather than accepted.
+- Suspected findings no longer force `CODE_FIX_REQUIRED`. Only the `cefbef90` TTL finding remains proven on replay.
+- The Doer sees a stage view rather than the whole strategy.
+- The history window holds two to four exchanges, with the state message last.
+- A differently queried repeat read counts toward the six-result bound.
+- A new stop code: `STUCK_REQUIRED_CONTROL_UNRECOGNIZED`.
+
+**Unchanged:** payloads, grants, Login, commit and transition guards, claims, Observer verification rules, Preview-only authorization, strategy lineages and digests, graduation rules and budgets.
+
+**Regression check.** The full suite was compared with the `69cb1d1` baseline (144 failed, 1513 passed, 165 skipped, 2 errors); see the final report for this checkpoint's counts. Pre-existing failures are listed separately from any new one.
+
 ## Agent intelligence milestone 1, 3 December 2026 (locally verified; no live retest)
 
 This milestone comes from the offline assessment in [the agent intelligence plan](AGENT_INTELLIGENCE_PLAN.md), which covers retained SMS, RCS and WhatsApp evidence. No live run or provider inference took place.
