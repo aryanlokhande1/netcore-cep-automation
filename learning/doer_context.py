@@ -127,3 +127,30 @@ class StageGuidance(AgentMiddleware):
 
     async def awrap_model_call(self, request, handler):
         return await handler(self.scoped(request))
+
+
+# ----- cache-friendly history -----------------------------------------------------------------------------------
+
+def history_window(messages, *, keep, block):
+    """The Doer's retained tool exchanges since the latest user instruction, with a block-stable start.
+
+    A sliding window of the last ``keep + 1`` exchanges moves its start on every request, so no part of the history
+    is ever a reusable provider prompt prefix. Here the start moves only in steps of ``block`` exchanges: between
+    ``keep`` and ``keep + block - 1`` exchanges are retained (never fewer than before), and every request inside one
+    block repeats the previous request's messages byte for byte before appending the new exchange. Assistant
+    reasoning text is dropped (it is not browser evidence); tool calls and results are kept in pairs.
+
+    Returns (human message or None, retained messages, index of the first retained exchange)."""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    human = next((message for message in reversed(messages) if isinstance(message, HumanMessage)), None)
+    start = max((index for index, message in enumerate(messages) if message is human), default=-1)
+    calls = [index for index in range(start + 1, len(messages))
+             if isinstance(messages[index], AIMessage) and messages[index].tool_calls]
+    first = 0 if len(calls) <= keep else ((len(calls) - keep) // block) * block
+    window = messages[calls[first]:] if calls else messages[start + 1:]
+    paired = [message.model_copy(update={'content': '', 'additional_kwargs': {}, 'response_metadata': {}})
+              if isinstance(message, AIMessage) else message
+              for message in window if isinstance(message, ToolMessage)
+              or isinstance(message, AIMessage) and message.tool_calls]
+    return human, paired, first

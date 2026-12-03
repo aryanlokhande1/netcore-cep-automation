@@ -79,18 +79,13 @@ class CampaignPermissions(PermissionMiddleware):
             raise V2Stop('SMS_OPERATOR_HANDOFF_PENDING', owner='recognition')
         self.check_schedule_request_reserve()
         self.allowed = (self.operations & set(self.executor.stage_operations())) | {'SMSStageReport'}
+        from learning.doer_context import history_window
+
         messages = list(request.messages)
-        human = next((message for message in reversed(messages) if isinstance(message, HumanMessage)), None)
-        start = max((index for index, message in enumerate(messages) if message is human), default=-1)
-        exchanges = [index for index in range(start + 1, len(messages))
-                     if isinstance(messages[index], AIMessage) and messages[index].tool_calls]
-        recent = messages[exchanges[-2]:] if len(exchanges) >= 2 else messages[start + 1:]
-        # Keep paired tool exchanges and discard earlier model reasoning, which is
-        # not browser evidence. Graph state and the full trace remain intact.
-        recent = [message.model_copy(update={'content': '', 'additional_kwargs': {}, 'response_metadata': {}})
-                  if isinstance(message, AIMessage) and message.tool_calls else message
-                  for message in recent if isinstance(message, ToolMessage)
-                  or isinstance(message, AIMessage) and message.tool_calls]
+        # Keep paired tool exchanges and discard earlier model reasoning, which is not browser evidence. Two or
+        # three recent exchanges with a block-stable start (previously the last two, sliding), so requests inside
+        # a block share their history as a reusable prompt prefix. Graph state and the full trace remain intact.
+        human, recent, window_start = history_window(messages, keep=2, block=2)
         stage = self.executor.stage
         current = self.executor.last_readbacks.get(stage, {})
         state = {'stage': stage, 'last_verified_stage': self.executor.last_verified_stage,
@@ -126,7 +121,8 @@ class CampaignPermissions(PermissionMiddleware):
             stage_tools.append(tool)
         tools = stage_tools
         state_message = HumanMessage(content='Current independent state: ' + json.dumps(state))
-        request = request.override(messages=([human] if human else []) + [state_message, *recent], tools=tools)
+        # The per-request state goes last, after the stable history, so it never breaks the cached prefix.
+        request = request.override(messages=([human] if human else []) + [*recent, state_message], tools=tools)
         # The generic Doer chooses its own procedure; the controller does not force tool choices.
         choice = None if getattr(self.executor, 'capabilities', None) is not None else (
             self.required_tag_operation() or self.required_template_operation(current.get('fields', {}))
@@ -137,7 +133,11 @@ class CampaignPermissions(PermissionMiddleware):
             self.trace.agent_event('sms_required_progress_operation', role='doer', stage=stage, tool=choice)
         self.trace.agent_event('sms_doer_context_window', role='doer', stage=stage,
                                graph_messages=len(messages), retained_messages=len(recent) + 1 + bool(human),
-                               exposed_tools=len(tools))
+                               exposed_tools=len(tools), window_start=window_start,
+                               prefix_stable=window_start == getattr(self, 'last_window_start', None),
+                               state_chars=len(state_message.content),
+                               history_chars=sum(len(str(message.content)) for message in recent))
+        self.last_window_start = window_start
         schemas = {item['function']['name']: item['function'] for item in map(convert_to_openai_tool, tools)}
         catalog = (stage, tuple(sorted(schemas)))
         if catalog != self.last_stage_catalog:
@@ -1010,6 +1010,9 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
             from learning.knowledge import observe_exercises
 
             evidence['knowledge_observer_outcomes'] = observe_exercises('sms', trace.run_id, exercises, trace=trace)
+            from learning.run_metrics import campaign_metrics
+
+            evidence['campaign_metrics'] = campaign_metrics(trace.events)
             print(f'[LEARNING] {len(exercises)} procedure(s) exercised, '
                   f'{sum(row["outcome"] == "VERIFIED" for row in exercises)} independently verified', flush=True)
         else:

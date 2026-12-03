@@ -115,16 +115,12 @@ class CampaignCompletion(AgentMiddleware):
 
 
     async def awrap_model_call(self, request, handler):
+        from learning.doer_context import history_window
+
         messages = list(request.messages)
-        human = next((message for message in reversed(messages) if isinstance(message, HumanMessage)), None)
-        start = max((idx for idx, message in enumerate(messages) if message is human), default=-1)
-        calls = [idx for idx in range(start + 1, len(messages))
-                 if isinstance(messages[idx], AIMessage) and messages[idx].tool_calls]
-        window = messages[calls[-3]:] if len(calls) >= 3 else messages[start + 1:]
-        paired = [message.model_copy(update={'content': '', 'additional_kwargs': {}, 'response_metadata': {}})
-                  if isinstance(message, AIMessage) else message
-                  for message in window if isinstance(message, ToolMessage)
-                  or isinstance(message, AIMessage) and message.tool_calls]
+        # Between two and four recent exchanges with a block-stable start (previously the last three, sliding):
+        # requests inside a block share their history as a reusable prompt prefix.
+        human, paired, first = history_window(messages, keep=2, block=3)
         state = self.executor.execution_state()
         # Attribute provider requests and tool calls to the campaign stage (they were all recorded as 'login').
         self.executor.browser.trace.agent_stage = state['stage']
@@ -136,7 +132,14 @@ class CampaignCompletion(AgentMiddleware):
               'Skip every verified field. progress lists what this stage already tried and what each call changed: '
               'never repeat a read whose outcome was unchanged. If transition_recovery_exhausted is true, inspect '
               'only a distinct, relevant recovery or report the failed predicate.')
-        return await handler(request.override(messages=([human] if human else []) + [context, *paired]))
+        # The per-request state goes last, after the stable history, so it never breaks the cached prefix.
+        self.executor.browser.trace.agent_event(
+            self.channel.kind('doer_context_window'), role='doer', stage=state['stage'], graph_messages=len(messages),
+            retained_exchanges=sum(1 for message in paired if isinstance(message, AIMessage)), window_start=first,
+            prefix_stable=first == getattr(self, 'last_window_start', None),
+            state_chars=len(context.content), history_chars=sum(len(str(message.content)) for message in paired))
+        self.last_window_start = first
+        return await handler(request.override(messages=([human] if human else []) + [*paired, context]))
 
 
 class Iterations(TypedDict):
@@ -521,6 +524,11 @@ class Attempt:
                         progression=[{'stage': event['stage'], 'destination': event['destination'],
                                       'source': event['dispatch_source']} for event in tools.events
                                      if event['action'] == 'transition_dispatch'])
+        from learning.run_metrics import campaign_metrics
+
+        # Requests and provider-reported tokens by role and stage, browser calls, dispatches, readbacks,
+        # observation repetition, stage guidance and history-window reuse (measured, never estimated usage).
+        evidence['campaign_metrics'] = campaign_metrics(trace.events)
         try:
             evidence['guidance_application'] = self.channel.learning.record_application(self.strategy, trace)
         except (OSError, ValueError) as error:
