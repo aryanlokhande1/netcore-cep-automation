@@ -544,7 +544,7 @@ def campaign_doer_prompt(executor, guidance_prompt, engineering=0):
         + '\nApproved payload: ' + json.dumps(payload) + '\n\n' + guidance_prompt)
 
 
-async def run_campaign_doer(model, executor, client, trace, budget, skill, strategy, *, operator_console=None,
+async def run_campaign_doer(model, executor, client, trace, budget, skill, strategy, *, operator_console=None, directory=None,
                             operator_handoff_seconds=900):
     image_tools = {'view_sms_tag_popup', 'view_sms_audience', 'browser_screenshot'} & client.tools.keys()
     registered = (client.agent_tools(client.tools.keys() - image_tools, image_content=False)
@@ -562,8 +562,19 @@ async def run_campaign_doer(model, executor, client, trace, budget, skill, strat
                       baseline_procedure_supplied=not generic_only,
                       guidance_sha256=hashlib.sha256(guidance_prompt.encode()).hexdigest(),
                       tool_names=sorted(tool.name for tool in registered))
+    middleware = [permissions]
+    if generic_only:
+        from learning.doer_context import StageGuidance
+        from modules.sms import learning as sms_learning
+
+        # The current stage's part of the validated strategy and knowledge replaces the full strategy text.
+        middleware.insert(0, StageGuidance(strategy=strategy, learning=sms_learning, slug='sms',
+                                           stage_of=lambda: executor.stage, trace=trace,
+                                           directory=directory,
+                                           stage_fields={name: tuple(names) for name, names in
+                                                         sms_learning._stage_fields().items()}))
     agent = create_deep_agent(
-        model=model, tools=registered, backend=StateBackend(), subagents=[], middleware=[permissions],
+        model=model, tools=registered, backend=StateBackend(), subagents=[], middleware=middleware,
         response_format=ToolStrategy(SMSStageReport, handle_errors=False), checkpointer=InMemorySaver(),
         name='sms_campaign_doer', system_prompt=campaign_doer_prompt(executor, guidance_prompt, engineering))
     config = {'configurable': {'thread_id': trace.run_id + '-sms-campaign'}, 'recursion_limit': 600}
@@ -980,7 +991,8 @@ async def finish_preview_workflow(run, browser, binding, settings, *, directory)
                 await run_campaign_doer(model, executor, client, trace, doer_budget, skill, strategy,
                                        operator_console=(None if getattr(run, 'autonomous_campaign', False)
                                                          else lambda: run.console(browser)),
-                                       operator_handoff_seconds=getattr(run, 'operator_handoff_seconds', 900))
+                                       operator_handoff_seconds=getattr(run, 'operator_handoff_seconds', 900),
+                                       directory=directory)
             except V2Stop as stop:
                 capture_failure(evidence, stop, executor)
         if executor.content_diagnostic and not evidence.get('failure'):

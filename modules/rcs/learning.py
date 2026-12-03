@@ -72,7 +72,7 @@ for _name in ('apply_revision', '_stage_fields', 'allowed_tools', 'check_text', 
               '_writable', '_version_dir', 'receipt_folder', 'load_seed', 'load_generic_strategy',
               '_skip_quarantined', 'quarantine', 'live_exercises', 'rederive', 'strategy_document',
               '_journal_path', '_append', 'save_revision', 'rollback', 'record_loaded', 'exercises',
-              'record_application', 'promote'):
+              'record_application', 'promote', 'stage_view'):
     globals()[_name] = functools.wraps(getattr(_engine, _name))(
         functools.partial(getattr(_engine, _name), channel=RCS))
 del _name

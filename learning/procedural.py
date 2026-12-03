@@ -777,6 +777,61 @@ def render(document, *, version, parent=None, statuses=None, channel):
     return '\n'.join(lines)
 
 
+def stage_view(document, *, version, digest, stage, statuses=None, channel):
+    """The part of a working strategy that applies to one stage, rendered for the Doer's current stage.
+
+    The stored strategy (and its digest) is unchanged: this is a deterministic projection of the same validated
+    document. It keeps the current stage's notes and procedures (primary, observation, alternative, recovery),
+    field guidance for the stage's fields, prerequisites of those fields, expected observations, the general
+    recovery notes and every do/don't. It omits the objective and tool list (the fixed contract and tool schemas
+    already carry them) and other stages' procedures."""
+    statuses = statuses or {}
+    stage_fields = _stage_fields(channel)
+    fields = set(stage_fields.get(stage, ()))
+    procedures = [row for row in document['procedures'] if row['stage'] == stage]
+
+    def procedure_lines(procedure):
+        status = statuses.get(procedure['id'], {}).get('status', 'untested')
+        target = f' `{procedure["field"]}`' if procedure['field'] else ''
+        rows = [f'- **{procedure["id"]}** ({procedure["kind"]}, {status}){target}. When: {procedure["when"]}']
+        rows += [f'  {index}. `{step["tool"]}` — {step["instruction"]}'
+                 for index, step in enumerate(procedure['steps'], 1)]
+        rows.append(f'  Verify: {procedure["verify"]}')
+        return rows
+
+    lines = [f'# {channel.name} working strategy — {stage} stage view',
+             f'Strategy {version} (sha256 {digest[:16]}). Procedure status: verified = exercised live with Observer '
+             'readback; failed = exercised without it; untested = candidate. Pass a procedure id as approach=<id> on '
+             'its write actions.', '']
+    needs = {field: names for field, names in channel.prerequisites().items() if field in fields}
+    if needs:
+        lines += ['## Prerequisites', *(f'- `{field}`: only after ' + ', '.join(f'`{name}`' for name in names)
+                                        + ' verified.' for field, names in needs.items()), '']
+    lines.append(f'## {stage.capitalize()} procedures' + (f' ({", ".join(stage_fields[stage])})' if stage_fields.get(stage) else ''))
+    lines += [f'- {item["text"]}' for item in document['stage_notes'][stage]]
+    for kind in ('primary', 'observation', 'alternative', 'recovery'):
+        for procedure in (row for row in procedures if row['kind'] == kind):
+            lines += procedure_lines(procedure)
+    if not procedures and not document['stage_notes'][stage]:
+        lines.append('- No learned procedure yet; discover, act and verify with the tools.')
+    guidance = [row for row in document['field_guidance'] if row['field'] in fields]
+    if guidance:
+        lines += ['', '## Field guidance', *(f'- `{row["field"]}`: ' + ' '.join(item['text'] for item in row['notes'])
+                                             for row in guidance)]
+    if document['expected_observations']:
+        lines += ['', '## Expected observations', *(f'- {item["text"]}' for item in document['expected_observations'])]
+    lines += ['', '## Recovery', *(f'- {item["text"]}' for item in document['recovery']),
+              '- After two distinct dispatched approaches fail on one field, the attempt ends as STUCK with its '
+              'evidence; invalid arguments and repeated observations are not approaches.', '',
+              "## Do and don't", *(f'- Do: {item["text"]}' for item in document['dos']),
+              *(f"- Don't: {item['text']}" for item in document['donts']),
+              "- Don't: publish, send, activate, finally schedule, save a draft, finish later, create tags or "
+              'templates, or change unrelated settings.',
+              f'- A field counts only when the independent Observer verifies it ({channel.observe_tool}, '
+              f'{channel.advance_tool} or the field_verified result of a write with field=). Stop at Preview.']
+    return '\n'.join(lines) + '\n'
+
+
 # ----- store ----------------------------------------------------------------------------------
 
 def generic_root(root=None, *, channel):

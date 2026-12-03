@@ -60,6 +60,8 @@ EXPLORATION_TOOLS = ('browser_scroll', 'browser_screenshot', 'browser_hover', 'b
 # scroll that moved nothing. Live cefbef90 spent over two minutes of the Doer budget on these.
 NO_EVIDENCE_OUTCOMES = frozenset({'unchanged', 'did_not_move'})
 NO_EVIDENCE_LIMIT = 6  # per page-state epoch; distinct new observations and any page change reset it
+OBSERVE_TOOLS = frozenset({'browser_observe'})
+PAGE_CHANGE_OUTCOMES = frozenset({'changed', 'moved'})
 IMAGE_SECONDS = 30
 
 
@@ -711,7 +713,29 @@ class BrowserCapabilities:
         rows = [{key: value for key, value in row.items() if key != 'stage'} for row in self.history
                 if row['stage'] == stage][-limit:]
         repeated = len(rows) - len({json.dumps(row, sort_keys=True) for row in rows})
-        return {'recent_calls': rows, 'repeated_identical_calls': repeated}
+        summary = {'recent_calls': rows, 'repeated_identical_calls': repeated}
+        # Attempted approaches per unverified field (dispatched counts), and how many distinct dispatched
+        # approaches remain before the field ends the attempt as STUCK: the Doer's memory of what failed.
+        approaches = {}
+        for (row_stage, field), entry in self.ledger.items():
+            if row_stage != stage or self.verified(field):
+                continue
+            failed = sum(1 for data in entry.values() if data['dispatches'])
+            approaches[field] = {'tried': {name: data['dispatches'] for name, data in entry.items()},
+                                 'distinct_dispatched_remaining': max(0, 2 - failed)}
+        if approaches:
+            summary['approaches'] = approaches
+        refused = sum(1 for row in self.history if row['stage'] == stage
+                      and str(row.get('outcome', '')).startswith('refused:'))
+        if refused:
+            summary['refused_before_dispatch'] = refused
+        # Ref freshness: refs from an observation stay valid only until the page changes.
+        observed = next((index for index in range(len(rows) - 1, -1, -1) if rows[index]['tool'] in OBSERVE_TOOLS), None)
+        if observed is not None:
+            summary['page_changed_since_last_observation'] = any(
+                row.get('outcome') in PAGE_CHANGE_OUTCOMES for row in rows[observed + 1:])
+        summary['unchanged_reads_before_stuck'] = max(0, NO_EVIDENCE_LIMIT - self.no_evidence['count'])
+        return summary
 
     # ----- ownership: which targets the action boundary accepts (observation, not instruction) ---
 

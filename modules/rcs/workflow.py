@@ -462,8 +462,17 @@ class Attempt:
                                            for name, tool in client.tools.items()}
                     allowed = {tool.name for tool in available}
                     middleware = PermissionMiddleware(allowed, trace, budget, False, max_tool_calls=240)
+                    from learning.doer_context import StageGuidance
+
+                    # The current stage's part of the validated strategy and knowledge replaces the full strategy
+                    # text in the system message (exact bytes and digests recorded per stage).
+                    guidance = StageGuidance(strategy=self.strategy, learning=self.channel.learning,
+                                             slug=self.channel.slug, stage_of=lambda: tools.stage, trace=trace,
+                                             directory=self.directory,
+                                             stage_fields={name: tuple(fields) for name, fields in self.channel.stages.items()})
                     agent = create_deep_agent(model=model, tools=available, backend=StateBackend(),
-                                               subagents=[], middleware=[CampaignCompletion(tools, client), middleware],
+                                               subagents=[], middleware=[guidance, CampaignCompletion(tools, client),
+                                                                         middleware],
                                                checkpointer=InMemorySaver(),
                                                name=self.channel.kind('campaign_doer'), system_prompt=prompt)
                     evidence['task_doer_invoked'] = True
