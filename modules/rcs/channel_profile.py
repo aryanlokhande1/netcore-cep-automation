@@ -114,10 +114,13 @@ def _rcs():
         name='RCS', code='RCS', slug='rcs', fields=contract.FIELDS, route=contract.ROUTE,
         campaign_route=contract.campaign_route, approved_values=contract.approved_values,
         setup_anchor=('campaign_name', 'bot_name'),
-        preview_required=('campaign_name', 'bot_name', 'tags', 'exclude', 'template_name', 'send_later'),
-        # Live 36ddb6c2 Preview displayed no Include or Google Analytics row: verified there only when displayed;
-        # otherwise each keeps its independent stage readback (the shared Preview rule).
-        preview_optional=('audience_type', 'exclude_enabled', 'include', 'google_analytics_tracking'),
+        # The shared Preview rule (as WhatsApp and SMS): identity needs the exact campaign name; every other
+        # field read at Preview must match, and one the Preview does not display as readable text keeps its
+        # independent stage readback, reported as such. Live fa0a8f92: the RCS Preview showed the schedule
+        # section's "Send later" and "Time to live:" with no readable value and no schedule/timezone row, while
+        # all four had verified at Schedule before Save and Preview was allowed.
+        preview_required=('campaign_name',),
+        preview_optional=tuple(name for name in contract.FIELDS if name != 'campaign_name') + ('timezone',),
         read_only_fields=READ_ONLY_FIELDS, prerequisites=FIELD_PREREQUISITES,
         summary_labels={'bot_name': ['Bot name', 'Bot']},
         preview_headings=('RCS Campaign Preview', 'RCS Preview'), ttl=True, shortcuts=True,

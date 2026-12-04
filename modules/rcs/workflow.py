@@ -406,7 +406,8 @@ class Attempt:
         trace.strategy_version = self.strategy.digest
         evidence_path = str(self.channel.learning.generic_root() / 'active.json')
         trace.agent_event(self.channel.kind('strategy_loaded'), role='doer', version=evidence['strategy_version'],
-                          sha256=self.strategy.digest, path=evidence_path)
+                          sha256=self.strategy.digest, path=evidence_path,
+                          skipped_versions=self.strategy.metadata.get('skipped_versions', []))
         operations = frozenset(tool.name for tool in tools.registered_tools())
         usage_start = self.doer_usage_start = len(trace.model_diagnostics)
         trace.agent_phase = self.channel.kind('campaign')

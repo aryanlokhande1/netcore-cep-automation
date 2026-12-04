@@ -701,12 +701,17 @@ SURFACE = r'''(config => {
      form_method:n.form && n.type==='submit' ? n.form.method.toUpperCase() : null})) : [];
  const preview = {};
  if (title==='preview') {
-   // A displayed label with an unreadable value is displayed and unmatched (fail closed).
+   // matched: exactly one value read, and it is the approved one. mismatched: a value was read that is not the
+   // approved one (fails Preview). A displayed label whose value could not be read is neither: the field then
+   // rests on its independent stage readback (workflow.verified_stage).
    const byLabel = labels => previewPairs.filter(p=>labels.includes(p.key)).map(p=>p.value);
    for (const [key,labels] of Object.entries(config.preview_labels)) {
      const values = byLabel(labels);
      const allowed = key==='timezone' ? config.zone_labels : [String(config.values[key] ?? config[key] ?? '')];
-     preview[key] = {displayed:values.length>0, matched:values.length===1 && values[0]!==null && allowed.includes(values[0])};
+     const read = values.filter(value=>value!==null);
+     preview[key] = {displayed:values.length>0, readable:read.length>0,
+       matched:values.length===1 && values[0]!==null && allowed.includes(values[0]),
+       mismatched:read.some(value=>!allowed.includes(value))};
    }
    const ids = byLabel(['campaign id']).filter(value=>value!==null);
    preview.campaign_id = ids.length===1 && /^\d{1,30}$/.test(ids[0]) ? ids[0] : null;
@@ -3711,11 +3716,24 @@ class SMSExecutor:
                     preview_fields_verified=False, persistence='UNCERTAIN_UNTIL_RECONCILED',
                     unmatched_displayed=sorted(key for key, state in preview.items()
                                                if isinstance(state, dict) and state.get('displayed') and not state.get('matched')),
+                    mismatched_displayed=sorted(key for key, state in preview.items()
+                                                if isinstance(state, dict) and state.get('mismatched')),
                     not_displayed=sorted(key for key, state in preview.items()
                                          if isinstance(state, dict) and not state.get('displayed')),
                     pair_diagnostics=arrived.get('shape', {}).get('pair_diagnostics'))
                 await self.capture_unrecognized_destination()
                 raise V2Stop('SMS_PREVIEW_READBACK_UNVERIFIED', owner='observer', unsafe=True)
+            preview = arrived.get('preview', {})
+            rows = {key: state for key, state in preview.items() if isinstance(state, dict)}
+            self.browser.trace.agent_event('sms_preview_outcome', role='observer', stage='preview',
+                preview_reached=True, route_reached=route_reached, page_ready=True, campaign_identity_verified=True,
+                preview_fields_verified=True, persistence='DRAFT_SAVED_UNRECONCILED',
+                human_acceptance='PENDING_HUMAN_REVIEW',
+                confirmed_at_preview=sorted(key for key, state in rows.items() if state.get('matched')),
+                stage_readback_only=sorted(key for key, state in rows.items() if not state.get('matched')),
+                unmatched_displayed=[], mismatched_displayed=[],
+                not_displayed=sorted(key for key, state in rows.items() if not state.get('displayed')),
+                pair_diagnostics=arrived.get('shape', {}).get('pair_diagnostics'))
             self.last_verified_stage = self.stage
         else:
             self.transition_source_document = None

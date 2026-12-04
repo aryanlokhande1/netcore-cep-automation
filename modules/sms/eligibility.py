@@ -214,24 +214,36 @@ def historical_link(claim_path, *, root=ROOT, expected_digest=RENEWAL_FROM, expe
             'cleanup_receipt_sha256': sha256(cleanup_raw).hexdigest(), 'reconciled': reconciled}
 
 
-def _pre_campaign_trace(directory, outcome, summary):
-    """Verify the retained workflow ended before the graph entered either campaign route."""
+def _pre_campaign_trace(directory, outcome, summary, *, approved_handoff=False):
+    """Verify the retained workflow ended before any campaign interaction was possible.
+
+    Either the graph never entered a campaign route, or (``approved_handoff``: payload-approved handoff evidence
+    recording zero mutations) it entered ``verified_doer`` and stopped there before the Campaign Doer started
+    (live 3610874e: the working strategy failed to load after payload approval). Every event stays in the Login
+    phase, no MCP scope opened, no Doer or campaign mutation was recorded and no task Doer request was made."""
+    nodes = {'login', 'blocked', 'finish', 'verified_doer'} if approved_handoff else {'login', 'blocked', 'finish'}
     run_id, status = outcome['run_id'], outcome['status']
     manifest = json.loads((directory / 'evidence-manifest.json').read_bytes())
     raw = (directory / 'agent-trace.json').read_bytes()
     digest = sha256(raw).hexdigest()
     events = json.loads(raw)['events']
     terminal = [row for row in events if row['kind'] == 'workflow_finished']
+    # The manifest records the report classification: an unsafe or authorization stop is reported as
+    # BLOCKED_SECURITY_OR_SCOPE (diagnostic_artifacts.classify_human_assisted_outcome).
+    failure = outcome.get('failure') or {}
+    blocked = ('BLOCKED_SECURITY_OR_SCOPE' if failure.get('unsafe') is True or failure.get('owner') == 'authorization'
+               else status)
     if (manifest['run_id'] != run_id or summary['run_id'] != run_id
-            or manifest['outcome'] != status or summary['final_outcome'] != status
+            or manifest['outcome'] not in {status, blocked} or summary['final_outcome'] != status
             or summary['cleanup_result'] != outcome['cleanup']
             or manifest['artifacts']['agent-trace.json'] != {'sha256': digest, 'bytes': len(raw)}
             or not events or events[0]['kind'] != 'graph_started'
             or events[0].get('workflow') != 'HUMAN_ASSISTED_LOGIN_WHATSAPP'
             or any(row['run_id'] != run_id or row['phase'] not in {'login_doer', 'operator_login'}
                    or (row['kind'] in {'graph_node_started', 'graph_node_finished'}
-                       and row['node'] not in {'login', 'blocked', 'finish'})
-                   or row['kind'] in {'sms_campaign_doer_invoked', 'sms_campaign_mutation_dispatched'}
+                       and row['node'] not in nodes)
+                   or row['kind'] in {'sms_campaign_doer_invoked', 'sms_campaign_mutation_dispatched',
+                                      'mcp_scope_open'}
                    for row in events)
             or len(terminal) != 1 or terminal[0]['status'] != status
             or terminal[0]['cleanup'] != outcome['cleanup']
@@ -276,8 +288,14 @@ def unclaimed_reservation_link(reserved_path, *, root=ROOT, expected_digest, exp
             raise ValueError
         evidence = outcome['dashboard_handoff_evidence']
         seal_path = result.parent / 'sms-attempt-evidence.json'
-        if evidence is None and not seal_path.exists():
-            proof = _pre_campaign_trace(result.parent, outcome, summary)
+        if not seal_path.exists() and (evidence is None or (
+                evidence['payload_approval']['payload_sha256'] == expected_digest
+                and evidence.get('independent_attempt_id') == attempt
+                and evidence.get('campaign_mutations_dispatched') == 0 and evidence.get('possible_persistence') is False
+                and evidence.get('preview_dispatched') is False and evidence.get('failure') == outcome['failure']
+                and evidence.get('status') == outcome['status'])):
+            # Stopped before the Campaign Doer: no seal exists because nothing in the campaign ran.
+            proof = _pre_campaign_trace(result.parent, outcome, summary, approved_handoff=evidence is not None)
         else:
             approval = evidence['payload_approval']
             seal_raw = seal_path.read_bytes()

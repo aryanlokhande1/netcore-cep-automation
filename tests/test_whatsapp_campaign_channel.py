@@ -167,10 +167,13 @@ def test_preview_reached_is_separate_from_field_verification():
     assert observer.preview(preview_facts({'campaign_name': True, 'schedule': 'Dec 04, 2099 04:00 PM'}),
                             scheduled)['fields']['schedule'] is True
     assert not observer.preview(preview_facts({}), scheduled)['preview_verified']  # identity needs the name
-    # RCS keeps its full required display and TTL.
+    # RCS shares the rule (live fa0a8f92): an undisplayed TTL keeps its Schedule readback; a displayed one must be
+    # the default expiry retained at Schedule.
     rcs = Observer.__new__(Observer)
     rcs.__dict__.update(channel=RCS, payload=PAYLOAD, original_ttl=None)
-    assert 'ttl' in rcs.preview(preview_facts({'campaign_name': True}), scheduled)['fields']
+    assert 'ttl' in rcs.preview(preview_facts({'campaign_name': True}), scheduled)['not_displayed_at_preview']
+    shown = rcs.preview(preview_facts({'campaign_name': True, 'ttl': 'Dec 05, 2099 04:00 PM'}), scheduled)
+    assert shown['fields']['ttl'] is False and not shown['preview_verified']
 
 
 # ----- actual local Chromium (opt-in RUN_RCS_TTL_FIXTURE=1) ----------------------------------------

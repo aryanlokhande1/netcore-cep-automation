@@ -465,7 +465,11 @@ def verified_stage(facts):
     if stage == 'preview':
         preview = facts['preview']
         visible = {name: state for name, state in preview.items() if name != 'campaign_id' and state['displayed']}
-        if not visible.get('campaign_name', {}).get('matched') or not all(state['matched'] for state in visible.values()):
+        # Identity: exactly the approved campaign name. Any value read that is not the approved one fails. A
+        # displayed label whose value could not be read (live a3d65904 "When to send:") is not a mismatch: that
+        # field rests on its independent stage readback below, and the outcome records it as unconfirmed here.
+        if not visible.get('campaign_name', {}).get('matched') or any(
+                state.get('mismatched', not state['matched']) for state in visible.values()):
             return False
         required = {name for stage, fields in STAGES.items() if stage != 'preview' for name in fields}
         required.update({'template_id', 'timezone'})

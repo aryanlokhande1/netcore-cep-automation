@@ -1,5 +1,21 @@
 # Architecture decisions
 
+## Channel reliability, 4 December 2026
+
+- A published working strategy is identified by its stored bytes and digest, not by re-rendering it with current
+  code. A version that cannot be verified falls back to its nearest verifiable ancestor or the seed, and the skip
+  is recorded. Strategies are guidance only, so an older validated version is always a safe substitute; a Teacher
+  update can no longer make a channel unusable.
+- One Preview rule for SMS, RCS and WhatsApp. Identity is the exact campaign name. A value read at Preview must
+  match. A field the Preview does not display as a readable value rests on its independent stage readback, which is
+  required before Save and Preview, and is reported as not confirmed at Preview. This replaces the RCS-only
+  requirement that schedule, timezone and TTL be re-read at Preview ("nothing undisplayed is taken from earlier
+  pages"), which the live Preview could not satisfy.
+- A document change during a read-only observation is re-read within a bound, never an unsafe stop. Ownership,
+  tenant, origin and route checks still run on every read.
+- A reservation that stopped before the Campaign Doer started may precede a fresh attempt when the hash-bound trace
+  proves that no campaign interaction was possible.
+
 ## Core intelligence architecture, 3 December 2026
 
 - Facts the system can prove (the evidence ledger) are authoritative over model judgment for both Doer and Teacher. Only proven contract violations force `CODE_FIX_REQUIRED`. Suspected findings and application state changes stay evidence and do not block learning.

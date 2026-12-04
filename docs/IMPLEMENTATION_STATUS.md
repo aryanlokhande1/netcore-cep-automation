@@ -1,5 +1,86 @@
 # Implementation status
 
+## Channel reliability after the third set of 4 December runs (locally verified; no live retest)
+
+Runs on 3d7e4bf: WhatsApp `f0b60549` (stopped at campaign entry, `WHATSAPP_OBSERVATION_DOCUMENT_CHANGED`), SMS
+`3610874e` (`SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED`, Doer never started), RCS `fa0a8f92` (all four stages verified,
+Save and Preview dispatched once, Preview identified, `RCS_PREVIEW_FIELDS_UNVERIFIED`).
+
+Confirmed root causes (reproduced from retained evidence and the live private store, read-only):
+- **SMS: a code change invalidated a published strategy.** The loader required a version's stored, hash-verified
+  bytes to equal a fresh re-render by the current code. 3d7e4bf changed the empty-Preview line of `render()`, so the
+  active Teacher version `90828aaa` stopped loading. A load failure was a fatal `authorization` stop. Any later
+  renderer change would break every published version the same way.
+- **SMS: that stop then blocked every later SMS launch.** Its reservation had payload-approved handoff evidence but
+  no sealed attempt evidence (nothing in the campaign ran). `unclaimed_reservation_link` accepted neither shape, so
+  `run-sms.ps1` check-only failed: "SMS historical claim/outcome/sealed evidence/cleanup agreement unverified" (the
+  reservation `ec672088`).
+- **WhatsApp: a read-only observation was treated as an unsafe stop.** About 1.4 s after Setup navigation, the
+  application swapped the owned tab's frame (blocked document request, `FRAME_DETACHED SWAPPED`). The first
+  `Observer.sample()` (Important Update banner check) saw two different protected documents around one read and
+  raised `OBSERVATION_DOCUMENT_CHANGED` (unsafe, terminal). 8c800f3a failed on the same swap one call later;
+  3d7e4bf only made that one caller retry.
+- **RCS (and SMS): a contradictory Preview predicate.** RCS hard-required `send_later`, `schedule`, `timezone` and
+  `ttl` at Preview. The live RCS Preview shows "Send later" and "Time to live:" with no readable value and no
+  schedule or timezone row. Every one of those fields had been verified by the Observer at Schedule, which
+  `advance()` requires before Save and Preview. WhatsApp already used the consistent rule. SMS treated a displayed
+  label with an unreadable value (a3d65904 "When to send:") as a mismatch.
+
+Corrections:
+- **Strategy load** (`learning/procedural.py`). Stored bytes are authoritative when they hash to the pointer and
+  provenance digest, with a valid document, revision source and run and payload identity. They are no longer
+  re-rendered. The Doer's stage view still comes from the validated document with the current code, including the
+  fixed `PREVIEW_BOUNDARY`. A version that cannot be verified never blocks the channel: the nearest verifiable
+  ancestor, else the hash-pinned seed, loads and the skipped versions are recorded (`metadata.skipped_versions`,
+  RCS/WhatsApp `strategy_loaded` event, SMS `loaded_strategy`). Nothing is deleted or rewritten, and an
+  unverifiable seed (a source defect) still stops. The live SMS store now loads `90828aaa` again.
+- **SMS eligibility** (`modules/sms/eligibility.py`). An unclaimed reservation without sealed evidence is accepted
+  only through the manifest-hash-bound trace proof. That proof requires: payload-approved handoff evidence for this
+  attempt and grant; zero mutations, no possible persistence and no Preview dispatch; every event in the Login
+  phase; no MCP scope, Doer or mutation event; no task Doer request; and confirmed cleanup. The `verified_doer`
+  node is admitted only with that handoff. The manifest's `BLOCKED_SECURITY_OR_SCOPE` classification of an
+  unsafe or authorization stop is accepted. The read-only `prerequisites(..., accept_test_drafts=True)` now passes
+  on the live private state without reserving anything (169 records before and after).
+- **Read-only Observer sample** (`modules/rcs/observer.py`, shared by RCS and WhatsApp). When the protected document
+  changes during a read, or its execution context is lost, the read is repeated on the newly protected document,
+  at most 4 times (`RESAMPLE` coherence events). Every attempt still passes `protect()`: owned tab, tenant, origin,
+  route and coherent frame and loader. A document that keeps changing still stops. Callers that compare documents
+  after an action still see the change.
+- **Setup entry** (`modules/rcs/tools.py:open`). If the commit-guard installation fails because the newly opened
+  Setup document was swapped, the settled document is bound and the guard installed there (at most 3 times,
+  `setup_document_rebound`). This is before any campaign write. A guard failure on an unchanged document still
+  stops.
+- **One Preview rule for all channels.** Identity requires exactly the approved campaign name. Any value read at
+  Preview that is not the approved one fails. A field the Preview does not display as a readable value rests on
+  its independent stage readback and is reported separately. RCS `preview_required` is now `campaign_name`, like
+  WhatsApp.
+  - Text under a schedule or TTL label that is not a date and time is unreadable (`unreadable_at_preview`), not a
+    mismatch: the "Schedule" section heading matches the schedule label and its inline row returns the section's
+    text.
+  - A displayed TTL must equal the default retained at Schedule.
+  - SMS Preview rows gain `readable` and `mismatched`; `matched` stays strict. `verified_stage` fails on a
+    mismatch and otherwise uses the prior stage readback.
+- **Accurate Preview outcome.** On success RCS/WhatsApp `preview_field_verification` and the SMS
+  `sms_preview_outcome` record separately: route and page, identity, `confirmed_at_preview`, the stage-readback-only
+  fields, `persistence: DRAFT_SAVED_UNRECONCILED` and `human_acceptance: PENDING_HUMAN_REVIEW`. The owned browser
+  is still closed after the run. A person reviews the saved draft in their own Netcore session; publishing stays
+  outside the agent.
+
+Applied to the sealed `fa0a8f92` readback (display MATCH for name, bot, tags, exclusion and template; no readable
+value for the rest), the new rule verifies that Preview. This is a replay of the decision rule, not live evidence.
+RCS `6c7a8572` and WhatsApp `6e05eb64` load unchanged. RCS and WhatsApp check-only launchers pass.
+
+Removed complexity: the re-render coupling between stored strategies and the renderer; the RCS-only Preview
+required list; the per-caller retry for document swaps (the sample itself is coherent); and the rule that turned an
+unreadable label into a mismatch.
+
+Tests: `tests/test_channel_reliability_m10.py` (resample, entry re-bind, shared Preview rule, SMS Preview rule, the
+live 3610874e eligibility proof with fail-closed copies). `test_sms_procedural_learning.py` has a renderer-change
+test, and its tamper test now expects fallback with the skip recorded. The m8, live-preview-shapes and
+WhatsApp-channel Preview assertions follow the shared rule. Remaining unverified live: the RCS/WhatsApp Preview
+outcome under the new rule, whether the WhatsApp Setup document swap settles within the bound, and the SMS run
+from Setup to Preview on `90828aaa`.
+
 ## Stage navigation recognized from the URL, 4 December 2026, second set of runs (locally verified; no live retest)
 
 Live runs on 43cb4ec: WhatsApp 8c800f3a (stopped at campaign entry, MCP_BROWSER_DISPATCH_FAILED), RCS 969993ee

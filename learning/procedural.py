@@ -946,46 +946,89 @@ def _metadata(version, source, document, statuses, **extra):
                            for row in document['procedures']], **extra}
 
 
+def _verified_version(base, version, digest, channel):
+    """One stored version's snapshot inputs, or ValueError/OSError when it cannot be verified.
+
+    The stored bytes are authoritative: they must hash to the digest named by the active pointer or child and by
+    their own provenance, and the provenance must carry a valid document, a revision source and a real run and
+    payload identity. They are not re-rendered: a later change to the renderer must not invalidate versions that
+    were validated and published with an earlier one (live 3610874e: 3d7e4bf changed the empty Preview line and
+    the active SMS version 90828aaa stopped loading). The Doer's stage view is derived from the validated
+    document by the current code."""
+    folder = _version_dir(base, version, channel)
+    raw = (folder / 'strategy.md').read_bytes()
+    meta = json.loads((folder / 'provenance.json').read_bytes())
+    states = [row['state'] for row in _journal(folder / 'journal.jsonl')]
+    document = validate_document(meta['document'], channel=channel)
+    if (meta['version'] != version or meta['content_sha256'] != digest
+            or hashlib.sha256(raw).hexdigest() != digest or meta['source'] not in REVISION_SOURCES
+            or meta['approved'] is not False or states[:2] != ['PROPOSED', 'VALIDATED_FOR_USE']
+            or not re.fullmatch(r'[0-9a-f]{32}', str(meta['source_run']))
+            or not re.fullmatch(r'[0-9a-f]{64}', str(meta['task_sha256']))):
+        raise ValueError('provenance')
+    raw.decode('utf-8')
+    return raw, meta, states, document
+
+
 def load_generic_strategy(*, root=None, channel):
-    """Resolve the active validated version, falling back over rolled-back versions to the seed."""
+    """Resolve the active validated version, falling back over rolled-back versions to the seed.
+
+    A stored version that cannot be verified (or a lineage that cannot be resolved) never blocks the channel:
+    the nearest verifiable ancestor, else the hash-pinned seed, is loaded instead and every skipped version is
+    named in ``metadata['skipped_versions']``. Working strategies are guidance only (no payload, permission or
+    security effect), so an older validated one is always a safe substitute; nothing is deleted or rewritten.
+    Only an unverifiable seed (a source defect) stops."""
     seed = load_seed(channel=channel)
     base = generic_root(root, channel=channel)
     pointer = base / 'active.json'
+    skipped = []
+
+    def fallback(version, reason):
+        skipped.append({'version': version, 'reason': reason})
+
+    def with_skips(snapshot):
+        if skipped:
+            snapshot.metadata['skipped_versions'] = skipped
+        return snapshot
+
+    if not pointer.exists():
+        return seed
     try:
-        if not pointer.exists():
-            return seed
         active = json.loads(pointer.read_bytes())
         version, digest = active['version'], active['sha256']
+    except (OSError, ValueError, KeyError, TypeError):
+        fallback(None, 'ACTIVE_POINTER_UNREADABLE')
+        return with_skips(seed)
+    try:
         version, digest = _skip_quarantined(base, version, digest, channel)
-        visited = set()
-        while version != channel.seed_version:
-            if version in visited:
-                raise ValueError('cycle')
-            visited.add(version)
-            folder = _version_dir(base, version, channel)
-            raw = (folder / 'strategy.md').read_bytes()
-            meta = json.loads((folder / 'provenance.json').read_bytes())
-            states = [row['state'] for row in _journal(folder / 'journal.jsonl')]
-            document = validate_document(meta['document'], channel=channel)
-            if (meta['version'] != version or meta['content_sha256'] != digest
-                    or hashlib.sha256(raw).hexdigest() != digest or meta['source'] not in REVISION_SOURCES
-                    or meta['approved'] is not False or states[:2] != ['PROPOSED', 'VALIDATED_FOR_USE']
-                    or not re.fullmatch(r'[0-9a-f]{32}', str(meta['source_run']))
-                    or not re.fullmatch(r'[0-9a-f]{64}', str(meta['task_sha256']))
-                    or raw.decode('utf-8') != render(document, version=version, parent=meta['parent_version'],
-                                                     statuses=meta['procedure_status'], channel=channel)):
-                raise ValueError('provenance')
-            if 'ROLLED_BACK' not in states:
-                return SkillSnapshot(raw.decode('utf-8'), digest, _metadata(
-                    version, meta['source'], document, meta['procedure_status'],
-                    parent_version=meta['parent_version'], parent_sha256=meta['parent_sha256'],
-                    source_run=meta['source_run']), False)
-            version, digest = meta['parent_version'], meta['parent_sha256']
-        if digest != seed.digest:
-            raise ValueError('seed digest')
-        return seed
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        raise V2Stop(f'{channel.code}_GENERIC_WORKING_STRATEGY_UNVERIFIED', owner='authorization', unsafe=True) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        fallback(version, f'LINEAGE_UNVERIFIED:{type(error).__name__}:{error}'[:120])
+        return with_skips(seed)
+    visited = set()
+    while version != channel.seed_version:
+        if version in visited or len(visited) > 64:
+            fallback(version, 'LINEAGE_CYCLE')
+            return with_skips(seed)
+        visited.add(version)
+        try:
+            raw, meta, states, document = _verified_version(base, version, digest, channel)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError) as error:
+            fallback(version, f'VERSION_UNVERIFIED:{type(error).__name__}:{error}'[:120])
+            try:
+                parent = json.loads((_version_dir(base, version, channel) / 'provenance.json').read_bytes())
+                version, digest = parent['parent_version'], parent['parent_sha256']
+                continue
+            except (OSError, ValueError, KeyError, TypeError):
+                return with_skips(seed)
+        if 'ROLLED_BACK' not in states:
+            return with_skips(SkillSnapshot(raw.decode('utf-8'), digest, _metadata(
+                version, meta['source'], document, meta['procedure_status'],
+                parent_version=meta['parent_version'], parent_sha256=meta['parent_sha256'],
+                source_run=meta['source_run']), False))
+        version, digest = meta['parent_version'], meta['parent_sha256']
+    if digest != seed.digest:
+        fallback(version, 'SEED_DIGEST_MISMATCH')
+    return with_skips(seed)
 
 
 def _skip_quarantined(base, version, digest, channel):

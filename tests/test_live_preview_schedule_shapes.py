@@ -173,11 +173,15 @@ async def test_sms_live_shaped_preview_is_recognized_and_values_verified(local_b
     assert (await read(sms_preview(payload, publish=False)))['stage_visible'] is False
     # A displayed but different value fails closed.
     assert not verified_stage({**(await read(sms_preview(payload, sender='OTHER1'))), 'prior_verified_fields': prior})
-    # A label whose value is not in its own row is displayed and unreadable: fails closed.
+    # A label whose value is not in its own row is displayed and unreadable: not a mismatch and not confirmed at
+    # Preview. The field rests on its independent stage readback, and without one Preview fails closed.
     unreadable = sms_preview(payload).replace('<span>Sender ID:</span><span>' + payload.sender_id + '</span>',
                                               '<span>Sender ID:</span><span>Custom domain:</span>')
     shared = await read(unreadable)
-    assert not verified_stage({**shared, 'prior_verified_fields': prior})
+    assert shared['preview']['sender_id'] == {'displayed': True, 'readable': False, 'matched': False,
+                                              'mismatched': False}
+    assert verified_stage({**shared, 'prior_verified_fields': prior})
+    assert not verified_stage({**shared, 'prior_verified_fields': {**prior, 'sender_id': False}})
     # The Observer records why each fixed label was (not) read; no page text other than contract labels leaves.
     reasons = {d['label']: d['reason'] for d in shared['shape']['pair_diagnostics']}
     assert reasons['sender id'] == 'NEXT_IS_LABEL' and reasons['campaign name'] == 'READ'
@@ -244,11 +248,12 @@ async def test_rcs_headingless_live_preview_is_reached_and_field_verification_is
     good = await facts(rcs_preview(values))
     assert good['visible_stage'] is True
     verdict = obs.preview(good, SCHEDULED)
-    # Preview reached; displayed values verify; the unreadable TTL keeps Preview fields unverified (fail closed).
+    # Preview reached; displayed values verify. The TTL label without a readable value is not confirmed here and
+    # rests on its Schedule-stage readback (the shared Preview rule, live fa0a8f92); it is reported, not verified.
     assert verdict['visible'] and verdict['fields']['campaign_name'] and verdict['fields']['bot_name']
     assert verdict['fields']['exclude'] and {'include', 'google_analytics_tracking'} <= set(verdict['not_displayed_at_preview'])
-    assert 'ttl' in verdict['unverified_fields'] and not {'campaign_name', 'bot_name', 'exclude'} & set(verdict['unverified_fields'])
-    assert verdict['fields']['ttl'] is False and verdict['preview_verified'] is False
+    assert 'ttl' in verdict['not_displayed_at_preview'] and 'ttl' not in verdict['fields']
+    assert verdict['unverified_fields'] == [] and verdict['preview_verified'] is True
     # Identity still needs the exact name, the final action and no Save and Preview.
     assert (await facts(rcs_preview(values, name='other_campaign')))['visible_stage'] is False
     assert (await facts(rcs_preview(values, final=False)))['visible_stage'] is False

@@ -10,6 +10,7 @@ from uuid import uuid4
 from langchain_core.tools import StructuredTool
 from PIL import Image, ImageDraw
 from pydantic import Field
+from stagehand.rpc_client import RPCError
 
 from app.browser_mcp import EmptyArguments
 from app.browser_mcp_client import StepTools, open_step
@@ -22,7 +23,7 @@ from modules.rcs.calendar import Calendar
 from modules.rcs.channel_profile import RCS
 from modules.rcs.capability_adapter import RCSCapabilityAdapter
 from modules.rcs.contract import FIELDS, STAGES, schedule_time  # FIELDS: RCS shortcut schemas only
-from modules.rcs.observer import Observer
+from modules.rcs.observer import Observer, context_lost
 from modules.rcs.schedule_recovery import ScheduleRecovery
 from modules.rcs.surface import TRANSITION_DISPATCH
 from modules.sms.vision import closed_hosts_cannot_paint, nonpainting_host
@@ -517,9 +518,23 @@ class CampaignTools(RCSCapabilityAdapter):
         self.event('browser_navigation', destination=f'approved {self.channel.name} Setup')
         await self.browser.navigate(self.channel.route)
         self.observer.stage = 'setup'
-        document = await self.observer.protect(settling=True)
-        self.require(document[:3] == source[:3], self.channel.c('SETUP_SESSION_CHANGED'))
-        await self.guard_writes(document)
+        for attempt in range(3):
+            document = await self.observer.protect(settling=True)
+            self.require(document[:3] == source[:3], self.channel.c('SETUP_SESSION_CHANGED'))
+            try:
+                await self.guard_writes(document)
+                break
+            except (V2Stop, RPCError) as error:
+                # Before any campaign write: the application swapped the newly opened Setup document while the
+                # commit guard was installed (live f0b60549 swapped its frame about 1.4 s after binding). Bind
+                # the settled document and install the guard there; any other failure, or a document that kept
+                # changing, still stops before a write.
+                code = getattr(error, 'code', None)
+                if attempt == 2 or (await self.observer.protect(settling=True))[:-1] == document[:-1] or not (
+                        code == self.channel.c('COMMIT_GUARD_UNAVAILABLE')
+                        or (isinstance(error, RPCError) and context_lost(error))):
+                    raise
+                self.event('setup_document_rebound', code=code if isinstance(code, str) else 'CONTEXT_LOST')
         if not await self.dismiss_update_banner():
             await self.dismiss_setup_popup()
         self.event('browser_wait', operation='Setup readiness')
@@ -1308,10 +1323,18 @@ class CampaignTools(RCSCapabilityAdapter):
                 self.verified_stages[source_stage] = check
                 self.preview_verified = next_stage == 'preview'
                 if self.preview_verified:
-                    self.preview_reached = {'route_reached': True, 'page_ready': True,
+                    # Separate facts: route and page; identity; which values this Preview itself displayed and
+                    # matched, and which the Preview does not display as readable text (those rest on their
+                    # independent stage readback, verified before Save and Preview was allowed); persistence
+                    # (Save and Preview saved a draft; unsettled until reconciled); human acceptance (pending).
+                    self.preview_reached = {'route_reached': True, 'page_ready': result.get('page_ready') is True,
                                             'campaign_identity_verified': True, 'fields_verified': True,
                                             'unverified_fields': [],
-                                            'not_displayed': result.get('not_displayed_at_preview', [])}
+                                            'confirmed_at_preview': sorted(key for key, ok in result['fields'].items() if ok),
+                                            'not_displayed': result.get('not_displayed_at_preview', []),
+                                            'display': result.get('display') or {},
+                                            'persistence': 'DRAFT_SAVED_UNRECONCILED',
+                                            'human_acceptance': 'PENDING_HUMAN_REVIEW'}
                 self.event('transition_verified', from_stage=source_stage, destination=next_stage, ok=True,
                            dispatch_status='DESTINATION_VERIFIED', dispatch_source=self.transition_dispatch_source)
                 if fresh_retry or popup_closed:

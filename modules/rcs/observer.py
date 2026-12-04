@@ -17,6 +17,17 @@ from modules.whatsapp.destination import cdp_frame_url, navigation_url_differenc
 from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
 
 
+# A read-only observation is repeated at most this many times when its document changes during the read.
+SAMPLE_ATTEMPTS = 4
+_CONTEXT_LOST = ('execution context was destroyed', 'cannot find context with specified id',
+                 'execution context is not available')
+
+
+def context_lost(error):
+    """The page's execution context disappeared with its document (a navigation or document swap)."""
+    return any(text in str(error).casefold() for text in _CONTEXT_LOST)
+
+
 def preview_display(fields, diagnostics):
     """Per Preview field: MATCH, MISMATCH (one value read, not the approved one), UNREADABLE (a label is displayed
     but no single value was read) or NOT_DISPLAYED. Diagnostics only; ``fields`` alone decides verification."""
@@ -90,9 +101,7 @@ class Observer:
         try:
             return await self.page.evaluate('location.href')
         except RPCError as error:
-            message = str(error).casefold()
-            if any(text in message for text in ('execution context was destroyed',
-                    'cannot find context with specified id', 'execution context is not available')):
+            if context_lost(error):
                 return None
             raise
 
@@ -171,7 +180,14 @@ class Observer:
             await asyncio.sleep(.25)
 
     async def sample(self, *, picker=None, allow_source=None):
-        document = await self.protect(allow_source=allow_source)
+        """One coherent read: facts evaluated in a document that protect() admitted before and after the read.
+
+        Read-only. If the owned tab's document changed during the read (an application document swap or a
+        same-tab route settle: live f0b60549 / 8c800f3a, a frame swap right after Setup navigation), the read is
+        repeated on the newly protected document a bounded number of times instead of ending the run: nothing was
+        dispatched, and every check on ownership, tenant, origin and route still runs through protect() on each
+        attempt. Callers that compare documents after an action still see the change, since the returned pair is
+        the newly protected document and the facts read in it."""
         channel = self.channel
         settings = {'stage': self.stage, 'fields': channel.stage_fields[self.stage],
                     'values': channel.approved_values(self.payload), 'picker': picker,
@@ -179,9 +195,24 @@ class Observer:
                     'preview_headings': list(channel.preview_headings), 'ttl': channel.ttl,
                     'preview_optional': list(channel.preview_optional),
                     'preview_name_scope': channel.preview_name_scope}
-        facts = await self.browser.page.evaluate(SURFACE.replace('SETTINGS', json.dumps(settings)))
-        if document != await self.protect(allow_source=allow_source):
-            raise V2Stop(self.channel.c('OBSERVATION_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+        script = SURFACE.replace('SETTINGS', json.dumps(settings))
+        for attempt in range(SAMPLE_ATTEMPTS):
+            document = await self.protect(allow_source=allow_source)
+            try:
+                facts = await self.browser.page.evaluate(script)
+            except RPCError as error:
+                # The read's execution context went away with its document; anything else is not a document swap.
+                if attempt + 1 >= SAMPLE_ATTEMPTS or not context_lost(error):
+                    raise
+                self.coherence_event('RESAMPLE', ['observation_context_retained'], attempt=attempt + 1)
+                await asyncio.sleep(.25)
+                continue
+            if document == await self.protect(allow_source=allow_source):
+                break
+            if attempt + 1 >= SAMPLE_ATTEMPTS:
+                raise V2Stop(self.channel.c('OBSERVATION_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+            self.coherence_event('RESAMPLE', ['document_stable_during_observation'], attempt=attempt + 1)
+            await asyncio.sleep(.25)
         if facts['duplicate']:
             raise V2Stop(self.channel.c('DUPLICATE_CAMPAIGN_NAME'), owner='application', unsafe=True)
         return facts, document
@@ -290,13 +321,20 @@ class Observer:
         fields = {key: rows.get(key) is True for key in self.channel.preview_required}
         setup_fields = self.channel.preview_optional
         earlier = [key for key in setup_fields if rows.get(key) is None]
+        # Text read under a schedule or TTL label that is not a date and time is not a value of that field (the
+        # "Schedule" section heading matches the schedule label and its inline row can return the whole section's
+        # text): it is unreadable, not a mismatch. A readable date that differs still fails.
+        unreadable = [key for key in ('schedule', 'ttl') if key in setup_fields and key not in earlier
+                      and self.ttl_expiry(rows.get(key)) is None]
+        earlier += unreadable
         fields.update({key: rows[key] is True for key in setup_fields if key not in earlier})
         for key, check in (('schedule', lambda raw: _parse_display(raw) == scheduled.replace(tzinfo=None)),
                            ('timezone', lambda raw: _zone_matches(raw, self.payload['schedule']['timezone']))):
             if key not in earlier:  # an undisplayed optional row keeps its Schedule-stage readback
                 fields[key] = check(rows.get(key))
         ttl = self.ttl_expiry(rows.get('ttl')) if self.channel.ttl else None
-        if self.channel.ttl:
+        if self.channel.ttl and 'ttl' not in earlier:
+            # A displayed TTL must be the default expiry read and retained at Schedule.
             fields['ttl'] = self.original_ttl is not None and ttl == self.original_ttl
         missing = sorted(field for field, ok in fields.items() if not ok)
         # Separate Preview predicates (route arrival is added by the caller from the protected URL check):
@@ -306,6 +344,7 @@ class Observer:
                 'page_ready': facts.get('preview_ready') is True,
                 'campaign_identity_verified': bool(facts['visible_stage']) and fields.get('campaign_name') is True,
                 'ttl': ttl.isoformat() if ttl else None, 'unverified_fields': missing,
-                'not_displayed_at_preview': earlier, 'preview_verified': facts['visible_stage'] and not missing,
+                'not_displayed_at_preview': earlier, 'unreadable_at_preview': unreadable,
+                'preview_verified': facts['visible_stage'] and not missing,
                 'display': preview_display(fields, facts.get('preview_diagnostics')),
                 'preview_diagnostics': facts.get('preview_diagnostics')}

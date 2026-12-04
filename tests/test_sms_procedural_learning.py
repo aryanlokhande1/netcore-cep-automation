@@ -155,7 +155,10 @@ def test_activation_load_exercise_and_rollback_lifecycle(tmp_path):
     assert learning.load_generic_strategy(root=tmp_path).metadata['source'] == 'GENERIC_SEED'
 
 
-def test_tampered_active_strategy_fails_closed(tmp_path):
+def test_tampered_active_strategy_is_never_loaded_and_its_verified_parent_is(tmp_path):
+    """Changed bytes are never loaded. The channel stays usable on the nearest verifiable ancestor (here the
+    hash-pinned seed), and the skipped version is named (live 3610874e: an unloadable active version stopped
+    the SMS Doer before it started)."""
     parent = learning.load_generic_strategy(root=tmp_path)
     document = seed_document()
     document['dos'].append({'text': 'Inspect the combobox before typing.', 'evidence_refs': [f'{RUN}:2110']})
@@ -163,8 +166,42 @@ def test_tampered_active_strategy_fails_closed(tmp_path):
                                     evidence_refs=[], retired=[], root=tmp_path)
     path = learning.receipt_folder(update['version'], tmp_path) / 'strategy.md'
     path.write_text(path.read_text() + '\n- Publish it.\n')
-    with pytest.raises(V2Stop, match='SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED'):
-        learning.load_generic_strategy(root=tmp_path)
+    loaded = learning.load_generic_strategy(root=tmp_path)
+    assert loaded.metadata['source'] == 'GENERIC_SEED' and loaded.digest == parent.digest
+    assert 'Publish it' not in loaded.content
+    assert [row['version'] for row in loaded.metadata['skipped_versions']] == [update['version']]
+    assert loaded.metadata['skipped_versions'][0]['reason'].startswith('VERSION_UNVERIFIED')
+    # The seed itself is pinned by source hash: a changed seed is a source defect and still stops.
+    original = learning.SMS.seed_sha256
+    try:
+        object.__setattr__(learning.SMS, 'seed_sha256', '0' * 64)
+        with pytest.raises(V2Stop, match='SMS_GENERIC_WORKING_STRATEGY_UNVERIFIED'):
+            learning.load_generic_strategy(root=tmp_path)
+    finally:
+        object.__setattr__(learning.SMS, 'seed_sha256', original)
+
+
+def test_a_renderer_change_never_invalidates_a_published_version(tmp_path, monkeypatch):
+    """Live 3610874e: 3d7e4bf changed how an empty Preview section renders; the stored, hash-verified bytes of
+    the active Teacher version no longer equalled a re-render and the channel stopped. Stored bytes are
+    authoritative; the Doer's stage view comes from the validated document with the current code."""
+    parent = learning.load_generic_strategy(root=tmp_path)
+    document = seed_document()
+    document['dos'].append({'text': 'Inspect the combobox before typing.', 'evidence_refs': [f'{RUN}:2110']})
+    update = learning.save_revision(trace(), TASK, document, parent=parent, statuses={}, review_sha256='r',
+                                    evidence_refs=[], retired=[], root=tmp_path)
+    # Publish the same validated version as an earlier renderer would have written it (consistent hashes).
+    folder = learning.receipt_folder(update['version'], tmp_path)
+    stored = (folder / 'strategy.md').read_bytes().replace(b'## 11. Completion criteria', b'## 11. Completion')
+    digest = hashlib.sha256(stored).hexdigest()
+    (folder / 'strategy.md').write_bytes(stored)
+    meta = json.loads((folder / 'provenance.json').read_bytes())
+    (folder / 'provenance.json').write_text(json.dumps({**meta, 'content_sha256': digest}))
+    pointer = learning.generic_root(tmp_path) / 'active.json'
+    pointer.write_text(json.dumps({**json.loads(pointer.read_bytes()), 'sha256': digest}))
+    loaded = learning.load_generic_strategy(root=tmp_path)
+    assert loaded.metadata['version'] == update['version'] and loaded.content.encode('utf-8') == stored
+    assert loaded.digest == digest and 'skipped_versions' not in loaded.metadata
 
 
 def test_trace_records_generic_refs_and_enums_but_never_typed_values():

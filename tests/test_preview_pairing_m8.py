@@ -112,11 +112,18 @@ async def test_rcs_headingless_preview_in_alternating_cells_is_identified_and_di
     verdict = obs.preview(good, SCHEDULED)
     for key in ('campaign_name', 'bot_name', 'tags', 'exclude', 'template_name', 'send_later'):
         assert verdict['fields'][key] is True and verdict['display'][key] == 'MATCH', key
-    # The TTL label with no displayed value and the undisplayed schedule are not verified from earlier pages:
-    # Preview stays unverified (fail closed) and each reason is recorded.
-    assert verdict['preview_verified'] is False and {'ttl', 'schedule'} <= set(verdict['unverified_fields'])
-    assert verdict['display']['ttl'] == 'UNREADABLE' and verdict['display']['schedule'] == 'NOT_DISPLAYED'
+    # The shared Preview rule (live fa0a8f92): the TTL label with no readable value and the undisplayed schedule and
+    # timezone are not confirmed here; they rest on their Schedule-stage readback (required before Save and
+    # Preview) and are reported as not displayed, never as confirmed at Preview.
+    assert verdict['preview_verified'] is True and verdict['unverified_fields'] == []
+    assert {'ttl', 'schedule', 'timezone'} <= set(verdict['not_displayed_at_preview'])
+    assert not {'ttl', 'schedule', 'timezone'} & set(verdict['fields'])
     assert good['preview_diagnostics']['rows']['ttl']['reasons'] == ['NO_FOLLOWING_TEXT']
+    # A displayed value that is not the approved one still fails: a TTL other than the retained default.
+    obs.original_ttl = SCHEDULED.replace(tzinfo=None, day=5)
+    shown = obs.preview(await facts(rcs_page(values, ttl='Dec 06, 2026 04:00 PM')), SCHEDULED)
+    assert shown['preview_verified'] is False and shown['unverified_fields'] == ['ttl']
+    assert obs.preview(await facts(rcs_page(values, ttl='Dec 05, 2026 04:00 PM')), SCHEDULED)['fields']['ttl'] is True
     # Identity still needs the exact approved name; columns never identify it.
     assert (await facts(rcs_page(values, name='other_campaign')))['visible_stage'] is False
     assert (await facts(rcs_page(values, layout=COLUMNS)))['visible_stage'] is False
