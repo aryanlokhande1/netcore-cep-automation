@@ -1068,6 +1068,7 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
     crops = executor.teacher_crops
     tag = None
     preview_unverified = (stage == 'preview' and executor.preview_dispatched and failure.get('unsafe') is True)
+    preview_diagnosis = False
     if preview_unverified:
         # Use only observations made by the protected independent readback.
         # A rejected path never gets a new DOM read or a diagnostic browser action.
@@ -1076,9 +1077,20 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
         scoped = {'route': route, 'last_page_sample': page}
         if not page or page['still_at_source'] or (route and not route['route_matches']):
             gaps.append('SMS_PREVIEW_DESTINATION_DOM_UNVERIFIED')
-        evidence['teacher_review'] = {'status': 'NOT_INVOKED_PREVIEW_RECONCILIATION_REQUIRED'}
-        trace.teacher_result = evidence['teacher_review']['status']
-        trace.agent_event('sms_teacher_result', role='controller', stage=stage, **evidence['teacher_review'])
+        # Live 9ccdebfc: Preview identified on the protected route, its fields unverified. As on RCS/WhatsApp, the
+        # read-only Teacher diagnoses the sealed evidence after cleanup (no new DOM read, no browser action). The
+        # failure category, the unsettled claim and the retry blockers are unchanged: a diagnosis never
+        # reconciles persistence or authorizes another attempt. An unidentified destination is not diagnosed.
+        preview_diagnosis = (bool(page) and page.get('stage_visible') is True and not gaps
+                             and getattr(executor, 'generic_only', False))
+        if not preview_diagnosis:
+            evidence['teacher_review'] = {'status': 'NOT_INVOKED_PREVIEW_RECONCILIATION_REQUIRED'}
+            trace.teacher_result = evidence['teacher_review']['status']
+            trace.agent_event('sms_teacher_result', role='controller', stage=stage, **evidence['teacher_review'])
+        else:
+            trace.agent_event('sms_preview_read_only_diagnosis', role='controller', stage=stage,
+                              teacher='READ_ONLY_SEALED_EVIDENCE', persistence='UNCERTAIN_UNTIL_RECONCILED',
+                              retry_authorized=False)
     elif stage in STAGES and failure.get('owner') not in {'authentication', 'authorization', 'browser'}:
         try:
             async with asyncio.timeout(25):
@@ -1164,7 +1176,7 @@ async def capture_campaign_evidence(run, executor, directory, evidence, skill, s
                       sha256=digest, capture_gaps=gaps, image_count=len(crops))
     print(f'[EVIDENCE] Sealed {path.name} | {len(crops)} privacy-checked image(s)', flush=True)
 
-    if preview_unverified or executor.content_diagnostic or failure.get('owner') in {
+    if preview_unverified and not preview_diagnosis or executor.content_diagnostic or failure.get('owner') in {
             'authentication', 'authorization', 'browser'}:
         return
     if getattr(executor, 'generic_only', False):

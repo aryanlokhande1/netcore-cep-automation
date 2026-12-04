@@ -24,7 +24,8 @@ from modules.sms.preflight import SETUP_DESCRIPTION
 from modules.whatsapp.browser_baseline import reject_security_negatives
 from modules.whatsapp.contract import FieldBinding, V2Stop
 from modules.whatsapp.destination import campaign_step_route
-from modules.whatsapp.observation import CAMPAIGN_PICKER_HELPERS, CAMPAIGN_RADIO_LABEL_HELPER, TAG_CHIP_HELPERS, V2_LABEL_HELPERS
+from modules.whatsapp.observation import (CAMPAIGN_PICKER_HELPERS, CAMPAIGN_RADIO_LABEL_HELPER, PREVIEW_PAIR_HELPERS,
+                                         TAG_CHIP_HELPERS, V2_LABEL_HELPERS)
 from modules.whatsapp.page1_transition import CAMPAIGN_HEADER_BINDING
 
 
@@ -92,7 +93,7 @@ PICKER_PREPARATION = {('content', 'template', 'opener'): 'click', ('content', 't
 
 
 SURFACE = r'''(config => {
-''' + V2_LABEL_HELPERS + SETUP_DESCRIPTION + TAG_CHIP_HELPERS + GALLERY_CONTROLS + r'''
+''' + V2_LABEL_HELPERS + SETUP_DESCRIPTION + TAG_CHIP_HELPERS + GALLERY_CONTROLS + PREVIEW_PAIR_HELPERS + r'''
  const norm = value => String(value ?? '').replace(/\s+/g, ' ').trim();
  const label = node => {
    const labels = [...(node.labels || [])];
@@ -148,36 +149,10 @@ SURFACE = r'''(config => {
    '[aria-current="step"],[aria-selected="true"],[role="tab"].active')]
    .filter(visible).map(stageName).filter(name=>stageNames.includes(name)))];
  const stageLabels = Object.values(config.fields || {}).flatMap(spec=>spec.labels);
- // Preview label/value pairs. Live 37642105 rendered "Label:" text followed by its value text in the same row
- // (no dt/dd, landmark or form); dt/dd pairs remain supported. A value is read only when the smallest container
- // holding the label and the next text holds no other label; otherwise the label is displayed but unreadable.
- const previewKey = value => value.toLowerCase().replace(/[\s:\uFF1A*]+$/g,'').trim();
- const previewPairs = title!=='preview' ? [] : (() => {
-   const outside = 'nav,aside,iframe,[inert],[aria-hidden=true],[role=dialog]';
-   const nodes = [];
-   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-   for (let t=walker.nextNode(); t; t=walker.nextNode()) {
-     const value = norm(t.textContent), owner = t.parentElement;
-     if (value && owner && visible(owner) && !owner.closest(outside) && !owner.closest('dt,dd')) nodes.push({owner, value});
-   }
-   const isLabel = value => /[:\uFF1A]$/.test(value) && value.length <= 60;
-   const labelOwners = nodes.filter(n=>isLabel(n.value)).map(n=>n.owner);
-   const pairs = [];
-   nodes.forEach((n, i) => {
-     if (!isLabel(n.value)) return;
-     const next = nodes[i+1];
-     let row = next && !isLabel(next.value) ? n.owner : null;
-     while (row && !row.contains(next.owner)) row = row.parentElement;
-     const rowLabels = row ? labelOwners.filter(o=>row.contains(o)).length : null;
-     const own = !!row && rowLabels===1;
-     pairs.push({label:n.owner, key:previewKey(n.value), value:own ? next.value : null, row_labels:rowLabels,
-                 reason:!next ? 'NO_FOLLOWING_TEXT' : isLabel(next.value) ? 'NEXT_IS_LABEL' : own ? 'READ' : 'SHARED_CONTAINER'});
-   });
-   for (const n of [...document.querySelectorAll('dt')].filter(visible))
-     pairs.push({label:n, key:previewKey(text(n)), row_labels:null, reason:'DT_DD',
-                 value:n.nextElementSibling?.matches('dd') && visible(n.nextElementSibling) ? text(n.nextElementSibling) : null});
-   return pairs;
- })();
+ // Preview label/value pairs (shared PREVIEW_PAIR_HELPERS). Live 37642105 rendered "Label:" text followed by its
+ // value text in the same row; live 9ccdebfc rendered several such pairs as alternating cells of one row. dt/dd
+ // pairs remain supported. A displayed label whose value is not read stays displayed and unmatched (fail closed).
+ const previewPairs = title!=='preview' ? [] : previewPairsIn(document.body, visible);
  const anchors = title==='setup' ? [] : title==='preview' ? previewPairs.filter(p=>p.key==='campaign name').map(p=>p.label) :
    [...document.querySelectorAll(controlSelector)]
    .filter(n=>(visible(n) || title==='audience' && campaignRadioLabel(n,document,config.values.audience_type)) &&

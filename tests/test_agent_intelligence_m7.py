@@ -77,6 +77,15 @@ def parent_store(tmp_path):
             ROOT / 'outputs' / 'human-assisted' / f'login-whatsapp-{RUN}' / 'agent-trace.json').exists():
         pytest.skip('the retained WhatsApp lineage or the sealed cefbef90 evidence is not in this checkout')
     shutil.copytree(WHATSAPP_STORE, tmp_path / 'generic')
+    # The store as it was at PARENT: later live versions (8a52f43d, the result of this patch, then 6e05eb64 of
+    # live d7961fc8) are not part of it, so re-applying the patch is not a collision with its own past result.
+    keep, version = set(), PARENT
+    while version and (WHATSAPP_STORE / 'versions' / version / 'provenance.json').exists():  # the seed lives apart
+        keep.add(version)
+        version = json.loads((WHATSAPP_STORE / 'versions' / version / 'provenance.json').read_bytes()).get('parent_version')
+    for directory in (tmp_path / 'generic' / 'versions').iterdir():
+        if directory.name not in keep:
+            shutil.rmtree(directory)
     meta = json.loads((tmp_path / 'generic' / 'versions' / PARENT / 'provenance.json').read_bytes())
     pointer = tmp_path / 'generic' / 'active.json'
     pointer.write_text(json.dumps({'version': PARENT, 'sha256': meta['content_sha256'],

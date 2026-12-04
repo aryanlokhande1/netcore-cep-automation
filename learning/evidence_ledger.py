@@ -280,6 +280,32 @@ def _approach_outcome(event):
     return 'DISPATCHED'  # an intermediate step (open a picker, type a search) whose field is not yet verified
 
 
+def preview_outcome(events, spec):
+    """The Observer's own Preview readback, kept apart from the stage outcomes (live d7961fc8: campaign_name was
+    verified at Setup and unverified at Preview; both are true). Per field VERIFIED, UNRESOLVED (displayed or
+    required and not verified) or NOT_DISPLAYED; None when no Preview readback exists. RCS/WhatsApp: the last
+    stage readback at stage preview; SMS: its sealed sms_preview_outcome."""
+    last = None
+    for event in events:
+        if event.get('kind') == spec.readback_kind and event.get('stage') == 'preview':
+            last = event
+        elif event.get('kind') == 'sms_preview_outcome':
+            last = event
+    if last is None:
+        return None
+    if last.get('kind') == 'sms_preview_outcome':
+        fields = {**{name: 'NOT_DISPLAYED' for name in last.get('not_displayed') or ()},
+                  **{name: 'UNRESOLVED' for name in last.get('unmatched_displayed') or ()}}
+        return {'identified': last.get('preview_reached') is True, 'verified': last.get('preview_fields_verified') is True,
+                'fields': fields, 'ref': last.get('id')}
+    display = last.get('display') or {}
+    fields = {name: 'VERIFIED' if value is True else
+              'NOT_DISPLAYED' if display.get(name) == 'NOT_DISPLAYED' else 'UNRESOLVED'
+              for name, value in (last.get('fields') or {}).items()}
+    return {'identified': _visible(last), 'verified': _visible(last) and all(value == 'VERIFIED' for value in fields.values()),
+            'fields': fields if _visible(last) else {}, 'ref': last.get('id')}
+
+
 def build_ledger(events, spec, *, final_readback=None, capture_gaps=(), dispatch_uncertain=None):
     """The complete deterministic ledger of one attempt (all channels). Compact: references, codes and counts."""
     kwargs = spec.kwargs()
@@ -398,6 +424,7 @@ def build_ledger(events, spec, *, final_readback=None, capture_gaps=(), dispatch
         'confirmed_defects': [row for row in findings if row.get('confirmed')],
         'suspected_defects': suspected(findings),
         'missing_evidence': missing,
+        'preview': preview_outcome(events, spec),
     }
 
 
@@ -429,6 +456,7 @@ def ledger_view(ledger, reverse=None):
                        'attempt_uncertain': ledger['dispatches']['attempt_uncertain']},
         'stage_progression': [row.get('stage') or ('->' + str(row.get('transition'))) for row in ledger['stage_progression']],
         'missing_evidence': ledger['missing_evidence'][:12],
+        **({'preview': {**ledger['preview'], 'ref': ref(ledger['preview'].get('ref'))}} if ledger.get('preview') else {}),
         'findings': [{**row, 'evidence_refs': refs(row.get('evidence_refs'))} for row in ledger['findings']],
     }
 

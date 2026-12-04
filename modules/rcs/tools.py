@@ -261,7 +261,9 @@ class CampaignTools(RCSCapabilityAdapter):
                         and predispatch_transition_failure(event.get('code'), self.channel) for event in self.events)
         # Why each remaining field is unresolved: the Observer's status for it (a recognized control whose value
         # does not verify yet, or no recognized control) and any unverified prerequisite.
-        status = (self.capability_field_status() or {}) if self.capabilities is not None else {}
+        # The capability layer's status: the Observer's, reconciled with owned targets (one status for the Doer).
+        reconciled = getattr(self.capabilities, 'field_status', None) or self.capability_field_status
+        status = (reconciled() or {}) if self.capabilities is not None else {}
         unresolved = {}
         for name in remaining:
             awaits = self.channel.unresolved_prerequisites(name, current.get('fields', {}))
@@ -453,7 +455,8 @@ class CampaignTools(RCSCapabilityAdapter):
             status='VISIBLE' if facts.get('visible') else 'WAITING')
         # Shared learning evidence: the independent per-field outcome of this stage.
         self.browser.trace.agent_event(self.channel.kind('stage_readback'), role='observer', stage=facts.get('stage'),
-                                       visible=bool(facts.get('visible')), fields=facts.get('fields', {}))
+                                       visible=bool(facts.get('visible')), fields=facts.get('fields', {}),
+                                       **({'display': facts['display']} if facts.get('display') else {}))
         return facts
 
     def require(self, predicate, code):
@@ -1240,7 +1243,8 @@ class CampaignTools(RCSCapabilityAdapter):
             self.verified_stages[source_stage] = check
             self.stage_progress = 'PREVIEW_REACHED'
             self.preview_reached = {'fields_verified': False, 'unverified_fields': reached.get('unverified_fields', []),
-                                    'not_displayed': reached.get('not_displayed_at_preview', [])}
+                                    'not_displayed': reached.get('not_displayed_at_preview', []),
+                                    'display': reached.get('display') or {}}
             self.event('preview_reached', ok=False, from_stage=source_stage, dispatch_status='DESTINATION_IDENTIFIED',
                        **self.preview_reached)
             from browser.capabilities import capture_unrecognized_destination

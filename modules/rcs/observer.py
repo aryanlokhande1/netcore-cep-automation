@@ -17,6 +17,18 @@ from modules.whatsapp.destination import cdp_frame_url, navigation_url_differenc
 from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
 
 
+def preview_display(fields, diagnostics):
+    """Per Preview field: MATCH, MISMATCH (one value read, not the approved one), UNREADABLE (a label is displayed
+    but no single value was read) or NOT_DISPLAYED. Diagnostics only; ``fields`` alone decides verification."""
+    rows = (diagnostics or {}).get('rows') or {}
+    out = {}
+    for key, ok in fields.items():
+        row = rows.get(key) or {}
+        out[key] = ('MATCH' if ok else 'NOT_DISPLAYED' if not row.get('labels') and not row.get('distinct_values')
+                    else 'MISMATCH' if row.get('distinct_values') == 1 else 'UNREADABLE')
+    return out
+
+
 class Observer:
     channel = RCS
 
@@ -289,4 +301,6 @@ class Observer:
         missing = sorted(field for field, ok in fields.items() if not ok)
         return {'stage': 'preview', 'visible': facts['visible_stage'], 'fields': fields,
                 'ttl': ttl.isoformat() if ttl else None, 'unverified_fields': missing,
-                'not_displayed_at_preview': earlier, 'preview_verified': facts['visible_stage'] and not missing}
+                'not_displayed_at_preview': earlier, 'preview_verified': facts['visible_stage'] and not missing,
+                'display': preview_display(fields, facts.get('preview_diagnostics')),
+                'preview_diagnostics': facts.get('preview_diagnostics')}

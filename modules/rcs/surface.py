@@ -1,5 +1,6 @@
 """RCS page bindings derived from visible labels and existing picker semantics."""
-from modules.whatsapp.observation import CAMPAIGN_PICKER_HELPERS, GA_TRACKING_HELPERS, TAG_CHIP_HELPERS, V2_LABEL_HELPERS
+from modules.whatsapp.observation import (CAMPAIGN_PICKER_HELPERS, GA_TRACKING_HELPERS, PREVIEW_PAIR_HELPERS,
+                                         TAG_CHIP_HELPERS, V2_LABEL_HELPERS)
 from modules.whatsapp.page1_transition import CAMPAIGN_DOM
 
 TRANSITION_BINDING = r'''
@@ -141,7 +142,7 @@ TTL_DISCOVERY = r'''
  };
 '''
 
-SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_HELPERS + GA_TRACKING_HELPERS + CAMPAIGN_DOM + TRANSITION_BINDING + TTL_DISCOVERY + r'''
+SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_HELPERS + GA_TRACKING_HELPERS + CAMPAIGN_DOM + TRANSITION_BINDING + TTL_DISCOVERY + PREVIEW_PAIR_HELPERS + r'''
  const clean=value=>campaignText(value).replace(/[\s:*]+$/g,'');
  const exact=(x,names)=>names.some(name=>norm(clean(x))===norm(name));
  const list=(root,query)=>[...root.querySelectorAll(query)].filter(visible);
@@ -166,6 +167,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  const finalRoot=s.preview_name_scope?nameScope:
    finalHeading?.closest('main,[role=main],[role=tabpanel],section')||finalHeading?.parentElement;
  const rowElements='dt,dd,th,td,label,li,span,div,p,strong,mat-panel-title,mat-chip,mat-chip-row';
+ const pairCache=new Map();
+ const orderedPairs=root=>{if(!pairCache.has(root))pairCache.set(root,previewPairsIn(root,visible));return pairCache.get(root);};
  const rows=(roots,names)=>roots.flatMap(root=>{
    const inline=n=>{
      const text=n.innerText||'';
@@ -185,8 +188,14 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
       return campaignText(parent.innerText).slice(campaignText(n.innerText).length).replace(/^\s*:\s*/,'').trim();
     return '';
    });
+   // Preview only (live d7961fc8, 0e50131c): "Label:" and value rendered as alternating cells of one row. There the
+   // shared ordered pairing (PREVIEW_PAIR_HELPERS) is authoritative: the sibling/parent pairing reads nothing and the
+   // inline pattern reads the concatenated row. Rows holding one pair keep the readings above unchanged.
+   const alternating=s.stage==='preview'?orderedPairs(root).filter(p=>p.reason==='READ_ALTERNATING'&&
+     exact(p.label_text,names)).map(p=>campaignText(p.value)):[];
+   if(alternating.length)return alternating;
    return [...inlineValues,...pairedValues];
- }).filter(value=>value&&!/^(?:[-\u2013\u2014]+|\.{2,}|n\/a)$/i.test(value));
+ }).filter(value=>value&&(s.stage!=='preview'||!/[:\uFF1A]$/.test(value))&&!/^(?:[-\u2013\u2014]+|\.{2,}|n\/a)$/i.test(value));
  const uniqueValue=values=>[...new Set(values)].length===1?values[0]:null;
  const matching=(actual,wanted)=>typeof wanted==='boolean'
    ? exact(actual,wanted?['On','Enabled','Yes','Send later']:['Off','Disabled','No'])
@@ -384,6 +393,13 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    else if((s.preview_optional||['audience_type','exclude_enabled']).includes(key)&&actual===null)previewRows[key]=null;
    else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
  }
+ // Why each Preview row was or was not read: how it was identified, and per contract key the number of displayed
+ // labels, their pairing reasons and the number of distinct values read. Values never leave the page.
+ const previewDiagnostics=s.stage==='preview'?{heading:!!finalHeading,heading_scope:!!finalRoot,name_anchored:nameAnchored,
+   rows:Object.fromEntries(Object.entries(summaryLabels).map(([key,names])=>{
+     const labelled=previewRoot?orderedPairs(previewRoot).filter(p=>exact(p.label_text,names)):[];
+     return [key,{labels:labelled.length,reasons:[...new Set(labelled.map(p=>p.reason))],
+       distinct_values:new Set(rows(previewRoot?[previewRoot]:[],names)).size}];}))}:null;
  const ttlState=s.stage==='schedule'&&s.ttl!==false?rcsTtlState():null;
  // Labeled Summary rows of the committed schedule (live 9453a84f: the applied value and the default TTL
  // were displayed while the TTL section bound no control). Date/zone-shaped values only.
@@ -462,7 +478,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    schedule:boundFields.includes('send_later'),
    preview:(!!finalHeading&&!!finalRoot||nameAnchored)&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
  }[s.stage]===true;
- return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,
+ return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,preview_diagnostics:previewDiagnostics,
    advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,summary_rows:summaryRows,
    summary_status:summaryStatus,switch_diagnostics:switchDiagnostics,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
      card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},

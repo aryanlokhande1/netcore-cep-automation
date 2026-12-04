@@ -57,6 +57,10 @@ Schedule remain `UNVERIFIED` unless current-page evidence establishes them. The
 - Native Stagehand observe/act inference is not exposed; it is a separate provider
   authorization/metering boundary. DOM, locator and coordinate primitives are used.
 - Automatic resume, draft deletion and name changes are not implemented or authorized.
+- No human-acceptance handoff of a verified Preview: the owned Chromium closes and its profile is removed after
+  the Preview stop. The remaining integration work (draft campaign id as the acceptance handle, an optional
+  separately authorized bounded hold, an acceptance receipt) is listed in IMPLEMENTATION_STATUS.md, 4 December.
+  Publishing is never enabled.
 - Three successful trials for the same name require an approved comparable
   server-side starting state; fresh browser alone cannot satisfy this requirement.
 

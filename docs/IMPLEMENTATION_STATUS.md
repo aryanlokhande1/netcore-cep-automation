@@ -1,5 +1,61 @@
 # Implementation status
 
+## Preview verification after the 4 December live runs (locally verified; no live retest)
+
+Runs: WhatsApp `d7961fc8`, RCS `0e50131c`, SMS `9ccdebfc`. In all three, every stage field verified, Save and
+Preview was dispatched once, and the Preview route was reached. No channel verified its Preview fields.
+
+| | WhatsApp `d7961fc8` | RCS `0e50131c` | SMS `9ccdebfc` |
+| --- | --- | --- | --- |
+| Destination identified | yes ("Campaign details" + name scope) | **no** (`RCS_DESTINATION_READBACK_UNVERIFIED`, then `DISPATCH_OUTCOME_UNVERIFIED`) | yes |
+| Preview fields | `campaign_name` unresolved, all others not displayed | not read | 6 displayed fields unmatched |
+| Persistence | claimed, unsettled | uncertain write | `UNCERTAIN_CAMPAIGN_PERSISTENCE` |
+| Teacher | invoked; first review rejected, then `CODE_FIX_REQUIRED` | invoked; `NO_CHANGE` / `UNCERTAIN_PERSISTENCE` | **skipped** |
+
+- **Common root cause: Preview pairing.**
+  - The captures show each label followed by its correct value ("Campaign name:" then the approved name).
+  - SMS `pair_diagnostics` put 2–3 labels in one container (`SHARED_CONTAINER`). Several "Label:" / value pairs render as alternating cells of one row.
+  - The SMS rule (one label per container) and the RCS/WhatsApp sibling/parent pairing (at most 3 children) cannot read that layout. The inline pattern reads the concatenated row.
+  - On RCS this also defeated the `nameAnchored` identity from `36ddb6c2`, because it depends on the same pairing. So the Preview was never identified.
+- **Correction: shared `PREVIEW_PAIR_HELPERS`** (`modules/whatsapp/observation.py`), used by the SMS executor and by the RCS/WhatsApp surface at Preview.
+  - Pairs are read in document order and take the next text node only.
+  - New reason `READ_ALTERNATING`: inside a multi-label container, the preceding node must not be a label and the node after the value must be a label or outside the container.
+  - A labels-column/values-column layout stays unreadable.
+  - Label-shaped values are discarded at Preview.
+  - Approved-value matching is unchanged.
+  - The RCS/WhatsApp readback now records per-field `display` (`MATCH`, `MISMATCH`, `UNREADABLE`, `NOT_DISPLAYED`) and `preview_diagnostics`: the identification basis plus per contract key the label count, pairing reasons and distinct-value count. Values are never exported.
+  - Contract rules are unchanged: RCS still requires `schedule`, `timezone` and `ttl` at Preview, and nothing undisplayed is taken from earlier pages.
+- **Unverified on live.** The exact DOM nesting was not retained (the captures keep accessibility order). The fixtures are the layouts consistent with the diagnostics. RCS `schedule`/`ttl` display at Preview is unknown: the redacted capture shows "Time to live:" with no value. If it stays that way, RCS now stops as `PREVIEW_FIELDS_UNVERIFIED` (identified, `retry_safe`) with display reasons recorded, instead of as an uncertain write.
+- **Teacher stage semantics.**
+  - The WhatsApp rejection (`TEACHER_FAILURE_CONTRADICTS_OBSERVER`) was invalid. Its claim ("Preview did not verify campaign_name") was true; the check compared it with the Setup outcome.
+  - The ledger now has a `preview` section built from the Observer's own Preview readback (SMS: `sms_preview_outcome`), and Preview claims are judged by it.
+  - New check `TEACHER_PREVIEW_VERIFICATION_IS_NOT_STRATEGY`: when every stage field verified and the identified Preview did not, `MODEL_STRATEGY` is rejected. That review's real faults were a `MODEL_STRATEGY` classification and an unsupported overlay note.
+  - Replayed on the sealed `d7961fc8` evidence: the first review is now rejected for the right reason, and the final `CODE_FIX_REQUIRED` review is accepted.
+- **Strategy revisions.**
+  - WhatsApp `6e05eb64` (parent `8a52f43d`) and RCS `40ef4c0c` (parent `e32df44f`) are evidence-only: identical procedures and notes, unchanged statuses, new live evidence refs appended (RCS keeps the latest four).
+  - The rejected overlay note was never applied. No knowledge was learned from these runs.
+  - The only overlay change is SMS `2a7668cf`: an Observer status update (`schedule-send-later-and-time`, `live_verified` for SMS).
+  - The RCS `NO_CHANGE` review was consistent with its evidence. The unidentified Preview was the recognizer defect above, which the review could not see.
+- **SMS terminal handling.** For an identified, unverified Preview (same protected route and document, Observer-visible, no capture gap), SMS now runs the read-only Teacher on the sealed evidence after cleanup, as RCS/WhatsApp do (`sms_preview_read_only_diagnosis`). It makes no new DOM read and takes no browser action. Category, claim, eligibility and retry blockers are unchanged. An unidentified destination is still not diagnosed (`NOT_INVOKED_PREVIEW_RECONCILIATION_REQUIRED`).
+- **RCS Schedule efficiency.**
+  - Schedule took 40 requests; 66 s passed from Send later to the first date-field click (18 `browser_scroll`).
+  - Every observation listed the owned, in-viewport date field ("click once to open the calendar"), while `field_status` said `CONTROL_UNRECOGNIZED`: the stage readback binds that field only once the calendar is open. The Doer state then recommended "scroll the page … to reveal it".
+  - Correction: `BrowserCapabilities.field_status` reports a field whose own control (part `widget`) the latest observation owned as `VALUE_NOT_VERIFIED`, and the RCS Doer state uses that one status. Verification is unchanged.
+- **SMS Schedule.** The 17 requests are recovery from a fixed, text-less, non-interactive 98%-viewport layer at arrival. The Send later click was correctly refused before dispatch (`SMS_TARGET_OBSTRUCTED`); recovery took four requests and 22 s. This is an optimization candidate only, not changed.
+- **Human approval boundary (not implemented; publishing stays disabled).**
+  - Every run stops at Preview and never clicks Save & Publish.
+  - After the stop, the owned Chromium closes and its profile is removed (`CLOSED_AND_PROFILE_REMOVED`), so no session remains for a person to accept the verified Preview.
+  - Save and Preview persists a draft server-side (claimed), so a person can open it in their own Netcore session.
+  - Remaining work:
+    1. Record the draft's campaign id (SMS reads it at Preview; RCS/WhatsApp carry it in the protected route's `id`) in the result as the acceptance handle.
+    2. Optionally, a separately authorized bounded hold that keeps the headed browser on the protected Preview tab with the commit guard installed, then confirms cleanup.
+    3. A receipt that distinguishes "Preview verified by the Observer" from "accepted by a person".
+  - Any publish remains the person's own action outside the agent.
+- **Tests.**
+  - New: `tests/test_preview_pairing_m8.py` (11 tests). Local Chromium covers pairing layouts, WhatsApp/RCS/SMS Preview in alternating and columnar layouts, and identity with a wrong name. The rest cover the Teacher checks, the sealed replay, the SMS Teacher routing and the owned-widget status.
+  - `tests/test_agent_intelligence_m7.py`: the fixture now copies only the parent's ancestry. The live store gained `8a52f43d`/`6e05eb64`, which made the re-save collide.
+  - Focused set of 33 files with `RUN_RCS_TTL_FIXTURE=1`: the same 28 pre-existing failures before and after (`test_capability_contract`, `test_teacher_live_repair`, `test_whatsapp_phase1`, `test_phase1_launch_readiness`, `test_whatsapp_teacher_saved_native_validation`); no new failure.
+
 ## Pre-live corrections, 3 December 2026 (locally verified; no live retest)
 
 - **WhatsApp strategy without TTL.** The active WhatsApp version is now `8a52f43d` (`OPERATOR_EVIDENCE_REVISION`, parent `c3b662eb`, bytes kept). The verified procedure `schedule-send-later-and-time` no longer tells the Doer to confirm `ttl`, which is an RCS-only field (evidence: `cefbef90:4203`). The patch is `skills/whatsapp/operator/schedule-ttl-contract-2026-12-03.json`, applied by `python -m learning.operator_revision`, which is the channel-generic form of the SMS operator tool.

@@ -551,6 +551,7 @@ class BrowserCapabilities:
         self.tried = {}  # (stage, page digest) -> tool names used on that page state
         self.no_evidence = {'epoch': None, 'count': 0}  # identical read-only results since the last progress
         self.evidence_seen = OrderedDict()  # observation content (page digest, rows without refs, ownership) -> number
+        self.owned_widgets = {}  # stage -> fields whose own control the latest observation owned (issued refs)
 
     # ----- helpers -------------------------------------------------------------------------
 
@@ -811,8 +812,18 @@ class BrowserCapabilities:
         return rows
 
     def field_status(self):
+        """The Observer's per-field status, reconciled with ownership: a field whose own control (part widget) the
+        latest observation of this stage owned is recognized, so it is VALUE_NOT_VERIFIED, never
+        CONTROL_UNRECOGNIZED (live 0e50131c: the RCS Schedule date field was an owned, in-viewport target with
+        "click once to open the calendar" while the status said unrecognized and the state said scroll to reveal
+        it; 18 scrolls followed). Verification is unchanged: only the Observer readback verifies a field."""
         status = getattr(self.channel, 'capability_field_status', None)
-        return status() if status else None
+        status = status() if status else None
+        owned = getattr(self, 'owned_widgets', {}).get(getattr(self.channel, 'stage', None)) or set()
+        if status and owned:
+            status = {name: 'VALUE_NOT_VERIFIED' if value == 'CONTROL_UNRECOGNIZED' and name in owned else value
+                      for name, value in status.items()}
+        return status
 
     def policy(self, mode, selector=None, point=None, *, targets=None, key=None, option=None):
         approved = sorted({_normalize(value) for _, value in self.channel.capability_approved_texts()})
@@ -978,6 +989,8 @@ class BrowserCapabilities:
             elements.append(item)
         ownership = await self.ownership(document)
         owned = await self.owned_refs(ownership, identity, issued, include_browse_icons=True)
+        self.owned_widgets = {self.channel.stage: {row['field'] for row in owned
+                                                   if row.get('ref') and row.get('part') == 'widget'}}
         owners = {}
         for row in owned:
             if 'ref' in row:

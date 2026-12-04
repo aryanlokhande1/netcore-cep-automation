@@ -20,6 +20,9 @@ UNVERIFIED_CLAIM = re.compile(r'\b(unverified|not verified|never verified|remain
                               re.I)
 
 
+PREVIEW_CLAIM = re.compile(r'\bpreview\b', re.I)  # a finding about the Preview page
+
+
 class TeacherCheckError(ValueError):
     def __init__(self, code, location=None):
         super().__init__(code)
@@ -51,12 +54,19 @@ def check_review(data, *, ledger, findings, failure, parent_statuses=None):
         row.get('regression') for _stage, row in items) for name, items in rows.items()}
     ever = {name: any(row['status'] in VERIFIED or row['status'] == 'PREVIOUSLY_VERIFIED' or row.get('verified_ref')
                       for _stage, row in items) for name, items in rows.items()}
+    preview_read = ledger.get('preview') or None  # None: no Preview readback; stage outcomes then apply
+    preview = (preview_read or {}).get('fields') or {}
     for index, finding in enumerate(data.get('observed_failures') or ()):
-        for name in _mentioned(finding, rows):
-            if final[name] and UNVERIFIED_CLAIM.search(finding.get('summary') or ''):
+        # A claim about Preview is judged by the Preview readback, not by the stage outcomes (live d7961fc8: the
+        # true claim "Preview did not verify campaign_name" was rejected because Setup had verified it).
+        about_preview = bool(preview_read) and bool(PREVIEW_CLAIM.search(finding.get('summary') or ''))
+        for name in _mentioned(finding, set(rows) | set(preview)):
+            verified = preview.get(name) == 'VERIFIED' if about_preview else final.get(name)
+            if verified and UNVERIFIED_CLAIM.search(finding.get('summary') or ''):
+                source = 'Preview readback (execution_ledger.preview)' if about_preview else 'Observer readback (observer_field_outcomes)'
                 raise TeacherCheckError('TEACHER_FAILURE_CONTRADICTS_OBSERVER',
-                                        f'observed_failures[{index}]: {name} has a final verified Observer readback '
-                                        f'(observer_field_outcomes); not exercised is not unverified')
+                                        f'observed_failures[{index}]: {name} has a final verified {source}; '
+                                        f'not exercised is not unverified')
     for index, finding in enumerate(data.get('verified_successes') or ()):
         named = [finding['field']] if finding.get('field') in rows else []
         for name in named:
@@ -84,6 +94,15 @@ def check_review(data, *, ledger, findings, failure, parent_statuses=None):
         raise TeacherCheckError('TEACHER_ROOT_CAUSE_CLASSIFICATION_MISMATCH',
                                 'classification: an implementation root cause is CODE_FIX_REQUIRED or '
                                 'ORCHESTRATION_DEFECT, not a strategy change')
+    # Preview is read-only: when every stage field verified and the identified Preview did not, no Doer step can
+    # change the outcome (live d7961fc8: a rejected review classified this MODEL_STRATEGY and proposed an
+    # unsupported overlay note). It is an Observer/evidence question, never a strategy change.
+    if (preview_read and preview_read.get('identified') and not preview_read.get('verified') and rows
+            and all(row['status'] in VERIFIED for items in rows.values() for _stage, row in items)
+            and data.get('classification') == 'MODEL_STRATEGY'):
+        raise TeacherCheckError('TEACHER_PREVIEW_VERIFICATION_IS_NOT_STRATEGY',
+                                'classification: every stage field verified and the identified Preview did not; '
+                                'Preview is read-only, so this is CODE_FIX_REQUIRED (Observer) or UI_EVIDENCE_GAP')
     revision = data.get('revision') or {}
     statuses = parent_statuses or {}
     failed = {(row['field'], row['approach']) for row in ledger.get('approaches', ())

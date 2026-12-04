@@ -243,6 +243,54 @@ async def observe_setup(browser):
 OBSERVE_SETUP=OBSERVE_SETUP.replace("FIELD_ALIASES_JSON",json.dumps(dict(FIELD_ALIASES)))
 
 
+# Shared ordered "Label:" / value pairing for the read-only Preview page of every channel (SMS executor and the
+# RCS/WhatsApp surface). Visible text nodes are read in document order; a label is text ending ':' (<=60 chars) and
+# its candidate value is the next text node only. The value is read when the smallest container holding both holds
+# no other label (READ), or, where it holds several labels, when they alternate label/value inside it: the text node
+# before the label in that container is not a label and the one after the value is a label or outside it
+# (READ_ALTERNATING; live 9ccdebfc/d7961fc8 render several pairs as sibling cells of one row). A labels column
+# followed by a values column never alternates and stays SHARED_CONTAINER (unreadable). dt/dd pairs are read as
+# DT_DD. Values are returned for in-page comparison only; callers export reasons, never values.
+PREVIEW_PAIR_HELPERS = r'''
+ const previewPairsIn=(root,isVisible)=>{
+   const squash=x=>String(x??'').replace(/\s+/g,' ').trim();
+   const outside='nav,aside,iframe,[inert],[aria-hidden=true],[role=dialog]';
+   const nodes=[];
+   if(!root)return [];
+   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+   for(let t=walker.nextNode();t;t=walker.nextNode()){
+     const value=squash(t.textContent),owner=t.parentElement;
+     if(value&&owner&&isVisible(owner)&&!owner.closest(outside)&&!owner.closest('dt,dd'))nodes.push({owner,value});
+   }
+   const isLabel=value=>/[:\uFF1A]$/.test(value)&&value.length<=60;
+   const labelOwners=nodes.filter(n=>isLabel(n.value)).map(n=>n.owner);
+   const pairs=[];
+   nodes.forEach((n,i)=>{
+     if(!isLabel(n.value))return;
+     const next=nodes[i+1];
+     let row=next&&!isLabel(next.value)?n.owner:null;
+     while(row&&!row.contains(next.owner))row=row.parentElement;
+     const rowLabels=row?labelOwners.filter(o=>row.contains(o)).length:null;
+     let reason=!next?'NO_FOLLOWING_TEXT':isLabel(next.value)?'NEXT_IS_LABEL':rowLabels===1?'READ':'SHARED_CONTAINER';
+     if(reason==='SHARED_CONTAINER'){
+       const before=nodes[i-1],after=nodes[i+2];
+       const inRow=m=>!!m&&row.contains(m.owner);
+       if((!inRow(before)||!isLabel(before.value))&&(!inRow(after)||isLabel(after.value)))reason='READ_ALTERNATING';
+     }
+     const read=reason==='READ'||reason==='READ_ALTERNATING';
+     pairs.push({label:n.owner,label_text:n.value,key:n.value.toLowerCase().replace(/[\s:\uFF1A*]+$/g,'').trim(),
+                 value:read?next.value:null,row_labels:rowLabels,reason});
+   });
+   for(const n of [...root.querySelectorAll('dt')].filter(isVisible)){
+     const dd=n.nextElementSibling;
+     pairs.push({label:n,label_text:squash(n.innerText),key:squash(n.innerText).toLowerCase().replace(/[\s:\uFF1A*]+$/g,'').trim(),
+                 row_labels:null,reason:'DT_DD',value:dd?.matches('dd')&&isVisible(dd)?squash(dd.innerText)||null:null});
+   }
+   return pairs;
+ };
+'''
+
+
 # One V2 task-scoped exploration surface. Private selectors never leave tools.
 # Unlike final readback this describes actionable nodes, not completed goals.
 V2_LABEL_HELPERS = r'''
