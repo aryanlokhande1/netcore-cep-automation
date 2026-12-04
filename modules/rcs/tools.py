@@ -28,6 +28,7 @@ from modules.rcs.surface import TRANSITION_DISPATCH
 from modules.sms.vision import closed_hosts_cannot_paint, nonpainting_host
 from modules.whatsapp.browser_baseline import BaselineStop
 from modules.whatsapp.contract import SetupStop, V2Stop
+from modules.whatsapp.destination import destination_route
 from modules.whatsapp.tools import V2BrowserTools
 
 # Pre-dispatch transition failures (channel-independent suffixes; see predispatch_transition_failure).
@@ -141,13 +142,22 @@ class ObserverMCP:
                 return {'stage': self.stage, 'terminal_code': error.code}
             raise
         scheduled = schedule_time(self.observer.payload)
-        if document[-1] == self.executor.transition_source:
-            return {'stage': self.stage, 'visible': False, 'pending_transition': True}
+        source = self.executor.transition_source
+        if document[-1] == source:
+            return {'stage': self.stage, 'visible': False, 'pending_transition': True,
+                    'route': destination_route(document[-1], self.stage, reached=False, source=source)}
+        # sample() admitted this document only through Observer.protect(): the owned document's URL (SDK and CDP
+        # top frame agreeing, same frame and loader) on the tenant, permitted by policy and on this stage's channel
+        # route. Away from the dispatch source, that is the destination route reached; it never depends on field
+        # extraction.
+        route = destination_route(document[-1], self.stage, source=source,
+                                  reached=self.stage != 'entry' and self.channel.campaign_route(document[-1], self.stage))
         if self.stage == 'preview':
-            result = self.observer.preview(facts, scheduled)
+            result = {**self.observer.preview(facts, scheduled), 'route': route}
             self.observer.last = result
             return result
-        result = self.observer.readback(facts)
+        result = {**self.observer.readback(facts), 'route': route}
+        self.observer.last = result
         if self.stage == 'schedule':
             readiness = self.observer.schedule_readiness(facts, document)
             result['schedule_readiness'] = readiness
@@ -424,7 +434,8 @@ class CampaignTools(RCSCapabilityAdapter):
                 self.event('failed_predicate', code=code, field=field)
                 code, owner, unsafe = self.channel.c('DISPATCH_OUTCOME_UNVERIFIED'), 'uncertain_write', True
             safe_schedule_binding = (self.stage == 'schedule' and name == 'set_rcs_field' and not self.pending
-                                     and code in (self.channel.c('TARGET_STALE'),self.channel.c('SCHEDULE_CONTROLS_NOT_STABLE')))
+                                     and code in (self.channel.c('TARGET_STALE'),self.channel.c('SCHEDULE_CONTROLS_NOT_STABLE'),
+                                                  self.channel.c('TARGET_OBSTRUCTED')))
             if not unsafe and owner == 'recognition' and name != 'advance_rcs' and not safe_schedule_binding:
                 self.failures[signature] = code
             # A terminal safe stop ends this Doer without claiming uncertainty.
@@ -458,6 +469,15 @@ class CampaignTools(RCSCapabilityAdapter):
                                        visible=bool(facts.get('visible')), fields=facts.get('fields', {}),
                                        **({'display': facts['display']} if facts.get('display') else {}))
         return facts
+
+    def observer_read_retryable(self, error):
+        """A read-only Observer read that failed while the owned tab is still current (the independent Observer
+        handler raised during a document swap): the same rule the post-transition wait always applied. Live
+        8c800f3a: at campaign entry a blocked document request swapped the frame; the Observer stabilized the
+        document and its next read raised, and the Setup readiness loop (unlike the transition loop) stopped."""
+        return (error.code in (self.channel.c('INDEPENDENT_OBSERVER_UNAVAILABLE'), 'MCP_BROWSER_DISPATCH_FAILED',
+                               'MCP_BROWSER_HANDLER_FAILED')
+                and self.observer.owned_tab_current())
 
     def require(self, predicate, code):
         if not predicate:
@@ -505,7 +525,15 @@ class CampaignTools(RCSCapabilityAdapter):
         self.event('browser_wait', operation='Setup readiness')
         deadline = monotonic() + 12
         while True:
-            result = await self.read()
+            try:
+                result = await self.read()
+            except V2Stop as error:
+                # Read-only and before any campaign write: retried within the same Setup deadline only.
+                if not self.observer_read_retryable(error) or monotonic() >= deadline:
+                    raise
+                self.event('observer_read_retry', operation='Setup readiness', code=error.code)
+                await asyncio.sleep(.3)
+                continue
             if result['visible']:
                 if await self.dismiss_update_banner():
                     result = await self.read()
@@ -674,7 +702,45 @@ class CampaignTools(RCSCapabilityAdapter):
             raise V2Stop(self.channel.c('TARGET_STALE'), owner='recognition')
         return locator
 
-    async def act(self, field, part, operation, *, pending=False, verify_on_error=True, operation_name=None):
+    async def pointer_precheck(self, selector):
+        """The generic capability's pre-dispatch check of what the pointer would actually hit (PRECHECK)."""
+        capabilities = getattr(self, 'capabilities', None)
+        if capabilities is None or not selector:
+            return {'ok': True}
+        from browser.capabilities import PRECHECK
+
+        return await capabilities.evaluate(PRECHECK, capabilities.policy('click', selector))
+
+    async def await_pointer_target(self, field, selector, document):
+        """Live 969993ee: the generic browser_click on Send later was refused before dispatch (a fixed, textless,
+        non-interactive layer covered 98% of the viewport); the composed set_rcs_field then clicked the same target
+        with a locator click that has no hit test, the click reached the layer and the radio never selected
+        (RCS_SEND_LATER_READBACK_UNVERIFIED, an uncertain write). Composed pointer clicks now use the same check.
+        A passive page layer (no text, not interactive, not modal) is waited out read-only within the existing
+        obstruction bound; anything else, or a layer that persists, is refused before any claim or dispatch."""
+        check = await self.pointer_precheck(selector)
+        if check.get('code') != 'TARGET_OBSTRUCTED':
+            return
+        facts = check.get('obstruction') or {}
+        passive = (facts.get('scope') == 'page' and not facts.get('modal') and not facts.get('has_text')
+                   and not facts.get('interactive'))
+        started = monotonic()
+        self.event('target_obstruction_wait', field=field, dispatch_status='NOT_DISPATCHED', obstruction=facts,
+                   passive=passive)
+        while passive and monotonic() - started < OBSTRUCTION_WAIT_SECONDS and not self.stop:
+            await asyncio.sleep(.5)
+            if await self.protect() != document:
+                raise V2Stop(self.channel.c('TARGET_STALE'), owner='recognition')
+            if (await self.pointer_precheck(selector)).get('code') != 'TARGET_OBSTRUCTED':
+                self.event('target_obstruction_cleared', field=field, ok=True, dispatch_status='NOT_DISPATCHED',
+                           waited_seconds=round(monotonic() - started, 2))
+                return
+        self.event('target_predicate', field=field, failed_predicates=['pointer_reaches_target'],
+                   dispatch_status='NOT_DISPATCHED', waited_seconds=round(monotonic() - started, 2))
+        raise V2Stop(self.channel.c('TARGET_OBSTRUCTED'), owner='recognition')
+
+    async def act(self, field, part, operation, *, pending=False, verify_on_error=True, operation_name=None,
+                  pointer=False):
         self.event('browser_dom', field=field, part=part)
         facts, document = await self.observer.sample(picker=field)
         self.require(facts['visible_stage'], self.channel.c('STAGE_SURFACE_UNRESOLVED'))
@@ -700,7 +766,13 @@ class CampaignTools(RCSCapabilityAdapter):
             if self.observer.selected(facts, field):
                 return
         await self.guard_writes(document)
+        if pointer:
+            await self.await_pointer_target(field, select(facts), document)
         locator = await self.target(select(facts), document, refresh)
+        if pointer and (await self.pointer_precheck(select(facts))).get('code') == 'TARGET_OBSTRUCTED':
+            self.event('target_predicate', field=field, failed_predicates=['pointer_reaches_target'],
+                       dispatch_status='NOT_DISPATCHED')
+            raise V2Stop(self.channel.c('TARGET_OBSTRUCTED'), owner='recognition')
         self.claim()
         self.count_action()
         self.pending = pending
@@ -823,7 +895,8 @@ class CampaignTools(RCSCapabilityAdapter):
             await self.act(field, 'target', lambda loc: loc.fill(self.values[field], timeout=self.timeout_ms),
                            pending=True)
         else:
-            await self.act(field, 'target', lambda loc: loc.click(timeout=self.timeout_ms), pending=True)
+            await self.act(field, 'target', lambda loc: loc.click(timeout=self.timeout_ms), pending=True,
+                           pointer=True)
         return await self.selected(field)
 
     async def recover_ttl(self):
@@ -1201,16 +1274,27 @@ class CampaignTools(RCSCapabilityAdapter):
         self.transition_source = document[-1]
         self.observer.stage = next_stage
         reached = None
+        route_arrival = None  # the destination route, read from the owned document after this dispatch
+        last = {}
         for _ in range(32 if next_stage == 'schedule' else 18):
             try:
                 result = await self.read()
             except V2Stop as error:
-                retryable = error.code in (self.channel.c('INDEPENDENT_OBSERVER_UNAVAILABLE'), 'MCP_BROWSER_DISPATCH_FAILED',
-                                           'MCP_BROWSER_HANDLER_FAILED')
-                if not retryable or not self.observer.owned_tab_current():
+                if not self.observer_read_retryable(error):
                     raise
                 await asyncio.sleep(.3)
                 continue
+            last = result
+            route = result.get('route') or {}
+            if route_arrival is None and route.get('route_reached'):
+                # Navigation recognition, apart from the rendered page and its values: the Observer's protected
+                # URL check admitted this document on the destination stage route, away from the dispatch source.
+                route_arrival = route
+                self.event('destination_route_reached', destination=next_stage, from_stage=source_stage,
+                           dispatch_status='DESTINATION_ROUTE_REACHED',
+                           **{key: route.get(key) for key in ('fragment', 'source_fragment', 'preview_path',
+                                                               'query_keys')},
+                           page_ready=bool(result.get('page_ready') if next_stage == 'preview' else result.get('visible')))
             schedule_ready = next_stage != 'schedule' or result.get('schedule_readiness', {}).get('ready')
             if next_stage == 'preview' and result['visible']:
                 reached = result
@@ -1224,7 +1308,9 @@ class CampaignTools(RCSCapabilityAdapter):
                 self.verified_stages[source_stage] = check
                 self.preview_verified = next_stage == 'preview'
                 if self.preview_verified:
-                    self.preview_reached = {'fields_verified': True, 'unverified_fields': [],
+                    self.preview_reached = {'route_reached': True, 'page_ready': True,
+                                            'campaign_identity_verified': True, 'fields_verified': True,
+                                            'unverified_fields': [],
                                             'not_displayed': result.get('not_displayed_at_preview', [])}
                 self.event('transition_verified', from_stage=source_stage, destination=next_stage, ok=True,
                            dispatch_status='DESTINATION_VERIFIED', dispatch_source=self.transition_dispatch_source)
@@ -1234,27 +1320,43 @@ class CampaignTools(RCSCapabilityAdapter):
                     self.record_strategy_application('stage:' + source_stage, 'advance_when_ready')
                 return {'ok': True, **result}
             await asyncio.sleep(.3)
-        if reached is not None:
-            # Preview reached and identified by the Observer (the Save and Preview outcome is known: not an
-            # uncertain write), but its displayed values did not all verify. Reaching Preview is never
-            # equated with complete field verification; both facts are recorded separately.
+        if next_stage == 'preview' and (reached is not None or route_arrival is not None):
+            # The Save and Preview outcome is known: the Observer read the protected Preview route from the owned
+            # document after this dispatch (and, when ``reached``, also identified the page). It is not an
+            # uncertain dispatch and is never replayed. Route arrival, page readiness, campaign identity and field
+            # verification are separate recorded facts; none of them settles persistence or is human acceptance.
+            # No further campaign action follows: the Doer stops here and the rest is read-only evidence.
+            final = reached if reached is not None else last
+            identified = reached is not None
             self.pending = False
             self.transition_source = None
             self.verified_stages[source_stage] = check
-            self.stage_progress = 'PREVIEW_REACHED'
-            self.preview_reached = {'fields_verified': False, 'unverified_fields': reached.get('unverified_fields', []),
-                                    'not_displayed': reached.get('not_displayed_at_preview', []),
-                                    'display': reached.get('display') or {}}
-            self.event('preview_reached', ok=False, from_stage=source_stage, dispatch_status='DESTINATION_IDENTIFIED',
+            self.stage_progress = 'PREVIEW_REACHED' if identified else 'PREVIEW_ROUTE_REACHED'
+            self.preview_reached = {'route_reached': route_arrival is not None or identified,
+                                    'page_ready': final.get('page_ready') is True,
+                                    'campaign_identity_verified': final.get('campaign_identity_verified') is True,
+                                    'fields_verified': False,
+                                    'unverified_fields': final.get('unverified_fields', []),
+                                    'not_displayed': final.get('not_displayed_at_preview', []),
+                                    'display': final.get('display') or {}}
+            self.event('preview_reached', ok=False, from_stage=source_stage,
+                       dispatch_status='DESTINATION_IDENTIFIED' if identified else 'DESTINATION_ROUTE_REACHED',
                        **self.preview_reached)
             from browser.capabilities import capture_unrecognized_destination
 
             try:
-                await capture_unrecognized_destination(self.browser, self.capabilities, stage='preview',
-                                                       event=self.channel.kind('unverified_preview_capture'))
+                await capture_unrecognized_destination(
+                    self.browser, self.capabilities, stage='preview',
+                    event=self.channel.kind('unverified_preview_capture' if identified
+                                            else 'unrecognized_destination_capture'))
             except Exception:  # diagnostics only
                 pass
-            stop = V2Stop(self.channel.c('PREVIEW_FIELDS_UNVERIFIED'), owner='observer', unsafe=False)
+            if identified:
+                stop = V2Stop(self.channel.c('PREVIEW_FIELDS_UNVERIFIED'), owner='observer', unsafe=False)
+            else:
+                # Reached, but which campaign it shows is unverified: persistence stays claimed and unsettled, so
+                # no automatic retry (unsafe), yet it is a read-only verification failure, not an uncertain write.
+                stop = V2Stop(self.channel.c('PREVIEW_IDENTITY_UNVERIFIED'), owner='observer', unsafe=True)
             stop.terminal = True
             raise stop
         if next_stage == 'preview':
@@ -1265,6 +1367,8 @@ class CampaignTools(RCSCapabilityAdapter):
                                                        event=self.channel.kind('unrecognized_destination_capture'))
             except Exception:  # diagnostics only; the uncertain stop below stands
                 pass
+        self.event('destination_unverified', destination=next_stage, from_stage=source_stage,
+                   route_reached=route_arrival is not None, page_ready=bool(last.get('visible')))
         raise V2Stop(self.channel.c('DESTINATION_READBACK_UNVERIFIED'), owner='observer', unsafe=True)
 
     async def visual_host_proof(self, document, backend_id, crop, scoped):

@@ -478,7 +478,11 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    schedule:boundFields.includes('send_later'),
    preview:(!!finalHeading&&!!finalRoot||nameAnchored)&&stopAction&&!actions.some(n=>actionLabel(n)==='save and preview')
  }[s.stage]===true;
+ // Preview page readiness apart from identity: the final action is rendered and Save and Preview is gone. It says
+ // nothing about which campaign is shown or what its rows display (identity and fields are separate predicates).
+ const previewReady=s.stage==='preview'?stopAction&&!actions.some(n=>actionLabel(n)==='save and preview'):null;
  return {visible_stage:visibleStage,fields:hits,summary:summaryMatches,preview:previewRows,preview_diagnostics:previewDiagnostics,
+   preview_ready:previewReady,
    advance:advance?cssPath(advance):null,schedule_loading:scheduleLoading,duplicate,validation_count:errors.length,message_populated:messagePopulated,ttl:ttlValue,ttl_state:ttlState,summary_rows:summaryRows,
    summary_status:summaryStatus,switch_diagnostics:switchDiagnostics,ga_diagnostics:{anchors:gaAnchors.length,nearby_switches:gaNearby.size,
      card_count:ga?.card_count??0, advanced_collapsed:ga?.advanced.collapsed_count??0},

@@ -293,16 +293,24 @@ def preview_outcome(events, spec):
             last = event
     if last is None:
         return None
+    # Separate Preview predicates, each None when the run predates them: the destination route reached (protected
+    # URL check), the page rendered and ready, the campaign identity (exact approved name), then field values.
+    reached = next((event for event in reversed(events) if event.get('action') == 'preview_reached'), None) or {}
     if last.get('kind') == 'sms_preview_outcome':
         fields = {**{name: 'NOT_DISPLAYED' for name in last.get('not_displayed') or ()},
                   **{name: 'UNRESOLVED' for name in last.get('unmatched_displayed') or ()}}
-        return {'identified': last.get('preview_reached') is True, 'verified': last.get('preview_fields_verified') is True,
+        identified = last.get('preview_reached') is True and last.get('page_ready') is not False
+        return {'identified': identified, 'verified': last.get('preview_fields_verified') is True,
+                'route_reached': last.get('route_reached', True if last.get('preview_reached') else None),
+                'page_ready': last.get('page_ready'), 'identity_verified': last.get('campaign_identity_verified'),
                 'fields': fields, 'ref': last.get('id')}
     display = last.get('display') or {}
     fields = {name: 'VERIFIED' if value is True else
               'NOT_DISPLAYED' if display.get(name) == 'NOT_DISPLAYED' else 'UNRESOLVED'
               for name, value in (last.get('fields') or {}).items()}
     return {'identified': _visible(last), 'verified': _visible(last) and all(value == 'VERIFIED' for value in fields.values()),
+            'route_reached': reached.get('route_reached', True if _visible(last) else None),
+            'page_ready': reached.get('page_ready'), 'identity_verified': reached.get('campaign_identity_verified'),
             'fields': fields if _visible(last) else {}, 'ref': last.get('id')}
 
 

@@ -1,5 +1,64 @@
 # Implementation status
 
+## Stage navigation recognized from the URL, 4 December 2026, second set of runs (locally verified; no live retest)
+
+Live runs on 43cb4ec: WhatsApp 8c800f3a (stopped at campaign entry, MCP_BROWSER_DISPATCH_FAILED), RCS 969993ee
+(Setup, Audience and Content verified; RCS_SEND_LATER_READBACK_UNVERIFIED, an uncertain write) and SMS a3d65904
+(six procedures verified; Preview reached and identified; SMS_PREVIEW_READBACK_UNVERIFIED).
+
+Observed URL progression (retained traces): every channel's create route advances by fragment on one path,
+`#setup`, `#audience`, `#content`, `#schedule` (SMS records it explicitly; RCS/WhatsApp admit each stage through
+`campaign_route`). Save and Preview leaves the create path for a Preview path with a new query (`channel`, `id`):
+SMS `campaign/email_campaign/preview` (a3d65904, 9ccdebfc), WhatsApp `campaign/whatsapp_campaign/preview`
+(d7961fc8), RCS `campaign/campaign/preview` (0e50131c). The paths differ by channel; the protected checks keep them
+apart.
+
+Stage recognition. No new navigation system: the RCS/WhatsApp `Observer.protect()` and the SMS executor `protect()`
+already read the owned document's URL (SDK and CDP top frame agreeing, same frame and loader), check the tenant,
+policy and the channel's stage route. That outcome is now recorded as its own fact after every Next Step and Save
+and Preview (`destination_route()` in `modules/whatsapp/destination.py`: fragment, Preview path, query keys, never
+values): `<channel>_browser_operation` `destination_route_reached` and `sms_destination_route`. Recorded apart:
+route reached; page ready (final action rendered without Save and Preview); campaign identity (the identified
+Preview shows exactly the approved name); field values; persistence (claimed, unsettled until reconciled); human
+acceptance (`NOT_REQUESTED`). After Save and Preview no campaign action follows; the rest is read-only. Route arrival
+never verifies or graduates anything, and Preview is never navigated to directly.
+
+Outcomes. RCS/WhatsApp: Preview route reached and page identified, values short: `PREVIEW_FIELDS_UNVERIFIED`
+(unchanged, retry-safe). Route reached, identity unverified: `PREVIEW_IDENTITY_UNVERIFIED`, the dispatch outcome is
+known (not pending, never replayed) and persistence stays claimed (unsafe, no automatic retry); before this it was
+`DESTINATION_READBACK_UNVERIFIED`, an uncertain dispatch (0e50131c). Route not reached: unchanged uncertain stop.
+SMS: a reached Preview route whose page was not recognized is `SMS_PREVIEW_PAGE_UNVERIFIED` instead of
+`SMS_DESTINATION_STAGE_UNVERIFIED`. The ledger `preview` section carries `route_reached`, `page_ready` and
+`identity_verified`.
+
+Root causes and corrections.
+- WhatsApp 8c800f3a: at entry a document request was blocked by policy and the frame was swapped; the Observer
+  stabilized the document and its next read raised (category OBSERVER_HANDLER_ERROR; the exception class was not
+  recorded). The Setup surface still evaluates in local Chromium at 43cb4ec, and RCS passed Setup on the same commit:
+  not a regression of 43cb4ec. The defect: the Setup readiness loop stopped on a read-only Observer failure that
+  the post-transition loop has always retried on the owned tab. Both loops now share `observer_read_retryable`
+  (within the Setup deadline), and `mcp_observer_failure` records the exception class. Teacher's
+  TRANSIENT_PROVIDER_ERROR was wrong: no provider request failed.
+- RCS 969993ee: the generic `browser_click` on Send later was refused before dispatch (RCS_TARGET_OBSTRUCTED: a
+  fixed, textless, non-interactive layer over 98% of the viewport). One second later the composed `set_rcs_field`
+  clicked the same bound target through a locator click without any hit test; the click reached the layer, the
+  radio never selected and 8 s of readback ended in an uncertain write. Composed target clicks now run the
+  capability PRECHECK first: a passive page layer is waited out read-only within the existing obstruction bound,
+  anything else is refused before any claim or dispatch (`<CHANNEL>_TARGET_OBSTRUCTED`, retry-safe).
+- SMS a3d65904: 43cb4ec worked: campaign_name, tag, sender_id, custom_domain and template_id matched (READ_ALTERNATING)
+  and the campaign id was read. send_type ("When to send:") stayed SHARED_CONTAINER: two labels in its row and
+  unlabeled text after the value. Six fields have no Preview label (NOT_DISPLAYED). The evidence does not show what
+  the trailing text is, so no parser change; the pairing now counts `trailing_unlabeled` nodes for the next run.
+- SMS strategy 90828aaa: the first review was correctly rejected (a "reached Preview" success without an Observer
+  readback). The accepted revision removed the Preview read-only note and two evidence-backed template stop notes
+  ("did not occur in this execution"). The empty Preview section then rendered "discover, act and verify". The
+  renderer now prints a fixed `PREVIEW_BOUNDARY` for an empty Preview section. Stored versions are unchanged
+  (history preserved); the stop is enforced by code either way. RCS 903ea176 is an evidence-only refresh.
+
+Tests: `tests/test_stage_route_m9.py` (15; Chromium ones need RUN_RCS_TTL_FIXTURE=1); m8 ledger expectations gain
+the three predicates. Remaining: whether RCS displays its schedule/TTL rows at Preview, the SMS send_type row
+structure, and every route predicate are unverified live.
+
 ## Preview verification after the 4 December live runs (locally verified; no live retest)
 
 Runs: WhatsApp `d7961fc8`, RCS `0e50131c`, SMS `9ccdebfc`. In all three, every stage field verified, Save and

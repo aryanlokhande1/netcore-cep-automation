@@ -299,7 +299,12 @@ class Observer:
         if self.channel.ttl:
             fields['ttl'] = self.original_ttl is not None and ttl == self.original_ttl
         missing = sorted(field for field, ok in fields.items() if not ok)
+        # Separate Preview predicates (route arrival is added by the caller from the protected URL check):
+        # page_ready = final action rendered without Save and Preview; campaign identity = this identified Preview
+        # displays exactly the approved campaign name. Neither is field verification.
         return {'stage': 'preview', 'visible': facts['visible_stage'], 'fields': fields,
+                'page_ready': facts.get('preview_ready') is True,
+                'campaign_identity_verified': bool(facts['visible_stage']) and fields.get('campaign_name') is True,
                 'ttl': ttl.isoformat() if ttl else None, 'unverified_fields': missing,
                 'not_displayed_at_preview': earlier, 'preview_verified': facts['visible_stage'] and not missing,
                 'display': preview_display(fields, facts.get('preview_diagnostics')),

@@ -207,7 +207,7 @@ SURFACE = r'''(config => {
      // Why each Preview label was or was not read. Only fixed contract labels leave the page; others are 'other'.
      pair_diagnostics:previewPairs.slice(0,40).map(p=>({
        label:Object.values(config.preview_labels||{}).flat().includes(p.key) ? p.key : 'other',
-       reason:p.reason, row_labels:p.row_labels}))} : {})};
+       reason:p.reason, row_labels:p.row_labels, trailing_unlabeled:p.trailing_unlabeled}))} : {})};
  const buttons = (root, names, transition=false) => unique([...root.querySelectorAll('button,input[type=button],[role=button]')]
    .filter(n=>enabled(n) && !n.closest('a,[formaction]') &&
      (transition || n.type !== 'submit' || !n.form) &&
@@ -3672,16 +3672,43 @@ class SMSExecutor:
                     'remaining_approaches': sorted({'dom', 'semantic'} - self.transition_misses),
                     'supported_operations': self.stage_operations()}
         arrived = await record_campaign_readback(self, settle=True)
+        # Navigation recognition, apart from the rendered page and its values. protect() admitted this document
+        # only on the owned tab, tenant and policy-permitted URL with a coherent document; the destination route is
+        # the approved stage fragment of the create route, or (after the Save and Preview dispatch) the observed
+        # Preview path away from the dispatch source.
+        moved = arrived.get('route') or {}
+        sample = self.preview_route_sample or {}
+        route_reached = (bool(sample.get('route_matches')) and sample.get('document_coherent') is True
+                         and sample.get('still_at_source') is False if self.stage == 'preview'
+                         else moved.get('destination_fragment') == self.stage and moved.get('same_as_source') is False)
+        self.browser.trace.agent_event('sms_destination_route', role='observer', stage=self.stage,
+                                       route_reached=route_reached, page_ready=arrived['stage_visible'] is True,
+                                       source_fragment=moved.get('source_fragment'),
+                                       fragment=moved.get('destination_fragment'),
+                                       preview_path=bool(sample.get('observed_preview_path')))
         if not arrived['stage_visible']:
             await self.capture_unrecognized_destination()
+            if self.stage == 'preview' and route_reached:
+                # Save and Preview reached the protected Preview route; the page itself was not recognized. Kept
+                # apart from an unknown destination: route arrival is recorded, nothing is verified, the claim
+                # stays unsettled and no retry follows.
+                self.browser.trace.agent_event('sms_preview_outcome', role='observer', stage='preview',
+                    preview_reached=True, route_reached=True, page_ready=False, campaign_identity_verified=False,
+                    preview_fields_verified=False, persistence='UNCERTAIN_UNTIL_RECONCILED',
+                    human_acceptance='NOT_REQUESTED', unmatched_displayed=[], not_displayed=[],
+                    pair_diagnostics=arrived.get('shape', {}).get('pair_diagnostics'))
+                raise V2Stop('SMS_PREVIEW_PAGE_UNVERIFIED', owner='observer', unsafe=True)
             raise V2Stop('SMS_DESTINATION_STAGE_UNVERIFIED', owner='observer', unsafe=True)
         if self.stage == 'preview':
             if not verified_stage(arrived):
                 # Shared distinction: Preview reached (identified by the Observer) is not Preview fields verified,
                 # and neither proves what persisted. The claim stays unsettled for reconciliation.
                 preview = arrived.get('preview', {})
+                name = preview.get('campaign_name') if isinstance(preview.get('campaign_name'), dict) else {}
                 self.browser.trace.agent_event('sms_preview_outcome', role='observer', stage='preview',
-                    preview_reached=True, preview_fields_verified=False, persistence='UNCERTAIN_UNTIL_RECONCILED',
+                    preview_reached=True, route_reached=route_reached, page_ready=True,
+                    campaign_identity_verified=name.get('matched') is True, human_acceptance='NOT_REQUESTED',
+                    preview_fields_verified=False, persistence='UNCERTAIN_UNTIL_RECONCILED',
                     unmatched_displayed=sorted(key for key, state in preview.items()
                                                if isinstance(state, dict) and state.get('displayed') and not state.get('matched')),
                     not_displayed=sorted(key for key, state in preview.items()

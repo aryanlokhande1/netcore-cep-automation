@@ -278,8 +278,12 @@ PREVIEW_PAIR_HELPERS = r'''
        if((!inRow(before)||!isLabel(before.value))&&(!inRow(after)||isLabel(after.value)))reason='READ_ALTERNATING';
      }
      const read=reason==='READ'||reason==='READ_ALTERNATING';
+     // Diagnostics only (live a3d65904 "When to send:"): unlabeled text nodes after the value inside its row,
+     // before the next label. A count, never the text; it never changes what is read.
+     let trailing=0;
+     if(row)for(let j=i+2;j<nodes.length&&row.contains(nodes[j].owner)&&!isLabel(nodes[j].value);j++)trailing++;
      pairs.push({label:n.owner,label_text:n.value,key:n.value.toLowerCase().replace(/[\s:\uFF1A*]+$/g,'').trim(),
-                 value:read?next.value:null,row_labels:rowLabels,reason});
+                 value:read?next.value:null,row_labels:rowLabels,reason,trailing_unlabeled:trailing});
    });
    for(const n of [...root.querySelectorAll('dt')].filter(isVisible)){
      const dd=n.nextElementSibling;

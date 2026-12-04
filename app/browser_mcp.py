@@ -323,7 +323,12 @@ class BrowserRouter:
                 if isinstance(code, str) and code in OBSERVER_FAILURE_CATEGORIES:
                     category = code
                 detail = {'operation': selected.name, 'phase': phase, 'category': category}
-                self.trace.agent_event('mcp_observer_failure', role='observer', stage=self.scope.step.stage, **detail)
+                # The exception class (never its message) and any result code: live 8c800f3a recorded only
+                # OBSERVER_HANDLER_ERROR, so whether the read was transient could not be established afterwards.
+                self.trace.agent_event('mcp_observer_failure', role='observer', stage=self.scope.step.stage,
+                                       error_type=type(error).__name__,
+                                       **({'error_code': code} if isinstance(code, str) and code.isupper() else {}),
+                                       **detail)
                 return types.CallToolResult(isError=True, structuredContent=detail, content=[
                     types.TextContent(type='text', text='MCP_BROWSER_HANDLER_FAILED')])
             return output if isinstance(output, list) else self._content(output)

@@ -251,8 +251,9 @@ def test_preview_claims_are_judged_by_the_preview_readback():
     from learning.teacher_checks import TeacherCheckError, check_review
 
     unresolved = _ledger({'campaign_name': False})
+    # Runs before 4 December's route facts: route arrival follows from the identified page, the rest is unknown.
     assert unresolved['preview'] == {'identified': True, 'verified': False, 'fields': {'campaign_name': 'UNRESOLVED'},
-                                     'ref': 'r2'}
+                                     'ref': 'r2', 'route_reached': True, 'page_ready': None, 'identity_verified': None}
     # True: Setup verified campaign_name and the Preview readback did not.
     check_review(_review('Preview was reached but its readback did not verify campaign_name.'),
                  ledger=unresolved, findings=[], failure={})
@@ -278,6 +279,7 @@ def test_sms_preview_outcome_is_a_preview_ledger_row():
                             'preview_fields_verified': False, 'unmatched_displayed': ['campaign_name'],
                             'not_displayed': ['timezone']}], sms_spec())
     assert ledger['preview'] == {'identified': True, 'verified': False, 'ref': 'p',
+                                 'route_reached': True, 'page_ready': None, 'identity_verified': None,
                                  'fields': {'timezone': 'NOT_DISPLAYED', 'campaign_name': 'UNRESOLVED'}}
 
 

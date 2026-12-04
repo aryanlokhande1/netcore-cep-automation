@@ -142,7 +142,8 @@ class ScheduleRecovery:
                 if approach == 'accessibility' and not await self.accessibility('send_later'):
                     break
                 try:
-                    await tools.act('send_later', 'target', lambda loc:loc.click(timeout=tools.timeout_ms), pending=True)
+                    await tools.act('send_later', 'target', lambda loc:loc.click(timeout=tools.timeout_ms), pending=True,
+                                    pointer=True)
                     return await tools.selected('send_later')
                 except (V2Stop, SetupStop) as error:
                     stale = error.code in (self.channel.c('TARGET_STALE'),'STALE_CONTROL_REFERENCE',

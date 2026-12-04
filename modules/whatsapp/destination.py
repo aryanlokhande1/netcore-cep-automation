@@ -1,5 +1,5 @@
 """One page policy: origin admission for reads, exact route/identity for writes."""
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from modules.whatsapp.contract import SETUP_URL,SetupStop
 
 
@@ -160,6 +160,29 @@ def campaign_step_route(url, stage, expected=SETUP_URL):
                 classify_setup_page(parsed._replace(fragment='').geturl(), expected)['route_match'])
     except (DestinationRejected, ValueError, TypeError):
         return False
+
+
+def destination_route(url, stage, *, reached, source=None):
+    """Sanitized destination-route fact for one stage, shared by SMS, RCS and WhatsApp.
+
+    ``reached`` is decided by the caller's existing protected check of the owned document's URL (tenant, policy,
+    coherent frame/loader, channel stage route via ``campaign_step_route``/``campaign_route``) and that the URL is
+    not the dispatch source. This only describes it: the stage fragment, whether the path is a Preview path and
+    the query keys (never values, never the path itself). Route arrival is not page readiness, campaign identity,
+    field verification, persistence or human acceptance; those stay separate facts.
+    """
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+    except ValueError:
+        parsed = None
+    source_parsed = urlsplit(source) if isinstance(source, str) else None
+    stages = ('setup', 'audience', 'content', 'schedule', 'preview')
+    return {'stage': stage, 'route_reached': bool(reached and parsed),
+            'fragment': parsed.fragment if parsed and parsed.fragment in stages else None,
+            'source_fragment': (source_parsed.fragment if source_parsed and source_parsed.fragment in stages
+                                else None),
+            'preview_path': bool(parsed) and parsed.path.endswith('/preview'),
+            'query_keys': sorted(set(parse_qs(parsed.query))) if parsed else []}
 
 
 def validate_setup_destination(url,expected=SETUP_URL,identity=None,*,allow_identity_probe=False):

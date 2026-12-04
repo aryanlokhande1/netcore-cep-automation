@@ -35,6 +35,10 @@ SOURCES = frozenset({'GENERIC_SEED', 'TEACHER_GENERIC_REVISION', 'OBSERVER_STATU
 REVISION_SOURCES = SOURCES - {'GENERIC_SEED'}
 STAGE_NAMES = ('setup', 'audience', 'content', 'schedule', 'preview')
 MAX_STRATEGY_BYTES = 24000
+# The contract's Preview boundary, rendered whenever the Preview section holds no learned note (live a3d65904: a
+# Teacher revision removed the seed's Preview note, and the empty section then read "discover, act and verify").
+# Fixed text, not a removable note; code still enforces the stop independently of any guidance.
+PREVIEW_BOUNDARY = '- Preview is read-only: observe it and stop.'
 # Shared generic browser tool lines; a channel lists its own tools first.
 BROWSER_TOOL_SUMMARY = {
     'browser_observe': 'DOM or accessibility inventory with refs; owned_targets name the refs field writes may target.',
@@ -789,7 +793,8 @@ def render(document, *, version, parent=None, statuses=None, channel):
         for procedure in mine:
             lines += procedure_lines(procedure)
         if not notes and not mine:
-            lines.append('- No learned procedure yet; discover, act and verify with the tools above.')
+            lines.append(PREVIEW_BOUNDARY if stage == 'preview'
+                         else '- No learned procedure yet; discover, act and verify with the tools above.')
         lines.append('')
     lines += ['## 5. Field-wise interaction guidance', '']
     for row in document['field_guidance']:
@@ -862,7 +867,8 @@ def stage_view(document, *, version, digest, stage, statuses=None, channel):
         for procedure in (row for row in procedures if row['kind'] == kind):
             lines += procedure_lines(procedure)
     if not procedures and not document['stage_notes'][stage]:
-        lines.append('- No learned procedure yet; discover, act and verify with the tools.')
+        lines.append(PREVIEW_BOUNDARY if stage == 'preview'
+                     else '- No learned procedure yet; discover, act and verify with the tools.')
     guidance = [row for row in document['field_guidance'] if row['field'] in fields]
     if guidance:
         lines += ['', '## Field guidance', *(f'- `{row["field"]}`: ' + ' '.join(item['text'] for item in row['notes'])
