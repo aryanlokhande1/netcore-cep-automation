@@ -1,0 +1,16 @@
+{
+  "channel": "rcs",
+  "campaign_name": "<approved campaign name>",
+  "bot_name": "<bot name exactly as listed in the dropdown>",
+  "tags": ["<existing tag>"],
+  "google_analytics_tracking": false,
+  "audience": {
+    "type": "Lists/Segments",
+    "include": ["<existing list or segment>"],
+    "exclude_enabled": true,
+    "exclude": ["<existing list or segment>"]
+  },
+  "content": {"template_name": "<approved template name>"},
+  "schedule": {"type": "send_later", "date": "2026-12-31", "time": "16:00", "timezone": "Asia/Kolkata",
+               "ttl": "preserve_default"}
+}

@@ -1,0 +1,41 @@
+# Credentials and local settings
+.env
+.env.*
+!.env.example
+
+# Private payloads (real campaign values)
+inputs/*.local.json
+
+# Run artifacts: events, Playwright traces, screenshots
+runs/
+*.zip
+trace*/
+*.har
+*.png
+*.webm
+
+# Local source-only checkpoint archives (the Git history is the shared checkpoint)
+checkpoints/
+
+# Browser profiles and Playwright caches
+user-data*/
+profile*/
+.playwright*/
+playwright-report/
+test-results/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors and OS
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store
