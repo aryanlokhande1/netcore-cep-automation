@@ -3,6 +3,8 @@
 Creates Netcore CEP lists (by CSV upload) and SMS, WhatsApp and RCS campaigns, by driving the Netcore website in a browser.
 Campaigns stop at a verified **Preview**: nothing is ever published or sent.
 
+**New to the project? Start with [docs/ONBOARDING.md](docs/ONBOARDING.md).**
+
 ## Architecture
 
 ```text
@@ -152,8 +154,10 @@ sudo -E docker compose -f compose.yaml -f compose.private.yaml run --rm -w /opt/
 
 | Document | About |
 |---|---|
+| [ONBOARDING.md](docs/ONBOARDING.md) | Start here: reading order, how it works, your branch |
 | [API.md](docs/API.md) | The API, deployment, acceptance results, limitations |
 | [HEALING_AGENT.md](docs/HEALING_AGENT.md) | Where the healing agent plugs in, and what is missing |
+| [AGENT_AUDIT.md](docs/AGENT_AUDIT.md) | The agent's problems, the 172 failing tests, the plan |
 | [EXECUTION_RESULT.md](docs/EXECUTION_RESULT.md) | The script engine's result file |
 | [SEGMENT_MODULE.md](docs/SEGMENT_MODULE.md), [SEGMENT_AGENT.md](docs/SEGMENT_AGENT.md) | Lists: the script; the agent |
 | [BROWSER_VIEWER.md](docs/BROWSER_VIEWER.md) | Watching a run; exploring by hand |

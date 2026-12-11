@@ -1,6 +1,7 @@
 # Healing agent: integration proposal
 
-**Status: not implemented.** For the developer who takes over the agent. The deterministic script, the segment module and
+**Status: not implemented.** For the developer who takes over the agent; new here? Start with
+[ONBOARDING.md](ONBOARDING.md). The deterministic script, the segment module and
 the API are a frozen, working baseline; agent work must not change them without approval.
 
 ## Goal
@@ -46,26 +47,24 @@ In the job's folder: `payload.json` (the exact request) and `result.json` ([EXEC
 `failure` (classification, stage, operation), `draft.state`, `browser_attempts` and the run's folder, which holds
 `events.jsonl` and `trace.zip`. These contain campaign values: keep them out of Git, logs and model prompts.
 
+**How little this allows today:** the script saves a campaign draft when it leaves Setup. Under this rule a campaign
+fallback can only help with failures in Setup; after that, drafts must be settled first. For lists, the agent can already
+continue one that the script created but did not fill (`import-result`, [SEGMENT_AGENT.md](SEGMENT_AGENT.md)); using that
+needs a decision to relax the rule.
+
 ## What is missing
 
-1. **Payloads.** The agent accepts only fixed, pre-approved payloads: approval digests and literal values in
-   `engines/agent/modules/*/contract.py`. A live job's payload will be refused. This is the first thing to solve, by a
-   per-job approval and not by loosening the check.
-2. **Result.** The agent has no machine-readable result like the script's. The adapter needs one to apply the rule above.
-3. **Sign-ins.** The fallback is a second sign-in for the job. The approved limit is one per run. Needs a decision.
-4. **Drafts.** What to do with a draft that the script left behind (complete, delete or rename) is undecided.
-5. **Image.** The API image holds no agent, and the API worker does not mount the agent's state volumes.
-6. **Evidence.** The agent's old run outputs were not brought to this host. Its SMS and RCS checks read them and will
-   refuse live runs ([PRIVATE_PROVISIONING.md](PRIVATE_PROVISIONING.md)).
-7. **Tests.** 172 agent tests fail in the container, all known. Compare failures by name before and after a change.
+Details, causes and the order of work: [AGENT_AUDIT.md](AGENT_AUDIT.md).
 
-## Suggested order
+| | SMS, RCS, WhatsApp agent | Segment agent |
+|---|---|---|
+| Accepts a new payload for each job | **no**, fixed in code | yes |
+| Machine-readable result and exit codes | **no** | yes (`netcore.segment.result`) |
+| Can settle or continue something half done | **no** | yes |
+| Has run live | yes, until 4 December 2026 | **no** |
 
-1. Read `engines/agent/AGENTS.md` (its rules), then `docs/ARCHITECTURE.md` and `docs/MCP_CONTRACT.md` beside it.
-2. Reproduce the test baseline, offline (commands in the root README).
-3. Solve items 1 and 2 offline, one channel first.
-4. Build `AgentAdapter` and `FallbackAdapter` against fake engines, as `service/tests` does.
-5. Get decisions on items 3 and 4, then a first authorized live run.
+Missing for both: the adapter, an image with the agent and its state volumes, and the owner's decisions on a second
+sign-in and on drafts.
 
 Repairing the *script* with the Teacher is a later step: versioned candidates, validation and rollback, never an edit of
 the live source.

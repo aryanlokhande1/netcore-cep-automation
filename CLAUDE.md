@@ -79,6 +79,7 @@ sudo -E docker compose $P run --rm -w /opt/netcore/agent offline netcore-xvfb /o
 ## Documentation
 
 - `README.md`: structure, Compose files, build and test; `docs/API.md`: the API, its deployment and job states
+- `docs/ONBOARDING.md`: start here, for a new developer; `docs/AGENT_AUDIT.md`: agent findings and work plan
 - `docs/HEALING_AGENT.md`: where the healing agent plugs in, when it may run, what is missing (not implemented)
 - `docs/archive/`: earlier design records; `docker/history/`: older image recipes
 - `docs/EXECUTION_RESULT.md`: script `--result-file` schema, failure classification, campaign identity

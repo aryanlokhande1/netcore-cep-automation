@@ -3,6 +3,9 @@
 Private fixtures and the agent's learned state never enter the image or this project folder. They
 live in a restricted folder outside the project and in the named Docker volumes.
 
+**A record of the first provisioning, on Windows.** On the EC2 host the private folder is `/srv/netcore-private` and the
+volumes are already filled: do not run these commands there. Checking the state is in [CLAUDE.md](../CLAUDE.md).
+
 ## Private folder
 
 `%LOCALAPPDATA%\NetcoreService\private` (ACL: the Windows user, SYSTEM, Administrators; inheritance off).
