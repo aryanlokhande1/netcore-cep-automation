@@ -1,10 +1,9 @@
-/modules/rcs/payload.json text eol=lf
-/modules/sms/payload.json text eol=lf
-/skills/sms/strategy.generic.md text eol=lf
-/skills/rcs/*.md text eol=lf
-/skills/sms/strategy.generic.json text eol=lf
-/skills/rcs/strategy.generic.json text eol=lf
-/skills/whatsapp/campaign/*.md text eol=lf
-/skills/whatsapp/campaign/strategy.generic.json text eol=lf
-/knowledge/*.json text eol=lf
-/knowledge/*.md text eol=lf
+# Container files must keep LF endings when checked out on Windows.
+* text=auto
+Dockerfile text eol=lf
+docker/bin/* text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+# Committed with its verified migration bytes (CRLF); exempt from text=auto normalization.
+docker/seccomp/chromium-seccomp.json -text

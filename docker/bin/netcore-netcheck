@@ -1,0 +1,74 @@
+#!/usr/local/bin/python3 -I
+"""Outbound HTTPS reachability from inside the container (Phase 2C). No credentials are sent.
+
+    netcore-netcheck [URL ...]
+
+A URL is reachable when DNS, TCP and a certificate-verified TLS handshake succeed and the server
+returns any HTTP status. 401/403 are the expected answers without credentials. Response bodies
+are never read or printed. Exit 0 when every URL is reachable, 1 otherwise.
+"""
+import os
+import socket
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+DEFAULT_URLS = (
+    "https://login.netcoresmartech.com",
+    "https://tprappin2r.netcoresmartech.com",
+    "https://api.openai.com",
+)
+PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
+
+
+def verdict(status: int) -> str:
+    if status in (401, 403):
+        return "reachable (authorization required: expected without credentials)"
+    if status >= 500:
+        return "reachable (server error)"
+    return "reachable"
+
+
+def check(url: str) -> bool:
+    started = time.monotonic()
+    request = urllib.request.Request(url, method="GET", headers={"User-Agent": "netcore-netcheck/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=15, context=ssl.create_default_context()) as response:
+            status, final = response.status, response.geturl()
+    except urllib.error.HTTPError as exc:
+        status, final = exc.code, exc.geturl() or url
+        exc.close()
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        kind = ("DNS" if isinstance(reason, socket.gaierror) else
+                "TLS" if isinstance(reason, ssl.SSLError) else
+                "timeout" if isinstance(reason, (socket.timeout, TimeoutError)) else
+                type(reason).__name__)
+        print(f"FAIL  {url}: {kind} error ({reason})")
+        return False
+    except (socket.timeout, TimeoutError):
+        print(f"FAIL  {url}: timeout")
+        return False
+    except OSError as exc:
+        print(f"FAIL  {url}: {type(exc).__name__}")
+        return False
+    elapsed = int((time.monotonic() - started) * 1000)
+    redirected = urlsplit(final).hostname
+    note = f", final host {redirected}" if redirected and redirected != urlsplit(url).hostname else ""
+    print(f"OK    {url}: HTTP {status}, TLS verified, {elapsed} ms{note}: {verdict(status)}")
+    return True
+
+
+def main(argv: list) -> int:
+    present = [name for name in PROXY_VARIABLES if os.environ.get(name) or os.environ.get(name.lower())]
+    print("proxy variables set: " + (", ".join(present) if present else "none (direct connection)"))
+    results = [check(url) for url in (argv or DEFAULT_URLS)]
+    print("NETCHECK PASSED" if all(results) else "NETCHECK FAILED")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,30 @@
+# Phase 2C viewer overlay for the engine services (docs/BROWSER_VIEWER.md). Without this file
+# nothing changes: runs use the plain Xvfb display and nobody can watch them.
+#
+#   sudo env NETCORE_PRIVATE_DIR=/srv/netcore-private \
+#     NETCORE_DISPLAY_DIR=/home/programmer1/browser-runtime/netcore-display \
+#     docker compose -f compose.yaml -f compose.private.yaml -f compose.viewer.yaml run --rm offline netcore-smoke
+#
+# NETCORE_VIEWER=interact (passed the same way) accepts keyboard and mouse; the default is view-only.
+# The display folder must be prepared on the host first: tools/netcore-viewer setup.
+x-display-mount: &display-mount
+  type: bind
+  source: ${NETCORE_DISPLAY_DIR:?set NETCORE_DISPLAY_DIR to the host display folder (tools/netcore-viewer setup)}
+  target: /run/netcore-display
+  bind:
+    create_host_path: false
+    selinux: z
+
+services:
+  engines:
+    image: ${NETCORE_IMAGE:-netcore-service:segment-agent-candidate}
+    environment:
+      NETCORE_VIEWER: ${NETCORE_VIEWER:-view}
+    volumes:
+      - *display-mount
+  offline:
+    image: ${NETCORE_IMAGE:-netcore-service:segment-agent-candidate}
+    environment:
+      NETCORE_VIEWER: ${NETCORE_VIEWER:-view}
+    volumes:
+      - *display-mount

@@ -1,55 +1,84 @@
-.venv/
+# Runtime secrets (copied from config/*.env.example, filled in privately)
+secrets/*
+!secrets/README.md
 .env
 .env.*
 !.env.example
-/.runtime-state/
-/skills/rcs/strategy.md
-/prompt.txt
-outputs/*
-!outputs/.gitkeep
-profiles/
-__pycache__/
-.pytest_cache/
-*.egg-info/
-*.log
-*.png
-*.sqlite*
-*cookies*
-*storage_state*
-# Private credential managers and authentication artifacts
+*.env
+/api-key
+
+# Private agent campaign fixtures. Mounted read-only from NETCORE_PRIVATE_DIR at run time
+# (compose.private.yaml); they must never be copied into the tree.
+/engines/agent/modules/whatsapp/page1.json
+/engines/agent/modules/rcs/payload.json
+/engines/agent/modules/sms/payload.json
+
+# Private payloads, credentials and authentication artifacts
+*.local.json
 credentials/
-secrets/
+*credentials*.json
 .auth/
 .auth.json
 auth.json
-*.har
-*.webm
-*.mp4
-*.jpg
-*.jpeg
-learning/pass1_candidates/
-# Additional credential-store formats and diagnostic artifacts
-*credentials*.json
+*cookies*
+*storage_state*
 *.key
 *.pem
 *.p12
 *.pfx
 *.session
-auth/
-.secrets/
+
+# Agent private runtime state and learning stores (named volumes at run time)
+.runtime-state/
+/engines/agent/skills/rcs/strategy.md
+/engines/agent/learning/strategies/
+/engines/agent/learning/attempts/
+/engines/agent/learning/cycles/
+/engines/agent/learning/whatsapp_setup/
+/engines/agent/learning/pass1_candidates/
+/engines/agent/learning/candidate-*.md
+/engines/agent/learning/THREE_RUN_LEARNING_REPORT.md
+/engines/agent/prompt.txt
+
+# Stray file that once appeared in the root; may hold private settings. Never stage it.
+/\\
+# Contact data
+*.csv
+/local_csv_check/
+
+# Run artifacts: events, results, traces, screenshots, recordings, browser profiles
+runs/
+*.jsonl
+/engines/script/versions/
+/engines/script/checkpoints/
+results/
+**/outputs/*
+!engines/agent/outputs/.gitkeep
+profiles/
+user-data*/
 screenshots/
-learning/attempts/
-learning/strategies/
-learning/cycles/
-learning/whatsapp_setup/
-learning/candidate-*.md
-learning/THREE_RUN_LEARNING_REPORT.md
+trace*/
+*.zip
+*.har
+*.png
+*.jpg
+*.jpeg
+*.webm
+*.mp4
+*.log
+*.sqlite*
+
+# Python and tooling caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+*.egg-info/
 build/
 dist/
-.ruff_cache/
-.mypy_cache/
 .coverage*
 htmlcov/
-
-# Public tokenizer cache
-.cache/

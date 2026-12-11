@@ -1,0 +1,12 @@
+# Real runtime settings for operator-authorized runs. Both engines read one private file
+# (docs/ENV_SETUP.md), mounted read-only as the existing compose secrets:
+#   sudo env NETCORE_PRIVATE_DIR=/srv/netcore-private docker compose \
+#     -f compose.yaml -f compose.private.yaml -f compose.runtime.yaml run --rm engines <command>
+# Without this file the secrets stay the unfilled templates in ./secrets (offline tests).
+# Live execution stays disabled: compose.yaml forces the live switches to false; a live run must
+# be enabled explicitly on its own command line.
+secrets:
+  script_env:
+    file: ${NETCORE_PRIVATE_DIR:?set NETCORE_PRIVATE_DIR to the private provisioning folder}/.env
+  agent_env:
+    file: ${NETCORE_PRIVATE_DIR}/.env

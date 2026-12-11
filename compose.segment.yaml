@@ -1,0 +1,48 @@
+# Segment runs (docs/SEGMENT_MODULE.md). Standalone; same user, capabilities, seccomp profile and
+# tmpfs layout as the engine services. The browser is shown view-only in the viewer; set
+# NETCORE_VIEWER to an empty value for an unattended run.
+#
+#   sudo env NETCORE_PRIVATE_DIR=/srv/netcore-private NETCORE_SEGMENT_DIR=/home/programmer1/netcore-segment \
+#     NETCORE_DISPLAY_DIR=/home/programmer1/browser-runtime/netcore-display \
+#     docker compose -f compose.segment.yaml run --rm segment --payload /run/netcore/segment/payload.json
+#
+# NETCORE_SEGMENT_DIR holds payload.json and receives the result file and runs/.
+name: netcore-service
+
+secrets:
+  script_env:
+    file: ${NETCORE_PRIVATE_DIR:?set NETCORE_PRIVATE_DIR to the private provisioning folder}/.env
+
+services:
+  segment:
+    image: netcore-service:segment-candidate
+    platform: linux/amd64
+    init: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp/chromium-seccomp.json
+    shm_size: 256m
+    tmpfs:
+      - /opt/netcore/agent/profiles:uid=10001,gid=10001,mode=0700
+      - /tmp:mode=1777              # the downloaded CSV lives here, in memory
+    environment:
+      CI: ""
+      HEADLESS: "false"
+      NETCORE_VIEWER: ${NETCORE_VIEWER-view}
+      NETCORE_SEGMENT_RUNS: /run/netcore/segment/runs
+    secrets: [script_env]
+    volumes:
+      - type: bind
+        source: ${NETCORE_DISPLAY_DIR:?set NETCORE_DISPLAY_DIR to the host display folder (tools/netcore-viewer setup)}
+        target: /run/netcore-display
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${NETCORE_SEGMENT_DIR:?set NETCORE_SEGMENT_DIR to the folder with payload.json}
+        target: /run/netcore/segment
+        bind: {create_host_path: false, selinux: z}
+    stdin_open: false
+    tty: false
+    entrypoint: ["netcore-entrypoint", "netcore-segment"]

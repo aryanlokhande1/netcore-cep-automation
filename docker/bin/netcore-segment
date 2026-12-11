@@ -1,0 +1,8 @@
+#!/bin/sh
+# Segment module: create one Netcore list and fill it by CSV upload (docs/SEGMENT_MODULE.md).
+# Headed Chromium, so it runs under netcore-xvfb like netcore-script. Settings come from the
+# script_env secret; AWS credentials from the instance role. Default: name check only, no writes.
+set -eu
+unset DEBUG PWDEBUG DEBUG_FILE
+cd /opt/netcore/segment
+exec netcore-xvfb /opt/venv/script/bin/python -I /opt/netcore/segment/run_segment.py "$@"

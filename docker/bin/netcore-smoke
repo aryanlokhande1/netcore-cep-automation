@@ -1,0 +1,76 @@
+#!/bin/sh
+# Environment compatibility smoke for both engines. No Netcore access, no LLM calls, no secrets:
+# every page is a loopback fixture. Run with networking disabled:
+#   docker compose run --rm offline netcore-smoke
+set -eu
+
+step() { printf '\n== %s\n' "$*"; }
+
+running_browsers() {
+    # Any Chromium, Xvfb or Xvnc process still alive in this container.
+    ps -eo pid=,comm=,args= | awk '$2 ~ /^(chrome|chromium|headless_shell|Xvfb|Xvnc)$/' || true
+}
+
+step "1/6 script venv imports"
+cd /opt/netcore/script
+/opt/venv/script/bin/python - <<'EOF'
+from importlib.metadata import version
+import dotenv, tzdata, playwright.sync_api  # noqa: F401
+import run, netcore, campaign  # noqa: F401
+print({p: version(p) for p in ("playwright", "python-dotenv", "tzdata")})
+EOF
+
+step "2/6 agent venv imports"
+cd /opt/netcore/agent
+/opt/venv/agent/bin/python - <<'EOF'
+import importlib
+import sys
+from importlib.metadata import version
+from pathlib import Path
+# Must import in every case (no private configuration involved).
+core = ["app.config", "app.state", "app.trace", "browser.stagehand_client", "browser.owned_process",
+        "browser.lifecycle", "deep_agents.evidence", "deep_agents.doer", "deep_agents.teacher",
+        "learning.skill_storage.registry", "learning.knowledge", "modules.login.workflow",
+        "stagehand", "mcp", "mcp.server", "langgraph", "deepagents", "langchain_openai", "tiktoken"]
+for name in core:
+    importlib.import_module(name)
+print(f"{len(core)} core modules imported;",
+      {p: version(p) for p in ("stagehand", "langgraph", "deepagents", "openai", "mcp", "python-dotenv", "tzdata")})
+# These load modules/whatsapp/page1.json at import time (modules/whatsapp/contract.py). That file is a
+# private campaign fixture and is not in the image; it has to be supplied before they can import.
+channel = ["app.cli", "app.browser_mcp", "app.browser_mcp_client", "modules.whatsapp.workflow",
+           "modules.sms.workflow", "modules.rcs.workflow", "learning.runner"]
+if Path("modules/whatsapp/page1.json").is_file():
+    for name in channel:
+        importlib.import_module(name)
+    print(f"{len(channel)} channel modules imported")
+else:
+    print(f"BLOCKED: {len(channel)} channel modules need modules/whatsapp/page1.json (private fixture, not in image)")
+EOF
+
+step "3/6 script engine: Playwright Chromium, headed, loopback page, cleanup"
+netcore-xvfb /opt/venv/script/bin/python /opt/netcore/smoke/script_browser_smoke.py
+
+step "4/6 agent engine: Stagehand + Debian Chromium (sandboxed), headed, loopback page, cleanup"
+cd /opt/netcore/agent
+netcore-xvfb /opt/venv/agent/bin/python -m evals.docker_smoke
+
+step "5/6 no browser, Xvfb or Xvnc process left in the container"
+# xvfb-run signals Xvfb on exit without waiting; allow up to 5 s for it to stop (docker-init reaps it).
+i=0
+while [ -n "$(running_browsers)" ] && [ "$i" -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
+left="$(running_browsers)"
+if [ -n "$left" ]; then
+    echo "FAIL: processes remain:"; echo "$left"; exit 1
+fi
+echo "none"
+
+step "6/6 script engine unit tests (browser-free)"
+cd /opt/netcore/script
+/opt/venv/script/bin/python -m unittest discover -s tests
+
+if [ -f /opt/netcore/agent/modules/whatsapp/page1.json ]; then
+    printf '\nSMOKE PASSED\n'
+else
+    printf '\nSMOKE PASSED, except the BLOCKED agent channel-module imports in step 2\n'
+fi

@@ -1,0 +1,20 @@
+# MCP runtime pins for the agent engine, installed with `-c engines/agent/requirements.lock.txt`.
+# Source: Netcore_agent docs/WORKSTATION_MIGRATION.md ("15 existing MCP supplemental pins"),
+# identical to the working Windows .venv. app/browser_mcp.py imports mcp, and the SMS and RCS
+# workflows import app/browser_mcp*. The earlier agent image omitted these pins.
+# pywin32 is Windows-only and is excluded on Linux by its marker.
+mcp==1.30.0
+attrs==26.1.0
+click==8.5.1
+httpx-sse==0.4.3
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+pydantic-settings==2.16.3
+pyjwt==2.15.1
+python-multipart==0.0.34
+pywin32==312; sys_platform == "win32"
+referencing==0.37.0
+rpds-py==2026.9.1
+sse-starlette==3.7.1
+starlette==1.10.0
+uvicorn==0.54.0

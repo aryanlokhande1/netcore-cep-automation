@@ -1,0 +1,4 @@
+#!/bin/sh
+# Viewer display (Phase 2C): run one command on a private Xvnc display exported on a Unix socket.
+# Called by netcore-xvfb when NETCORE_VIEWER is set. See /opt/netcore/viewer/netcore_display.py.
+exec /usr/local/bin/python3 -I /opt/netcore/viewer/netcore_display.py "$@"

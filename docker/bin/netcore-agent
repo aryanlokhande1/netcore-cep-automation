@@ -1,0 +1,7 @@
+#!/bin/sh
+# Agent engine (Netcore_agent @ afe221a), unchanged CLI: netcore-agent <app.cli subcommand> ...
+# Headed Debian Chromium under Xvfb (HEADLESS=false). Settings come from the environment and
+# /opt/netcore/agent/.env, a link to the agent_env secret.
+set -eu
+cd /opt/netcore/agent
+exec netcore-xvfb /opt/venv/agent/bin/python -m app.cli "$@"

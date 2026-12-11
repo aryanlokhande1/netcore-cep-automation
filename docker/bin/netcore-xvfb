@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run one command on its own private virtual display.
+#   NETCORE_VIEWER unset or empty (default, unattended runs): xvfb-run starts a fresh Xvfb server
+#     (auto-selected display number, TCP disabled) and stops it when the command exits, so each
+#     execution has its own display and nothing is left running afterwards.
+#   NETCORE_VIEWER=view|interact (compose.viewer.yaml / compose.explore.yaml only): netcore-display
+#     runs the command on a private TigerVNC display that the host viewer can show (Phase 2C,
+#     docs/BROWSER_VIEWER.md).
+set -eu
+case "${NETCORE_VIEWER:-}" in
+    "") exec xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24 -nolisten tcp" "$@" ;;
+    view|interact) exec netcore-display "$@" ;;
+    *) echo 'netcore: NETCORE_VIEWER must be "view", "interact" or unset' >&2; exit 64 ;;
+esac

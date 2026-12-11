@@ -1,0 +1,12 @@
+# Optional: show the worker's browser, view-only, in the noVNC viewer (docs/BROWSER_VIEWER.md).
+#   sudo env NETCORE_DISPLAY_DIR=/home/programmer1/browser-runtime/netcore-display docker compose --env-file /srv/netcore-private/service.env \
+#     -f compose.service.yaml -f compose.service-viewer.yaml up -d
+services:
+  worker:
+    environment:
+      NETCORE_VIEWER: view
+    volumes:
+      - type: bind
+        source: ${NETCORE_DISPLAY_DIR:?set NETCORE_DISPLAY_DIR to the host display folder (tools/netcore-viewer setup)}
+        target: /run/netcore-display
+        bind: {create_host_path: false, selinux: z}

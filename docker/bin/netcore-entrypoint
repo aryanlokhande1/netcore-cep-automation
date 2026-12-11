@@ -1,0 +1,14 @@
+#!/bin/sh
+# Container entrypoint. Refuses to run as root or with CI set (the agent's browser checks
+# require both), then hands over to the requested command. compose.yaml sets init: true so
+# docker-init (PID 1) reaps orphaned Chromium and Xvfb processes.
+set -eu
+if [ "$(id -u)" = "0" ]; then
+    echo "netcore: refusing to run as root" >&2
+    exit 64
+fi
+if [ -n "${CI:-}" ]; then
+    echo "netcore: unset CI; the agent's browser launch refuses CI environments" >&2
+    exit 64
+fi
+exec "$@"

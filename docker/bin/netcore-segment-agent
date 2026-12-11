@@ -1,0 +1,9 @@
+#!/bin/sh
+# Segment agent: create one Netcore list and fill it by CSV upload, with the Doer, Observer and Teacher
+# (docs/SEGMENT_AGENT.md). Only "run", "read-only" and "reconcile" open a browser.
+set -eu
+cd /opt/netcore/agent
+case "${1:-}" in
+    run|read-only|reconcile) exec netcore-xvfb /opt/venv/agent/bin/python -m app.cli segment "$@" ;;
+    *) exec /opt/venv/agent/bin/python -m app.cli segment "$@" ;;
+esac

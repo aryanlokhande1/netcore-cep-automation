@@ -1,0 +1,26 @@
+{
+  "channel": "sms",
+  "campaign_name": "<campaign name>",
+  "tags": [
+    "<existing tag>"
+  ],
+  "audience": {
+    "type": "Segments/Lists",
+    "include": [
+      "<existing list or segment>"
+    ]
+  },
+  "content": {
+    "sms_channel": "<SMS channel>",
+    "sender_id": "<sender ID>",
+    "custom_domain": "<custom domain URL>",
+    "template_name": "<existing template name>",
+    "template_id": 0
+  },
+  "schedule": {
+    "type": "send_later",
+    "date": "2026-12-31",
+    "time": "16:00",
+    "timezone": "Asia/Kolkata"
+  }
+}

@@ -1,0 +1,60 @@
+#!/usr/bin/python3 -I
+"""Build the consolidated runtime .env from the previous one, without printing any value.
+
+    tools/netcore-runtime-env <old .env> <new file>
+
+Credentials and inference bounds are copied from the old file; Netcore entry points, the model and
+the safety gates are fixed to their reviewed values (live login is always written as false);
+Windows-era browser keys are dropped; segment keys are added. The new file is created with mode
+0600 and must not exist yet. Only key names and set/empty states are printed.
+Standard library only (host Python 3.9).
+"""
+import os, re, sys
+if len(sys.argv) != 3:
+    sys.exit("usage: netcore-runtime-env <old .env> <new file>")
+src, dst = sys.argv[1], sys.argv[2]
+old = {}
+with open(src, encoding="utf-8-sig") as f:
+    for line in f.read().splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=(.*)$", line)
+        if m and not line.lstrip().startswith("#"):
+            old[m.group(1)] = m.group(2).strip()
+# (key, source): "old" = carried from the old file, anything else = fixed value
+SECTIONS = [
+    ("Netcore login and tenant (script and agent)", [
+        ("NETCORE_LOGIN_URL", "https://login.netcoresmartech.com/"),
+        ("NETCORE_EXPECTED_HOST", "tprappin2r.netcoresmartech.com"),
+        ("NETCORE_ACCOUNT_NAME", "old"), ("NETCORE_USERNAME", "old"), ("NETCORE_PASSWORD", "old")]),
+    ("OpenAI (agent only; gpt-6-luna is the only permitted model)", [
+        ("OPENAI_API_KEY", "old"), ("OPENAI_MODEL", "gpt-6-luna")]),
+    ("Browser. Chromium paths and HEADLESS come from the image and compose.yaml.\n"
+     "# NETCORE_CHROMIUM_PATH must stay empty in the container (run.py accepts only a Windows .exe).", [
+        ("NETCORE_CHROMIUM_PATH", "")]),
+    ("Safety gates. Live runs are enabled per run on the command line, never here.", [
+        ("NETCORE_LIVE_LOGIN_ENABLED", "false"), ("NETCORE_MAX_LOGIN_SUBMISSIONS", "1"),
+        ("TEACHER_LIVE_REPLAY_ENABLED", "false"), ("NETCORE_LIVE_COMPARISON_ENABLED", "false"),
+        ("NETCORE_EVIDENCE_FILE", "")]),
+    ("Agent inference bounds (carried from the previous file; unset keys use the agent's defaults)", [
+        (k, "old") for k in ("DOER_MAX_OUTPUT_TOKENS", "LOGIN_MAX_OUTPUT_TOKENS", "TEACHER_MAX_OUTPUT_TOKENS",
+                             "TEACHER_REASONING_EFFORT", "TEACHER_MAX_INPUT_TOKENS", "TEACHER_REQUEST_BUDGET",
+                             "LEARNING_MAX_REQUESTS", "LEARNING_MAX_INPUT_TOKENS", "LEARNING_MAX_OUTPUT_TOKENS")]),
+    ("Segment module (no AWS keys: the EC2 instance role provides credentials)", [
+        ("AWS_DEFAULT_REGION", "ap-south-1"), ("NETCORE_SEGMENT_S3_URI", "")]),
+]
+lines, report = ["# Netcore_service runtime settings (script and agent). Private: never copy, print or commit."], []
+for title, keys in SECTIONS:
+    lines += ["", "# " + title]
+    for key, source in keys:
+        value = old.get(key, "") if source == "old" else source
+        lines.append(f"{key}={value}")
+        origin = "migrated" if source == "old" else ("set" if source else "empty")
+        if source != "old" and key in old and old[key].strip("'\"") != source:
+            origin += " (changed from the old file)"
+        report.append((key, origin, "set" if value else "EMPTY"))
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+    f.write("\n".join(lines) + "\n")
+used = {k for _, keys in SECTIONS for k, _ in keys}
+for key, origin, state in report:
+    print(f"{key:34} {state:6} {origin}")
+print("not migrated:", ", ".join(sorted(set(old) - used)) or "none")

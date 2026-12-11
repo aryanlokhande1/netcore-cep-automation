@@ -1,0 +1,12 @@
+#!/bin/sh
+# Manual exploratory browser with sanitized evidence capture (Phase 2C, docs/BROWSER_VIEWER.md).
+# Same browser as the script engine (Playwright Chromium, fresh temporary profile). It needs the
+# viewer: on the unattended Xvfb display nobody could see or use it.
+set -eu
+case "${NETCORE_VIEWER:-}" in
+    view|interact) ;;
+    *) echo "netcore-explore: needs the viewer (run the explore service of compose.explore.yaml)" >&2; exit 64 ;;
+esac
+unset DEBUG PWDEBUG DEBUG_FILE
+cd /opt/netcore/viewer
+exec netcore-xvfb /opt/venv/script/bin/python -I /opt/netcore/viewer/explore.py "$@"

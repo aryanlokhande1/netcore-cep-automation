@@ -1,0 +1,8 @@
+#!/bin/sh
+# Deterministic engine (Scripts_automation @ 4ee7908), unchanged CLI:
+#   netcore-script --payload /run/netcore/payload.json [--stop-after ...] [--validate-only]
+# run.py launches headed Chromium (headless=False is fixed in netcore.py), so it runs under Xvfb.
+# Settings come only from /opt/netcore/script/.env, a link to the script_env secret.
+set -eu
+cd /opt/netcore/script
+exec netcore-xvfb /opt/venv/script/bin/python run.py "$@"

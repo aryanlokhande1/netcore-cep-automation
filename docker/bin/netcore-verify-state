@@ -1,0 +1,5 @@
+#!/bin/sh
+# Verify the provisioned private state and fixtures with the agent's own loaders (read-only).
+set -eu
+cd /opt/netcore/agent
+exec /opt/venv/agent/bin/python -B /opt/netcore/tools/verify_private_state.py "$@"

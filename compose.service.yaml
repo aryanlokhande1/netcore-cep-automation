@@ -1,0 +1,84 @@
+# Production: the automation API (docs/API.md). Stands alone; do not combine it with compose.yaml.
+#   sudo docker compose --env-file /srv/netcore-private/service.env -f compose.service.yaml up -d
+# --env-file holds the settings below, so every command uses the same ones; it also keeps Compose from reading a .env
+# file in this folder. A variable set in the shell would override it: do not set them there.
+#
+#   NETCORE_SEGMENT_S3_PREFIXES required: comma-separated s3://bucket/... prefixes that requests may name
+#   NETCORE_EXECUTION           validate (default): only check payloads. live: run jobs against Netcore.
+#   NETCORE_API_PORT            port on 127.0.0.1 (default 8090)
+#   NETCORE_PRIVATE_DIR         folder with .env and api-key (default /srv/netcore-private)
+#   NETCORE_MAX_BROWSER_ATTEMPTS        browsers one campaign run may start, 1 to 3 (default 3)
+#   NETCORE_MAX_CREDENTIAL_SUBMISSIONS  sign-ins one campaign run may submit, 1 to 3 (default 1)
+#   NETCORE_SERVICE_IMAGE       image (default netcore-service:api)
+name: netcore-api
+
+x-service: &service
+  image: ${NETCORE_SERVICE_IMAGE:-netcore-service:api}
+  platform: linux/amd64
+  init: true
+  user: "10001:10001"
+  restart: unless-stopped
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+x-environment: &environment
+  CI: ""
+  NETCORE_EXECUTION: ${NETCORE_EXECUTION:-validate}
+  NETCORE_SEGMENT_S3_PREFIXES: ${NETCORE_SEGMENT_S3_PREFIXES:?use --env-file /srv/netcore-private/service.env}
+  NETCORE_MAX_BROWSER_ATTEMPTS: ${NETCORE_MAX_BROWSER_ATTEMPTS:-3}
+  NETCORE_MAX_CREDENTIAL_SUBMISSIONS: ${NETCORE_MAX_CREDENTIAL_SUBMISSIONS:-1}
+
+services:
+  # Accepts requests. It has no Netcore credentials and starts no browser.
+  api:
+    <<: *service
+    command: [api]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    environment: *environment
+    ports: ["127.0.0.1:${NETCORE_API_PORT:-8090}:8080"]
+    secrets: [api_key]
+    volumes: ["data:/var/lib/netcore-service"]
+    networks: [api]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+
+  # Runs the jobs, one at a time. No open port. Same browser security settings as the verified segment run.
+  worker:
+    <<: *service
+    command: [worker]
+    cap_add: [SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp/chromium-seccomp.json
+    shm_size: 256m
+    tmpfs: ["/tmp:mode=1777"]           # browser profiles and the downloaded CSV, in memory
+    mem_limit: 4g
+    stop_grace_period: 90s              # a running engine gets 45 seconds to record what it did
+    environment: *environment
+    secrets: [script_env]
+    volumes:
+      - data:/var/lib/netcore-service
+      - script-runs:/opt/netcore/script/runs
+    networks: [worker]
+
+networks:
+  api:
+  worker:
+
+volumes:
+  data:                                 # job store and job folders: never delete
+  script-runs:
+
+secrets:
+  script_env:
+    file: ${NETCORE_PRIVATE_DIR:-/srv/netcore-private}/.env
+  api_key:
+    file: ${NETCORE_PRIVATE_DIR:-/srv/netcore-private}/api-key

@@ -1,0 +1,51 @@
+# Phase 2C manual exploratory browser (docs/BROWSER_VIEWER.md). Standalone: no secrets, no engine
+# volumes. Same user, capabilities, seccomp profile and tmpfs layout as the engine services.
+#
+#   sudo env NETCORE_DISPLAY_DIR=/home/programmer1/browser-runtime/netcore-display \
+#     NETCORE_EXPLORE_DIR=/home/programmer1/netcore-explore \
+#     docker compose -f compose.explore.yaml run --rm explore --url https://login.netcoresmartech.com
+#
+# Both folders are prepared on the host by tools/netcore-viewer setup.
+name: netcore-service
+
+services:
+  explore:
+    image: netcore-service:phase2c-candidate
+    platform: linux/amd64
+    init: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp/chromium-seccomp.json
+    shm_size: 256m
+    tmpfs:
+      - /opt/netcore/agent/profiles:uid=10001,gid=10001,mode=0700
+      - /tmp:mode=1777
+    environment:
+      CI: ""
+      HEADLESS: "false"
+      NETCORE_VIEWER: ${NETCORE_EXPLORE_VIEWER:-interact}
+    volumes:
+      - type: bind
+        source: ${NETCORE_DISPLAY_DIR:?set NETCORE_DISPLAY_DIR to the host display folder (tools/netcore-viewer setup)}
+        target: /run/netcore-display
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${NETCORE_EXPLORE_DIR:?set NETCORE_EXPLORE_DIR to the host explore folder (tools/netcore-viewer setup)}/inputs
+        target: /run/netcore-explore/inputs
+        read_only: true
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${NETCORE_EXPLORE_DIR}/captures
+        target: /run/netcore-explore/captures
+        bind: {create_host_path: false, selinux: z}
+    networks: [explore]
+    stdin_open: true
+    tty: true
+    entrypoint: ["netcore-entrypoint", "netcore-explore"]
+
+networks:
+  explore:
+    name: netcore-explore   # private bridge network, no published ports; created on first use

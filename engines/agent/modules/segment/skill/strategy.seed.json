@@ -1,0 +1,527 @@
+{
+ "document": {
+  "stage_notes": {
+   "setup": [
+    {
+     "text": "The lists page opens with the search box hidden behind a search icon; pressing Enter in the box runs the search and the table reloads.",
+     "evidence_refs": []
+    },
+    {
+     "text": "On the CREATE route, the search must show that the approved name is unused before the create form is opened.",
+     "evidence_refs": []
+    },
+    {
+     "text": "On the CONTINUE route, search by the List ID in the current state; only the row with that List ID belongs to this job.",
+     "evidence_refs": []
+    }
+   ],
+   "audience": [
+    {
+     "text": "Identified and Bulk upload are usually selected already when the drawer opens; read the page before clicking.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Choosing the file sends it to Netcore at once. Only upload_segment_csv may do it.",
+     "evidence_refs": []
+    }
+   ],
+   "content": [
+    {
+     "text": "The upload page keeps the file, the Fix typos switch and the selected lists on one page; the mapping follows on the next tab.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Netcore fills in the mapping shortly after its tab opens; wait and read it again before judging it.",
+     "evidence_refs": []
+    }
+   ],
+   "schedule": [
+    {
+     "text": "After the submit, the Status tab says that the upload request was successful and shows an upload request id.",
+     "evidence_refs": []
+    }
+   ],
+   "preview": [
+    {
+     "text": "The final check looks the list up on the lists page. Read only.",
+     "evidence_refs": []
+    }
+   ]
+  },
+  "field_guidance": [
+   {
+    "field": "list_search",
+    "notes": [
+     {
+      "text": "Verified only after the table has reloaded for the approved text and settled; observe again rather than typing again.",
+      "evidence_refs": []
+     }
+    ]
+   },
+   {
+    "field": "add_contacts",
+    "notes": [
+     {
+      "text": "The actions button shows when the pointer is over the list's row; hover first, then click.",
+      "evidence_refs": []
+     }
+    ]
+   },
+   {
+    "field": "fix_typos",
+    "notes": [
+     {
+      "text": "A click toggles the switch, so click only when it differs from the approved state.",
+      "evidence_refs": []
+     }
+    ]
+   }
+  ],
+  "expected_observations": [
+   {
+    "text": "After the create form is saved, the Add contacts drawer opens for the new list.",
+    "evidence_refs": []
+   },
+   {
+    "text": "The upload page's address names the list it will fill; the tools compare it with the job's list.",
+    "evidence_refs": []
+   }
+  ],
+  "procedures": [
+   {
+    "id": "search-the-list",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "list_search",
+    "when": "The lists page is open and the search has not been verified.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "Find the list search icon or, if it is open, the search box."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "With the search box closed, click the search icon."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Fill the search box with the approved search text."
+     },
+     {
+      "tool": "browser_key",
+      "instruction": "Press Enter in the search box."
+     },
+     {
+      "tool": "observe_segment",
+      "instruction": "Read the page until the table has settled."
+     }
+    ],
+    "verify": "The Observer reports list_search verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "replace-search-text",
+    "kind": "recovery",
+    "stage": "setup",
+    "field": "list_search",
+    "when": "The search box holds other text, or the table did not reload.",
+    "steps": [
+     {
+      "tool": "browser_type",
+      "instruction": "Fill the search box again with the approved search text."
+     },
+     {
+      "tool": "browser_key",
+      "instruction": "Press Enter in the search box."
+     },
+     {
+      "tool": "browser_wait",
+      "instruction": "Wait for the table to settle."
+     }
+    ],
+    "verify": "The Observer reports list_search verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "open-create-form",
+    "kind": "primary",
+    "stage": "setup",
+    "field": null,
+    "when": "CREATE route, list_search is verified and the create form is closed.",
+    "steps": [
+     {
+      "tool": "advance_segment",
+      "instruction": "Open the create form."
+     }
+    ],
+    "verify": "The state says the create form is open.",
+    "evidence_refs": []
+   },
+   {
+    "id": "enter-list-name",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "list_name",
+    "when": "The create form is open.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "Find the list name input in the create form."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Fill it with the approved list name."
+     }
+    ],
+    "verify": "The Observer reports list_name verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "enter-list-description",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "list_description",
+    "when": "The create form is open and the task has a description.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "Find the description input in the create form."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Fill it with the approved description."
+     }
+    ],
+    "verify": "The Observer reports list_description verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "create-the-list",
+    "kind": "primary",
+    "stage": "setup",
+    "field": null,
+    "when": "CREATE route and every Setup field is verified.",
+    "steps": [
+     {
+      "tool": "create_segment_list",
+      "instruction": "Save the create form once."
+     }
+    ],
+    "verify": "The result is ok and the Add contacts drawer is open.",
+    "evidence_refs": []
+   },
+   {
+    "id": "open-add-contacts",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "add_contacts",
+    "when": "CONTINUE route and the job's own row is shown.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "Find the actions button of the job's own row."
+     },
+     {
+      "tool": "browser_hover",
+      "instruction": "Hover the actions button so that it shows."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the actions button."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click Add contacts in the open menu."
+     }
+    ],
+    "verify": "The Observer reports add_contacts verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "reopen-actions-menu",
+    "kind": "recovery",
+    "stage": "setup",
+    "field": "add_contacts",
+    "when": "The menu closed, or a different menu is open.",
+    "steps": [
+     {
+      "tool": "browser_key",
+      "instruction": "Press Escape to close any open menu."
+     },
+     {
+      "tool": "browser_hover",
+      "instruction": "Hover the actions button again."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click it, observe the menu, then click Add contacts."
+     }
+    ],
+    "verify": "The Observer reports add_contacts verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "enter-audience",
+    "kind": "primary",
+    "stage": "setup",
+    "field": null,
+    "when": "CONTINUE route and every Setup field is verified.",
+    "steps": [
+     {
+      "tool": "advance_segment",
+      "instruction": "Go on to Audience."
+     }
+    ],
+    "verify": "The state says the stage is audience.",
+    "evidence_refs": []
+   },
+   {
+    "id": "choose-identified",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "contact_type",
+    "when": "The drawer is open and Identified is not selected.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "Click the Identified choice."
+     }
+    ],
+    "verify": "The Observer reports contact_type verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "choose-bulk-upload",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "upload_method",
+    "when": "The drawer is open, Identified is selected and Bulk upload is not.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "Click the Bulk upload choice."
+     }
+    ],
+    "verify": "The Observer reports upload_method verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "open-upload-page",
+    "kind": "primary",
+    "stage": "audience",
+    "field": null,
+    "when": "Identified and Bulk upload are verified and the drawer is open.",
+    "steps": [
+     {
+      "tool": "advance_segment",
+      "instruction": "Confirm the drawer and wait for the upload page."
+     }
+    ],
+    "verify": "The state says the upload page is open.",
+    "evidence_refs": []
+   },
+   {
+    "id": "give-the-file",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "csv_file",
+    "when": "The upload page is open and shows no file.",
+    "steps": [
+     {
+      "tool": "upload_segment_csv",
+      "instruction": "Give the file to the page once."
+     }
+    ],
+    "verify": "The result is ok and csv_file is verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "set-fix-typos",
+    "kind": "primary",
+    "stage": "content",
+    "field": "fix_typos",
+    "when": "The Fix typos switch differs from the approved state.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "Find the Fix typos switch."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the switch once."
+     }
+    ],
+    "verify": "The Observer reports fix_typos verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "save-the-options",
+    "kind": "primary",
+    "stage": "content",
+    "field": null,
+    "when": "Fix typos and the selected list are verified and the mapping is not open.",
+    "steps": [
+     {
+      "tool": "save_upload_options",
+      "instruction": "Press NEXT STEP once."
+     }
+    ],
+    "verify": "The state says the mapping is open.",
+    "evidence_refs": []
+   },
+   {
+    "id": "read-the-mapping",
+    "kind": "observation",
+    "stage": "content",
+    "field": "attribute_mapping",
+    "when": "The mapping tab is open.",
+    "steps": [
+     {
+      "tool": "browser_wait",
+      "instruction": "Wait for the mapping to be filled in."
+     },
+     {
+      "tool": "observe_segment",
+      "instruction": "Read the mapping."
+     }
+    ],
+    "verify": "The Observer reports attribute_mapping verified.",
+    "evidence_refs": []
+   },
+   {
+    "id": "submit-the-upload",
+    "kind": "primary",
+    "stage": "content",
+    "field": null,
+    "when": "Every Content field is verified.",
+    "steps": [
+     {
+      "tool": "submit_segment_upload",
+      "instruction": "Submit the upload once."
+     }
+    ],
+    "verify": "The result is ok and the stage is schedule.",
+    "evidence_refs": []
+   },
+   {
+    "id": "finish",
+    "kind": "primary",
+    "stage": "schedule",
+    "field": null,
+    "when": "The upload request is verified.",
+    "steps": [
+     {
+      "tool": "advance_segment",
+      "instruction": "Press DONE and look the list up again."
+     }
+    ],
+    "verify": "The goal is reached.",
+    "evidence_refs": []
+   }
+  ],
+  "recovery": [
+   {
+    "text": "When a control cannot be found, scroll its own panel and observe again before trying another control.",
+    "evidence_refs": []
+   },
+   {
+    "text": "When a click is reported covered, close the overlay on top with Escape or its own close control, then observe again.",
+    "evidence_refs": []
+   }
+  ],
+  "dos": [
+   {
+    "text": "Do read the current state before every action: it names the smallest next step.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Do wait and observe again after a search, a menu or a tab change; these pages load in steps.",
+    "evidence_refs": []
+   }
+  ],
+  "donts": [
+   {
+    "text": "Don't use Edit, Move, Refresh, Download or Delete on any list.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Don't change the mapping, its default values or the selected lists.",
+    "evidence_refs": []
+   }
+  ]
+ },
+ "procedure_status": {
+  "search-the-list": {
+   "status": "untested",
+   "evidence": []
+  },
+  "replace-search-text": {
+   "status": "untested",
+   "evidence": []
+  },
+  "open-create-form": {
+   "status": "untested",
+   "evidence": []
+  },
+  "enter-list-name": {
+   "status": "untested",
+   "evidence": []
+  },
+  "enter-list-description": {
+   "status": "untested",
+   "evidence": []
+  },
+  "create-the-list": {
+   "status": "untested",
+   "evidence": []
+  },
+  "open-add-contacts": {
+   "status": "untested",
+   "evidence": []
+  },
+  "reopen-actions-menu": {
+   "status": "untested",
+   "evidence": []
+  },
+  "enter-audience": {
+   "status": "untested",
+   "evidence": []
+  },
+  "choose-identified": {
+   "status": "untested",
+   "evidence": []
+  },
+  "choose-bulk-upload": {
+   "status": "untested",
+   "evidence": []
+  },
+  "open-upload-page": {
+   "status": "untested",
+   "evidence": []
+  },
+  "give-the-file": {
+   "status": "untested",
+   "evidence": []
+  },
+  "set-fix-typos": {
+   "status": "untested",
+   "evidence": []
+  },
+  "save-the-options": {
+   "status": "untested",
+   "evidence": []
+  },
+  "read-the-mapping": {
+   "status": "untested",
+   "evidence": []
+  },
+  "submit-the-upload": {
+   "status": "untested",
+   "evidence": []
+  },
+  "finish": {
+   "status": "untested",
+   "evidence": []
+  }
+ }
+}

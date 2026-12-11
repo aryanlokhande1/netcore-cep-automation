@@ -1,0 +1,21 @@
+# Segment agent overlay (docs/SEGMENT_AGENT.md), used with compose.yaml and compose.private.yaml, and with
+# compose.runtime.yaml for real settings. It selects the image and adds two folders; nothing else changes.
+# NETCORE_IMAGE=netcore-service:segment-candidate runs the same command on the image without the agent.
+x-image: &image ${NETCORE_IMAGE:-netcore-service:segment-agent-candidate}
+
+services:
+  engines:
+    image: *image
+    environment:
+      NETCORE_VIEWER: ${NETCORE_VIEWER-view}     # empty for an unattended run
+    volumes:
+      - type: bind
+        source: ${NETCORE_DISPLAY_DIR:?set NETCORE_DISPLAY_DIR to the host display folder (tools/netcore-viewer setup)}
+        target: /run/netcore-display
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${NETCORE_SEGMENT_DIR:?set NETCORE_SEGMENT_DIR to the folder with payload.json}
+        target: /run/netcore/segment
+        bind: {create_host_path: false, selinux: z}
+  offline:
+    image: *image

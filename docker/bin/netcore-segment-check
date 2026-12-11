@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fetch the configured segment CSV from S3 into a private temporary directory, validate it and
+# delete it. Read-only towards S3; nothing is created in Netcore (docs/SEGMENT_MODULE.md).
+exec /opt/venv/script/bin/python -I /opt/netcore/segment/check_input.py "$@"

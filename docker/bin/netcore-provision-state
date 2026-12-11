@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copy the agent's allowlisted private state from a read-only source mount into the volumes.
+# Usage (see docs/PRIVATE_PROVISIONING.md): netcore-provision-state --expect-tree <digest>
+set -eu
+[ -d /source ] || { echo "mount the source agent checkout read-only at /source" >&2; exit 2; }
+# Never probe by writing: check the mount options instead.
+awk '$2 == "/source" { split($4, o, ","); if (o[1] == "ro") ok = 1 } END { exit !ok }' /proc/mounts     || { echo "refusing: /source is not mounted read-only" >&2; exit 2; }
+exec /opt/venv/agent/bin/python -B /opt/netcore/tools/provision_state.py "$@"

@@ -1,0 +1,248 @@
+#!/usr/bin/python3 -I
+"""Host side of the container browser viewer (Phase 2C, docs/BROWSER_VIEWER.md). Run as programmer1;
+no sudo. Python 3.9 standard library only.
+
+    tools/netcore-viewer setup    create the folders and their permissions (idempotent)
+    tools/netcore-viewer start    start the websockify + noVNC gateway on a private Unix socket
+    tools/netcore-viewer status   gateway and session state; tests real access to the VNC socket
+    tools/netcore-viewer check    like status, but exits 1 unless a session is active and reachable
+    tools/netcore-viewer stop     stop the gateway
+
+Folders (the home folder is private, so nothing below it is reachable by other host accounts):
+  ~/browser-runtime/netcore-display   mounted into the container. ACL: the container user (10001) may
+                                      create its VNC socket and lock here; default ACLs give this
+                                      user read/write on what it creates (the socket is 0660).
+  ~/browser-runtime/netcore-viewer    gateway socket (novnc.sock, 0600), pid file and log. Not
+                                      mounted anywhere: the container cannot modify it.
+  ~/netcore-explore/inputs            files for the exploratory browser (read-only in the container)
+  ~/netcore-explore/captures          exploratory evidence written by the container
+The existing ~/browser-runtime/noVNC and viewer-venv are used read-only; nothing else there is touched.
+"""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONTAINER_UID = 10001
+HOME = Path.home()
+RUNTIME = HOME / "browser-runtime"
+DISPLAY_DIR = RUNTIME / "netcore-display"
+GATEWAY_DIR = RUNTIME / "netcore-viewer"
+EXPLORE_DIR = HOME / "netcore-explore"
+NOVNC = RUNTIME / "noVNC"
+WEBSOCKIFY = RUNTIME / "viewer-venv" / "bin" / "websockify"
+VNC_SOCKET = DISPLAY_DIR / "vnc.sock"
+LOCK_FILE = DISPLAY_DIR / "session.lock"
+GATEWAY_SOCKET = GATEWAY_DIR / "novnc.sock"
+PID_FILE = GATEWAY_DIR / "websockify.pid"
+LOG_FILE = GATEWAY_DIR / "websockify.log"
+VIEWER_URL = "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000"
+
+
+class ViewerError(Exception):
+    pass
+
+
+def setfacl(*args: str) -> None:
+    done = subprocess.run(["setfacl", *args], capture_output=True, text=True)
+    if done.returncode:
+        raise ViewerError(f"setfacl {' '.join(args)} failed: {done.stderr.strip()}")
+
+
+def private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.getuid():
+        raise ViewerError(f"{path} must be a folder owned by you")
+    path.chmod(0o700)
+
+
+def shared_dir(path: Path, container: str) -> None:
+    """Private folder plus ACL entries: the container user gets `container`; this user keeps full
+    access to everything created inside (default ACL; the effective rights follow the files' modes)."""
+    private_dir(path)
+    me = os.getuid()
+    setfacl("-b", str(path))
+    setfacl("-m", f"u:{CONTAINER_UID}:{container},m::rwx", str(path))
+    setfacl("-d", "-m", f"u::rwx,g::---,o::---,u:{me}:rwx,u:{CONTAINER_UID}:{container},m::rwx", str(path))
+
+
+def selinux_label(path: Path) -> str:
+    try:
+        return os.getxattr(path, "security.selinux").rstrip(b"\0").decode()
+    except OSError:
+        return "none"
+
+
+def setup(_args) -> int:
+    for required in (NOVNC / "vnc.html", WEBSOCKIFY):
+        if not required.exists():
+            raise ViewerError(f"{required} is missing (existing noVNC installation expected)")
+    shared_dir(DISPLAY_DIR, "rwx")
+    private_dir(GATEWAY_DIR)
+    setfacl("-b", str(GATEWAY_DIR))
+    private_dir(EXPLORE_DIR)
+    shared_dir(EXPLORE_DIR / "inputs", "r-x")
+    shared_dir(EXPLORE_DIR / "captures", "rwx")
+    for path in (DISPLAY_DIR, GATEWAY_DIR, EXPLORE_DIR / "inputs", EXPLORE_DIR / "captures"):
+        acl = subprocess.run(["getfacl", "-cp", str(path)], capture_output=True, text=True).stdout.split()
+        print(f"{path}\n  mode {oct(stat.S_IMODE(path.stat().st_mode))}, SELinux {selinux_label(path)}\n"
+              f"  ACL {' '.join(acl)}")
+    print(f"\nexport NETCORE_DISPLAY_DIR={DISPLAY_DIR} NETCORE_EXPLORE_DIR={EXPLORE_DIR}")
+    return 0
+
+
+def read_pid():
+    try:
+        pid = int(PID_FILE.read_text())
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    return pid if b"websockify" in cmdline and str(GATEWAY_SOCKET).encode() in cmdline else None
+
+
+def http_check() -> int:
+    connection = http.client.HTTPConnection("localhost", timeout=5)
+    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.sock.settimeout(5)
+    connection.sock.connect(str(GATEWAY_SOCKET))
+    connection.request("GET", "/vnc.html")
+    status = connection.getresponse().status
+    connection.close()
+    return status
+
+
+def start(_args) -> int:
+    if not (DISPLAY_DIR.is_dir() and GATEWAY_DIR.is_dir()):
+        raise ViewerError("run tools/netcore-viewer setup first")
+    if read_pid():
+        print("Gateway already running.")
+        return status(_args)
+    if GATEWAY_SOCKET.exists() or GATEWAY_SOCKET.is_symlink():
+        GATEWAY_SOCKET.unlink()
+    log = LOG_FILE.open("ab")
+    process = subprocess.Popen(
+        [str(WEBSOCKIFY), f"--unix-listen={GATEWAY_SOCKET}", "--unix-listen-mode=0600",
+         f"--unix-target={VNC_SOCKET}", f"--web={NOVNC}"],
+        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+    PID_FILE.write_text(str(process.pid))
+    deadline = time.monotonic() + 10
+    while not GATEWAY_SOCKET.is_socket():
+        if process.poll() is not None or time.monotonic() > deadline:
+            raise ViewerError(f"websockify did not start; see {LOG_FILE}")
+        time.sleep(0.1)
+    print(f"Gateway started (pid {process.pid}).")
+    return status(_args)
+
+
+def stop(_args) -> int:
+    pid = read_pid()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    for path in (GATEWAY_SOCKET, PID_FILE):
+        if path.exists() or path.is_symlink():
+            path.unlink()
+    print("Gateway stopped." if pid else "Gateway was not running.")
+    return 0
+
+
+def session_state() -> dict:
+    """Is a container session active (its lock held), and can this user really use its socket?"""
+    state = {"active": False, "mode": None, "socket": "absent", "reachable": False}
+    try:
+        with LOCK_FILE.open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            except BlockingIOError:
+                state["active"] = True
+                try:
+                    state["mode"] = json.loads(lock.read() or "{}").get("mode")
+                except ValueError:
+                    pass
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        state["active"] = None
+    try:
+        st = os.lstat(VNC_SOCKET)
+    except FileNotFoundError:
+        return state
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+        state["socket"] = "not a socket (refused)"
+        return state
+    state["socket"] = f"uid {st.st_uid}, mode {oct(stat.S_IMODE(st.st_mode))}, SELinux {selinux_label(VNC_SOCKET)}"
+    if st.st_uid != CONTAINER_UID:
+        state["socket"] += " (unexpected owner)"
+        return state
+    try:   # a real client connection as this user: read the RFB greeting, then close
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(str(VNC_SOCKET))
+            greeting = client.recv(12)
+        state["reachable"] = greeting.startswith(b"RFB 003.")
+        state["greeting"] = greeting.decode(errors="replace").strip()
+    except PermissionError:
+        state["error"] = "permission denied (check the folder ACL: tools/netcore-viewer setup)"
+    except ConnectionRefusedError:
+        state["error"] = "connection refused (socket left by an ended session; the next session replaces it)"
+    except OSError as exc:
+        state["error"] = type(exc).__name__
+    return state
+
+
+def status(args) -> int:
+    pid = read_pid()
+    ok_gateway = False
+    if pid and GATEWAY_SOCKET.is_socket():
+        st = os.lstat(GATEWAY_SOCKET)
+        try:
+            code = http_check()
+        except OSError as exc:
+            code = type(exc).__name__
+        ok_gateway = code == 200 and stat.S_IMODE(st.st_mode) == 0o600 and st.st_uid == os.getuid()
+        print(f"gateway: running (pid {pid}); {GATEWAY_SOCKET} mode {oct(stat.S_IMODE(st.st_mode))}; "
+              f"noVNC page HTTP {code}")
+    else:
+        print("gateway: not running (tools/netcore-viewer start)")
+    session = session_state()
+    active = {True: f"active ({session['mode']})", False: "none", None: "unknown (lock unreadable)"}[session["active"]]
+    print(f"session: {active}; VNC socket: {session['socket']}"
+          + (f"; reachable by {os.environ.get('USER', 'this user')} ({session['greeting']})" if session["reachable"] else "")
+          + (f"; {session['error']}" if "error" in session else ""))
+    print(f"laptop: ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:6080:{GATEWAY_SOCKET} "
+          "bfsi-prd-campaign-manager-al2023\n        then open " + VIEWER_URL)
+    if getattr(args, "require_session", False):
+        return 0 if ok_gateway and session["active"] and session["reachable"] else 1
+    return 0 if (ok_gateway or not pid) else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, handler in (("setup", setup), ("start", start), ("stop", stop), ("status", status), ("check", status)):
+        command = commands.add_parser(name)
+        command.set_defaults(handler=handler, require_session=name == "check")
+    args = parser.parse_args()
+    try:
+        return args.handler(args)
+    except ViewerError as exc:
+        print(f"netcore-viewer: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

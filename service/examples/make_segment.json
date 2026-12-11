@@ -1,0 +1,24 @@
+{
+  "operation": "create_list_bulk_upload",
+  "list_name": "<new list name>",
+  "list_description": "",
+  "s3_uri": "s3://<bucket>/<key>.csv",
+  "audience_type": "identified",
+  "upload_method": "bulk_upload",
+  "fix_typos": true,
+  "columns": [
+    "CUSTID",
+    "EMAIL",
+    "MOBILE",
+    "FIRSTNAME"
+  ],
+  "attribute_mapping": {
+    "CUSTID": "<attribute shown for CUSTID>",
+    "EMAIL": "<attribute shown for EMAIL>",
+    "MOBILE": "<attribute shown for MOBILE>",
+    "FIRSTNAME": "<attribute shown for FIRSTNAME>"
+  },
+  "default_values": {
+    "FIRSTNAME": "<default value shown for FIRSTNAME>"
+  }
+}

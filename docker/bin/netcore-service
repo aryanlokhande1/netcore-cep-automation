@@ -1,0 +1,5 @@
+#!/bin/sh
+# Automation API (docs/API.md): netcore-service api | worker | admin ...
+set -eu
+cd /opt/netcore
+exec /opt/venv/service/bin/python -m service "$@"

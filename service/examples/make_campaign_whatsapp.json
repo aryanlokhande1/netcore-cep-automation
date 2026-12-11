@@ -1,0 +1,17 @@
+{
+  "channel": "whatsapp",
+  "campaign_name": "<approved campaign name>",
+  "waba": "<WhatsApp business account exactly as listed in the dropdown>",
+  "business_number": "<business number exactly as listed in the dropdown>",
+  "tags": ["<existing tag>"],
+  "google_analytics_tracking": false,
+  "audience": {
+    "type": "Lists/Segments",
+    "include": ["<existing list or segment>"],
+    "exclude_enabled": true,
+    "exclude": ["<existing list or segment>"]
+  },
+  "content": {"template_name": "<approved template name>"},
+  "schedule": {"type": "send_later", "date": "2026-12-31", "time": "16:00", "timezone": "Asia/Kolkata"},
+  "delivery_controls": {"frequency_cap_enabled": true, "contact_limit_enabled": false}
+}

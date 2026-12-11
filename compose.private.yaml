@@ -1,0 +1,27 @@
+# Private runtime fixtures, mounted read-only at run time and never built into the image.
+# NETCORE_PRIVATE_DIR is a restricted folder outside the project (see docs/PRIVATE_PROVISIONING.md):
+#   $env:NETCORE_PRIVATE_DIR = "$env:LOCALAPPDATA\NetcoreService\private"
+#   docker compose -f compose.yaml -f compose.private.yaml run --rm offline netcore-smoke
+x-private-mounts: &private-mounts
+  - type: bind
+    source: ${NETCORE_PRIVATE_DIR:?set NETCORE_PRIVATE_DIR to the private provisioning folder}/fixtures/whatsapp-page1.json
+    target: /opt/netcore/agent/modules/whatsapp/page1.json
+    read_only: true
+  - type: bind
+    source: ${NETCORE_PRIVATE_DIR}/fixtures/rcs-payload.json
+    target: /opt/netcore/agent/modules/rcs/payload.json
+    read_only: true
+  - type: bind
+    source: ${NETCORE_PRIVATE_DIR}/fixtures/sms-payload.json
+    target: /opt/netcore/agent/modules/sms/payload.json
+    read_only: true
+  - type: bind
+    source: ${NETCORE_PRIVATE_DIR}/expected-state.json
+    target: /run/netcore-private/expected-state.json
+    read_only: true
+
+services:
+  engines:
+    volumes: *private-mounts
+  offline:
+    volumes: *private-mounts

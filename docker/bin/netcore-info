@@ -1,0 +1,8 @@
+#!/bin/sh
+# Default command: print the runtime versions without starting a browser or reading secrets.
+set -eu
+echo "script venv: $(/opt/venv/script/bin/python --version 2>&1), playwright $(/opt/venv/script/bin/python -c 'from importlib.metadata import version; print(version("playwright"))')"
+echo "agent venv:  $(/opt/venv/agent/bin/python --version 2>&1), stagehand $(/opt/venv/agent/bin/python -c 'from importlib.metadata import version; print(version("stagehand"))')"
+echo "agent browser: $(/usr/bin/chromium --version 2>/dev/null)"
+echo "script browser: $(ls -d "${PLAYWRIGHT_BROWSERS_PATH}"/chromium-* 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
+echo "Commands: netcore-script <run.py args> | netcore-agent <app.cli args> | netcore-smoke"

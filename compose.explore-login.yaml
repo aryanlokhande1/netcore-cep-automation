@@ -1,0 +1,12 @@
+# Authenticated exploration (docs/BROWSER_VIEWER.md): overlay for compose.explore.yaml. Adds the
+# private runtime settings, read-only, where the script engine already looks for them, and the
+# working copy of viewer/ (no image rebuild needed). Use it only with: explore --login
+secrets:
+  script_env:
+    file: ${NETCORE_PRIVATE_DIR:?set NETCORE_PRIVATE_DIR to the private provisioning folder}/.env
+
+services:
+  explore:
+    secrets: [script_env]
+    volumes:
+      - ./viewer:/opt/netcore/viewer:ro
