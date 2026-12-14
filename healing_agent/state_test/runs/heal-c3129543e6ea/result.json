@@ -1,0 +1,142 @@
+{
+  "schema": "netcore.script.result",
+  "schema_version": 1,
+  "engine": {
+    "name": "script",
+    "derived_from": "Scripts_automation@4ee7908",
+    "source_sha256": "5dd9d515fd10ab78f115bada1eb62bcdce6f406dad076020300b8881b3fcf06d",
+    "files": {
+      "run.py": "09d012c193e47308e00de4f5f3c428eeb3b197b4663b01f30366096ba72e0122",
+      "netcore.py": "ac335441a6393729c626544539d0c858419294b03d0c8039ecd5926e5cd37157",
+      "campaign.py": "14d3ffe15872a5afaf38842ca3a751e01c1b318ecf9e2d6ee709c1021c088fb2",
+      "result.py": "dd46de618615fccb69d1101a9cec11b8eec76e273f3ff6600516086310b49148",
+      "requirements.txt": "dbcafbd667df50c0db9d24db492099251e06d0d41a6b01bede9ab6e756260f74"
+    }
+  },
+  "run": {
+    "mode": "configure",
+    "stop_after": "preview",
+    "entry": "direct",
+    "started_at": "2026-12-14T07:14:15.817+00:00",
+    "finished_at": "2026-12-14T07:15:08.729+00:00"
+  },
+  "status": "verified",
+  "exit_code": 0,
+  "channel": "rcs",
+  "payload_sha256": "e7110043b282a20096b87dadcb4f816cb88f19c66697c4afc3867d7bd3e68e61",
+  "campaign": {
+    "id": "19599",
+    "verification": "verified",
+    "observed_id": null,
+    "name_matched_at_preview": true,
+    "sources": {
+      "after_first_save": {
+        "status": "not_exposed",
+        "id": null,
+        "query_keys": []
+      },
+      "preview_route": {
+        "status": "observed",
+        "id": "19599",
+        "query_keys": [
+          "channel",
+          "id"
+        ]
+      },
+      "preview_row": {
+        "status": "observed",
+        "id": "19599"
+      }
+    }
+  },
+  "draft": {
+    "state": "saved",
+    "unverified_server_writes": 0,
+    "server_writes": [
+      {
+        "op": "setup.next_step",
+        "action": "next_step_click",
+        "dispatch": "dispatched",
+        "verified": true,
+        "boundary_seq": 39
+      },
+      {
+        "op": "audience.next_step",
+        "action": "next_step_click",
+        "dispatch": "dispatched",
+        "verified": true,
+        "boundary_seq": 58
+      },
+      {
+        "op": "content.next_step",
+        "action": "next_step_click",
+        "dispatch": "dispatched",
+        "verified": true,
+        "boundary_seq": 68
+      },
+      {
+        "op": "preview.open",
+        "action": "save_and_preview_click",
+        "dispatch": "dispatched",
+        "verified": true,
+        "boundary_seq": 93
+      }
+    ]
+  },
+  "progress": {
+    "last_verified_stage": "preview",
+    "last_verified_op": "preview.verify",
+    "last_verified_step": "compare the Preview details with the payload",
+    "completed_ops": 30
+  },
+  "browser_attempts": [
+    {
+      "attempt": 1,
+      "outcome": "landing_verified",
+      "reason": null,
+      "landing_url": "tprappin2r.netcoresmartech.com/bajajfinservmarket/admin/index.php/campaign/unified",
+      "direct_navigation": null,
+      "duration_ms": 10578
+    }
+  ],
+  "failure": null,
+  "action_outcome": {
+    "op": "preview.open",
+    "stage": "preview",
+    "action": "save_and_preview_click",
+    "persistence": "server",
+    "dispatch": "dispatched",
+    "verified": true,
+    "boundary_seq": 93,
+    "outcome_seq": 94,
+    "error": null
+  },
+  "preview": {
+    "matched": [
+      "campaign_name",
+      "bot_name",
+      "tags",
+      "template_name",
+      "send_later",
+      "schedule",
+      "exclude",
+      "ttl"
+    ],
+    "mismatched": [],
+    "unreadable": [],
+    "not_displayed": [
+      "audience_type",
+      "include",
+      "timezone",
+      "google_analytics_tracking",
+      "exclude_enabled"
+    ]
+  },
+  "evidence": {
+    "run_id": "20261214-124415",
+    "run_dir": "D:\\Netcore Agents\\netcore-cep-automation\\engines\\script\\runs\\20261214-124415",
+    "events": "events.jsonl",
+    "trace": null,
+    "last_seq": 101
+  }
+}

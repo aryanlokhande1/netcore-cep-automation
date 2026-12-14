@@ -1,0 +1,24 @@
+{
+  "best_version": "v2",
+  "best_score": 100,
+  "best_code_path": "healing_agent\\state_test\\versions\\rcs\\candidates\\v2.py",
+  "next_seq": 3,
+  "rejected_lessons": [],
+  "history": [
+    {
+      "version": "v1",
+      "parent": null,
+      "score": 16,
+      "status": "ACTIVE_BEST",
+      "truncated": true,
+      "reason": "expected UI state did not match"
+    },
+    {
+      "version": "v2",
+      "parent": "v1",
+      "score": 100,
+      "status": "PROMOTED",
+      "truncated": false
+    }
+  ]
+}
