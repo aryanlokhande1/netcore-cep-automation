@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from service.adapters import Outcome
@@ -25,6 +26,62 @@ def engine_command(config: Config, operation: str) -> tuple[list, Path]:
     return [config.engine_python, "run.py"], config.script_dir
 
 
+@dataclass(frozen=True)
+class EngineRun:
+    started: bool
+    returncode: int | None = None
+    interrupted: str | None = None               # "service_stopped" or "timeout"
+
+
+def run_engine(command: list, folder: Path, env: dict, directory: Path, name: str, display: tuple,
+               timeout: float, grace: float, stopping) -> EngineRun:
+    """Run one engine process to its end. Nothing of it is left running when this returns.
+
+    Writes <name>.log and <name>.pid in directory."""
+    pid_file = directory / f"{name}.pid"
+    pid_file.unlink(missing_ok=True)
+    if not os.access(command[0], os.X_OK):
+        return EngineRun(False)
+    with open(directory / f"{name}.log", "wb") as log:
+        try:
+            process = subprocess.Popen([*display, "sh", "-c", RECORD_PID, "sh", str(pid_file), *command], cwd=folder,
+                                       env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True, umask=0o022)     # as in the engine's own containers
+        except OSError:
+            return EngineRun(False)
+        interrupted = None
+        try:
+            deadline = time.monotonic() + timeout
+            while process.poll() is None:
+                if stopping():
+                    interrupted = "service_stopped"
+                elif time.monotonic() > deadline:
+                    interrupted = "timeout"
+                if interrupted:
+                    _interrupt(process, pid_file, grace, stopping)
+                    break
+                time.sleep(POLL)
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)       # whatever is left of the run
+            except ProcessLookupError:
+                pass
+            process.wait()
+    return EngineRun(pid_file.exists(), process.returncode, interrupted)
+
+
+def _interrupt(process, pid_file: Path, grace: float, stopping) -> None:
+    """Ask the engine to stop, and give it time to record what it had done."""
+    try:
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+    except (OSError, ValueError):
+        process.terminate()
+    deadline = time.monotonic() + grace
+    while process.poll() is None and time.monotonic() < deadline:
+        stopping()                                           # keeps the heartbeat going
+        time.sleep(POLL)
+
+
 class ScriptAdapter:
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -41,52 +98,14 @@ class ScriptAdapter:
         (directory / "payload.json").write_bytes(job["payload"])
         command, folder = engine_command(self.config, job["operation"])
         display = self.config.display_command if job["mode"] == "live" else ()
-        pid_file = directory / "engine.pid"
-        argv = [*display, "sh", "-c", RECORD_PID, "sh", str(pid_file), *command, *self._options(job, directory)]
-        if not os.access(command[0], os.X_OK):
+        run = run_engine([*command, *self._options(job, directory)], folder, self.config.engine_env, directory,
+                         "engine", display, self.config.timeout, self.config.grace, stopping)
+        if not run.started:
             return self._not_started()
-        with open(directory / "engine.log", "wb") as log:
-            try:
-                process = subprocess.Popen(argv, cwd=folder, env=self.config.engine_env, stdin=subprocess.DEVNULL,
-                                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                           umask=0o022)      # as in the engine's own containers
-            except OSError:
-                return self._not_started()
-            interrupted = None
-            try:
-                deadline = time.monotonic() + self.config.timeout
-                while process.poll() is None:
-                    if stopping():
-                        interrupted = "service_stopped"
-                    elif time.monotonic() > deadline:
-                        interrupted = "timeout"
-                    if interrupted:
-                        self._interrupt(process, pid_file, stopping)
-                        break
-                    time.sleep(POLL)
-            finally:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)       # whatever is left of the run
-                except ProcessLookupError:
-                    pass
-                process.wait()
-        if not pid_file.exists():
-            return self._not_started()
-        outcome = interpret(job, process.returncode, directory / "result.json")
-        if interrupted and outcome.status != "succeeded":
-            return Outcome(outcome.status, outcome.result, {**outcome.error, "code": interrupted})
+        outcome = interpret(job, run.returncode, directory / "result.json")
+        if run.interrupted and outcome.status != "succeeded":
+            return Outcome(outcome.status, outcome.result, {**outcome.error, "code": run.interrupted})
         return outcome
-
-    def _interrupt(self, process, pid_file: Path, stopping) -> None:
-        """Ask the engine to stop, and give it time to record what it had done."""
-        try:
-            os.kill(int(pid_file.read_text()), signal.SIGTERM)
-        except (OSError, ValueError):
-            process.terminate()
-        deadline = time.monotonic() + self.config.grace
-        while process.poll() is None and time.monotonic() < deadline:
-            stopping()                                           # keeps the heartbeat going
-            time.sleep(POLL)
 
     @staticmethod
     def _not_started() -> Outcome:

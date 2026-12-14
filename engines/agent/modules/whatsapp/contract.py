@@ -1,6 +1,6 @@
 """Validated Page 1 inputs and fixed authority shared by both browser paths."""
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 from pathlib import Path
 from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -35,6 +35,14 @@ class Page1Task(BaseModel):
 
 def load_page1_task(path=None):
     """Read only public module inputs. Never load .env or fall back on bad config."""
+    if path is None and not Path(__file__).with_name('page1.json').is_file():
+        # The private Page 1 fixture belongs to the retired Page 1 routes. Campaign jobs import this module for other
+        # things and must not need it; the values are the ones the models above allow and nothing else.
+        only=lambda model,field:get_args(model.model_fields[field].annotation)[0]
+        tenant=only(Page1Task,'tenant')
+        return Page1Task(workflow=only(Page1Task,'workflow'), tenant=tenant,
+            entry_url=f'https://{Config.expected_host}/{tenant}/admin/index.php/campaign/whatsapp_campaign/create/whatsapp/regular',
+            values=Page1Values(**{f:only(Page1Values,f) for f in Page1Values.model_fields}))
     try:
         return Page1Task.model_validate_json(Path(__file__).with_name('page1.json').read_text(encoding='utf-8')
             if path is None else Path(path).read_text(encoding='utf-8'))

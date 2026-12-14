@@ -3,7 +3,10 @@
 Accepts requests to create Netcore lists and campaigns, and runs them one at a time with the deterministic script engine.
 
 Status on 2026-12-11: **deployed and accepted live** on all four POST endpoints ([acceptance](#live-acceptance-2026-12-11)).
-The script engine, the segment module and this API are frozen as the working baseline. The agent fallback is not connected.
+The script engine, the segment module and this API are frozen as the working baseline. Google Analytics fields and the
+agent fallback ([FALLBACK.md](FALLBACK.md)) were added after that. The fallback's orchestration is verified live in an
+isolated test project (2026-12-14); it is not deployed, and no agent run has yet succeeded. Status:
+[HANDOVER.md](HANDOVER.md).
 
 ## How it works
 
@@ -16,8 +19,9 @@ Two containers from one image share one data volume. `api` has no Netcore creden
 open port, which the viewer also requires: it refuses to start where a TCP port is open. A lock on the data volume
 keeps a second worker from running.
 
-The worker talks to the engine through `ExecutionAdapter` (`service/adapters.py`). The agent fallback will be another
-adapter; the endpoints will not change.
+The worker talks to the engine through `ExecutionAdapter` (`service/adapters.py`). With the fallback enabled, the adapter
+may run the agent after the script ([FALLBACK.md](FALLBACK.md)); the endpoints stay the same, and a live job's result gains
+`execution`.
 
 ## Endpoints
 
@@ -84,6 +88,13 @@ $API exec worker netcore-service admin resolve <job_id> succeeded "draft is comp
 
 Exactly the engines' own contracts; Swagger shows every field. Examples: `service/examples/`. Their `<placeholders>` are
 refused until replaced. Names of tags, lists, templates, senders and accounts must already exist in Netcore.
+
+**Google Analytics** (campaigns, optional): with `google_analytics_tracking: true`, send `utm_source` and `use_case_name`
+together. Netcore's form then gets Source = `utm_source`, Campaign = `campaign_name`, Term = `use_case_name` and an empty
+Content. Medium keeps the value Netcore shows. If it is still blank on RCS after the bot is selected, `RCS` is filled in when the
+field can be edited. Any other blank Medium fails the job in Setup with nothing saved. All five are
+verified before leaving Setup. Whether Preview shows them is not confirmed yet; a field it does not show is reported as
+not displayed, never as verified there.
 
 Not supported, because the scripts do not support it:
 

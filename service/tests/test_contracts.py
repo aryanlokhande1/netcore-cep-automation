@@ -21,12 +21,13 @@ HAS_PLAYWRIGHT = subprocess.run([PYTHON, "-c", "import playwright, boto3"], capt
 COMMON = {k: v for k, v in SMS.items() if k not in ("channel", "content")}
 COMMON = {**COMMON, "audience": {"type": "Lists/Segments", "include": ["L"], "exclude_enabled": False},
           "content": {"template_name": "T"}}
+UTM = {"google_analytics_tracking": True, "utm_source": "s", "use_case_name": "u"}
 VALID = {
     "segment": {**SEGMENT, "list_description": "d", "s3_uri": "s3://b/k.csv", "default_values": {}},
-    "campaign_sms": copy.deepcopy(SMS),
+    "campaign_sms": {**copy.deepcopy(SMS), **UTM},
     "campaign_whatsapp": {**COMMON, "channel": "whatsapp", "waba": "w", "business_number": "b",
-                          "google_analytics_tracking": False, "delivery_controls": {"contact_limit_enabled": True}},
-    "campaign_rcs": {**COMMON, "channel": "rcs", "bot_name": "b", "google_analytics_tracking": False,
+                          **UTM, "delivery_controls": {"contact_limit_enabled": True}},
+    "campaign_rcs": {**COMMON, "channel": "rcs", "bot_name": "b", **UTM,
                      "schedule": {**COMMON["schedule"], "ttl": "preserve_default"}},
 }
 
@@ -60,7 +61,9 @@ class Contracts(unittest.TestCase):
             for field in schema["properties"]:
                 if field not in payload:
                     self.fail(f"{operation}: {field} is missing from the test payload")
-                without = {k: v for k, v in payload.items() if k != field}
+                # The analytics fields depend on each other, so they are left out together.
+                dropped = UTM if field in UTM else (field,)
+                without = {k: v for k, v in payload.items() if k not in dropped}
                 with self.subTest(operation=operation, field=field):
                     self.assertEqual(self.accepts(operation, without), field not in schema["required"])
             for part in ("audience", "content", "schedule"):

@@ -21,6 +21,7 @@ from browser.calendar_targets import calendar_targets, schedule_calendar_view
 from browser.capabilities import _normalize  # the policy compares normalized option text
 from modules.rcs.channel_profile import RCS
 from modules.rcs.contract import schedule_time
+from modules.rcs.job import RCS_MEDIUM
 from modules.whatsapp.contract import V2Stop
 
 # Generic tools RCS supports with exactly these semantics (see module docstring).
@@ -67,8 +68,10 @@ class RCSCapabilityAdapter:
         return tuple(self.channel.stages)
 
     def capability_approved_texts(self):
-        texts = [(name, str(value)) for name, value in self.values.items()
-                 if isinstance(value, str) and value]
+        texts = [(name, value) for name, values in self.values.items()
+                 for value in (values if isinstance(values, list) else [values]) if isinstance(value, str) and value]
+        if 'utm_medium' in self.channel.fields and 'utm_medium' not in self.channel.read_only_fields:
+            texts.append(('utm_medium', RCS_MEDIUM))
         texts.append(('send_later', 'Send later'))
         when = approved_when(self.payload)
         hour12 = when.strftime('%I:%M %p')
@@ -115,6 +118,7 @@ class RCSCapabilityAdapter:
             raise Recoverable(self.channel.c('BROWSER_FIELD_PREREQUISITE_UNVERIFIED'), field=field)
         row = facts['fields'].get(field) or {}
         kind = self.channel.fields[field].kind
+        wanted = self.values.get(field)
         targets, pending = {}, []
 
         def add(binding, part='widget', values=None, purpose=None):
@@ -142,6 +146,22 @@ class RCSCapabilityAdapter:
                 pending.append('FIELD_CONTROL_NOT_RECOGNIZED')
         elif kind == 'text':
             add(control, 'commit', purpose='approved text input')
+        elif kind == 'retained':
+            if row.get('selected') is not True and not row.get('target'):
+                await asyncio.sleep(2)                       # the page may still be filling or enabling it
+                facts, current = await self.observer.sample(picker=field)
+                if current[:-1] != document[:-1]:
+                    raise V2Stop(self.channel.c('STAGE_DOCUMENT_CHANGED'), owner='browser', unsafe=True)
+                row = facts['fields'].get(field) or {}
+            if row.get('selected') is True:
+                pending.append('POPULATED_BY_NETCORE_KEEP_THE_VALUE')
+            elif not row:
+                pending.append('FIELD_CONTROL_NOT_RECOGNIZED')
+            elif not row.get('target'):
+                raise V2Stop(self.channel.c('MEDIUM_BLANK_AND_NOT_EDITABLE'), owner='application')
+            else:
+                add(row['target'], 'commit', values=[_normalize(RCS_MEDIUM)],
+                    purpose=f'blank: fill {RCS_MEDIUM} once')
         elif kind in {'radio', 'switch'}:
             if row.get('selected') is True:
                 pending.append('ALREADY_IN_APPROVED_STATE_OBSERVE_TO_VERIFY')
@@ -150,17 +170,36 @@ class RCSCapabilityAdapter:
         elif kind in {'picker', 'tag'}:
             picker = row.get('picker') or {}
             if row.get('native'):
-                add(control, 'commit', values=[_normalize(self.values.get(field))], purpose='native select: browser_select '
-                                                                                    'the approved option')
+                add(control, 'commit', values=[_normalize(value) for value in (wanted if isinstance(wanted, list) else [wanted])],
+                    purpose='native select: browser_select the approved option')
             else:
                 add(control, 'search' if kind == 'tag' else 'widget', purpose='picker opener')
                 add(picker.get('search'), 'search', purpose='owned search inside the open popup')
-                add(picker.get('option'), 'commit', purpose='exact approved option: click once')
+                # With more approved values still to select, this one cannot verify the field yet: it is a step of the
+                # selection, and only the last value is the committing write whose readback must verify.
+                more = (picker.get('missing') or 0) > 1
+                add(picker.get('option'), 'widget' if more else 'commit',
+                    purpose='exact approved option, with more values to follow: click once, then observe' if more
+                    else 'exact approved option: click once')
                 if not picker.get('popup'):
                     pending.append('OPTION_AWAITS_OWNED_OPEN_POPUP')
                 elif not picker.get('option'):
                     pending.append('TYPE_APPROVED_VALUE_IN_OWNED_SEARCH' if picker.get('search')
                                    and not picker.get('searched') else 'EXACT_APPROVED_OPTION_NOT_VISIBLE')
+        elif kind == 'gallery':
+            gallery = row.get('gallery') or {}
+            add(gallery.get('toggle'), 'browse', purpose='open the template search')
+            add(gallery.get('search'), 'search', purpose='template search: fill the approved name, then press Enter')
+            add(gallery.get('card'), 'browse', purpose='the approved template\'s card: hover it to show its menu button')
+            add(gallery.get('menu'), 'widget', purpose='the card\'s menu button: click it to open the menu')
+            add(gallery.get('use'), 'commit', purpose='Use this template: click once')
+            pending.append('ANOTHER_TEMPLATE_IS_SELECTED' if gallery.get('change') and not row.get('selected') else
+                           'TEMPLATE_VERIFIED' if gallery.get('change') else
+                           'CLICK_USE' if gallery.get('use') else
+                           'CLICK_THE_CARD_MENU_BUTTON' if gallery.get('menu') else
+                           'HOVER_THE_CARD_TO_SHOW_ITS_MENU' if gallery.get('card') else
+                           'SEARCHED_WAIT_FOR_THE_EXACT_CARD' if gallery.get('searched') else
+                           'SEARCH_THE_APPROVED_TEMPLATE_NAME')
         if self.stage == 'schedule' and field == 'send_later':
             readiness = self.observer.schedule_readiness(facts, current)
             if not readiness.get('ready'):
@@ -190,7 +229,8 @@ class RCSCapabilityAdapter:
     async def capability_readback(self, *, settle_field=None):
         """Independent readback; with settle_field, bounded read-only settling (nothing is re-dispatched)."""
         facts = await self.read()
-        deadline = monotonic() + 4
+        spec = self.channel.fields.get(settle_field)
+        deadline = monotonic() + (15 if spec is not None and spec.kind == 'gallery' else 4)  # Use loads the template
         while (settle_field and facts.get('fields', {}).get(settle_field) is not True
                and monotonic() < deadline and not self.stop):
             await asyncio.sleep(.35)
@@ -264,10 +304,12 @@ class RCSCapabilityAdapter:
                 return {'ok': False, 'code': self.channel.c('TOOL_OUTSIDE_STAGE'), 'stage': self.stage,
                         'next': self.channel.tool('open_rcs_campaign')}
             self.current_tool = name
+            terminal = True
             try:
                 return await coroutine(**arguments)
             except V2Stop as error:
                 code, owner, unsafe = error.code, error.owner, error.unsafe
+                terminal = unsafe or getattr(error, 'terminal', False) is True or owner != 'recognition'
             except (TypeError, AttributeError, KeyError, NameError, NotImplementedError):
                 code, owner, unsafe = 'CODE_FIX_REQUIRED', 'executor', True
             finally:
@@ -275,6 +317,15 @@ class RCSCapabilityAdapter:
             if self.pending and owner not in {'uncertain_write', 'application'}:
                 self.event('failed_predicate', code=code, field=arguments.get('field'))
                 code, owner, unsafe = self.channel.c('DISPATCH_OUTCOME_UNVERIFIED'), 'uncertain_write', True
+                terminal = True
+            if not terminal:
+                # Same rule as the composed tools: a safe recognition miss before any dispatch is the Doer's to
+                # recover (another approach or tool); unsafe, uncertain and non-recognition stops end the Doer.
+                result = {'ok': False, 'code': code, 'owner': owner, 'terminal': False, 'retry_safe': True,
+                          'stage': self.stage}
+                self.event(name, arguments={key: value for key, value in arguments.items()
+                                            if key in {'field', 'approach'}}, **result)
+                return result
             self.stop = {'ok': False, 'code': code, 'owner': owner, 'terminal': True, 'retry_safe': not unsafe}
             self.event(name, arguments={key: value for key, value in arguments.items() if key in {'field', 'approach'}},
                        **self.stop)

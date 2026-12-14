@@ -13,9 +13,10 @@ except ImportError:
 
 ROOT = "https://tenant.netcoresmartech.com/x/admin/index.php"
 WRITES = ("alldata/lists/create_list", "v1/contacts/upload_contacts", "v1/contacts/save_contacts_attributes",
-          "v1/contacts/save_attribute_map", "alldata/lists/delete_list", "alldata/lists/updateList", "upload")
+          "v1/contacts/save_attribute_map", "alldata/lists/delete_list", "alldata/lists/updateList", "upload",
+          "campaign/autosave", "campaign/auto_save_campaign", "campaign/saveDraft", "campaign/draft")
 READS = ("alldata/lists/get_list", "v1/contacts/get_contacts", "alldata/contacts_overview", "x/upload_logs",
-         "campaigns_api/get_campaign_stats", "x/settings", "x/address", "x/download.svg")
+         "campaigns_api/get_campaign_stats", "campaign/draft_list", "x/settings", "x/address", "x/download.svg")
 
 
 class Rules(unittest.TestCase):
@@ -44,7 +45,7 @@ class Rules(unittest.TestCase):
 
 
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
-class Guard(unittest.TestCase):
+class GuardTest(unittest.TestCase):
     def test_browser(self):
         served = []
 
@@ -57,7 +58,7 @@ class Guard(unittest.TestCase):
             context = browser.new_context()
             context.route("**/*", serve)         # nothing leaves the test
             page = context.new_page()
-            explore.guard_read_only(context)
+            guard = explore.Guard(context)
             page.goto(ROOT + "/data/all_contacts/upload_file")
             post = "u => fetch(u, {method: 'POST', body: 'x'}).then(() => 'sent', () => 'blocked')"
             for path in WRITES:
@@ -69,8 +70,30 @@ class Guard(unittest.TestCase):
             self.assertEqual(page.evaluate("document.querySelector('input').files.length"), 0)
             items = explore.capture_dom(page, ["5242267"])["frames"][0]["outline"]["items"]
             self.assertEqual([i.get("wording") for i in items], ["5242267", "completed", None])
+            # Locked: any name, host or transport; reads by GET still pass.
+            any_name = f"{ROOT}/campaigns_api"
+            get = "u => fetch(u).then(() => 'sent', () => 'blocked')"
+            before = len(served)
+            guard.locked = True
+            for url in (any_name, f"{ROOT}/alldata/lists/get_list", "https://other.example/x"):
+                self.assertEqual(page.evaluate(post, url), "blocked", url)
+            page.evaluate("u => navigator.sendBeacon(u, 'x')", any_name)
+            page.wait_for_timeout(300)
+            self.assertEqual(len(served), before)
+            self.assertEqual(page.evaluate(get, any_name), "sent")
+            self.assertEqual(page.evaluate(get, f"{ROOT}/campaign/autosave"), "blocked")
+
+            # Opening a form: the earlier tab is closed first, and the lock is back on afterwards.
+            form = explore.open_setup(context, guard, ROOT + explore.SETUP_ROUTES["sms"], settle=200)
+            self.assertTrue(page.is_closed() and guard.locked)
+            self.assertEqual(form.evaluate(post, any_name), "blocked")
+
+            # A page that posts from its unload handler cannot do so while being replaced.
+            form.evaluate("u => addEventListener('pagehide', () => navigator.sendBeacon(u, 'x'))", any_name + "/unload")
+            explore.open_setup(context, guard, ROOT + explore.SETUP_ROUTES["rcs"], settle=200)
+            self.assertFalse([u for u in served if u.endswith("/unload")])
             browser.close()
-        self.assertFalse([u for u in served for w in WRITES if w in u and "upload_file" not in u and "upload_logs" not in u])
+        self.assertFalse([u for u in served for w in WRITES if u.partition("?")[0].endswith("/" + w)])
 
 
 if __name__ == "__main__":

@@ -86,6 +86,9 @@ shown in Netcore **exactly**. The script only selects existing options and never
 tags or templates. `schedule` needs a future `date` (`YYYY-MM-DD`), a 24-hour `time`
 (`HH:MM`) and an IANA `timezone`. `google_analytics_tracking` and `delivery_controls`
 are optional; when omitted, those controls are left as they are.
+`utm_source` and `use_case_name` (optional, together, with `google_analytics_tracking: true`) fill the
+Google Analytics fields; Campaign is `campaign_name`, Content is emptied. Medium keeps Netcore's value;
+for RCS a blank, editable Medium is filled with `RCS` after the bot is selected, and otherwise a blank Medium stops the run.
 
 Validate locally (no `.env`, no browser):
 

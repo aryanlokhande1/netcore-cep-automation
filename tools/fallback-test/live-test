@@ -1,0 +1,294 @@
+#!/bin/bash
+# Live acceptance of the agent fallback: one job of one channel, beside the deployed API. Run by the operator, as
+#   tools/fallback-test/live-test CHANNEL COMMAND     CHANNEL: whatsapp, sms or rcs, or a later run of one: whatsapp-2;
+#   one at a time, in this order. Each run keeps its own folder and volumes, so earlier evidence is never overwritten:
+#   prepare [YYYY-MM-DD]  write the private payload and settings (default date 2026-12-31)
+#   preflight [FROM]      check everything that needs no browser and no sign-in. FROM, an earlier run of the same
+#                         channel (whatsapp-5): start from its agent state, so what its Teacher learned is loaded
+#   stop-existing         stop the deployed API, if it is idle
+#   start                 start the test's own API and worker
+#   submit                submit the one job; refuses a second one
+#   watch                 follow it to its end; may be stopped and run again
+#   inspect               the acceptance checks
+#   timeline              the agent run's events, for diagnosis: names and URL paths only, no values
+#   restore               remove the test's containers and start the deployed API again
+#   lookup "NAME"         read-only: one sign-in, find NAME in the Campaigns list (deployed API stopped)
+#   resolve failed|succeeded "NOTE"  close this test's needs_reconciliation job after a lookup
+#   stop-test             emergency: stop the test's worker now
+# Every wait is bounded and says what to do when it runs out. docs/FALLBACK.md explains the test.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+
+CH=${1:-}
+[[ $CH =~ ^(whatsapp|sms|rcs)(-[2-9])?$ ]] && shift || { sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 2; }
+ME="tools/fallback-test/live-test $CH"
+OP=campaign_${BASH_REMATCH[1]}
+D=/srv/netcore-private/fallback-test/$CH       # each channel: its own payload, settings, job, store and evidence
+DISPLAY_DIR=$HOME/browser-runtime/netcore-display
+IMAGE=netcore-service:fallback-candidate
+PROJECT=netcore-fallback-test-$CH
+HEALTH_WAIT=120                 # seconds for an API to become healthy
+WATCH_WAIT=2700                 # seconds to watch a job. Normally under 35 minutes; the agent's own limit is 30
+PREFLIGHT_WAIT=300
+SILENCE=8                       # failed status reads in a row, 15 seconds apart, before giving up
+
+die() { echo; echo "STOPPED: $1"; shift; [ $# -eq 0 ] || printf '  %s\n' "$@"; exit 1; }
+say() { echo "== $*"; }
+confirm() { local answer; read -rp "$1 Type yes to continue: " answer; [ "$answer" = yes ] || die "not confirmed."; }
+
+api() { sudo docker compose --env-file /srv/netcore-private/service.env -f compose.service.yaml "$@"; }
+t() {
+    sudo docker compose -p $PROJECT --env-file /srv/netcore-private/service.env --env-file $D/test.env \
+        -f compose.service.yaml -f compose.fallback.yaml -f compose.service-viewer.yaml -f compose.fallback-test.yaml "$@"
+}
+key() { sudo sed 's/^/Authorization: Bearer /' /srv/netcore-private/api-key; }          # never on a command line
+field() { python3 -c 'import json,sys
+try: print(json.load(sys.stdin)[sys.argv[1]] or "")
+except Exception: pass' "$1"; }
+
+prepared() { sudo test -s $D/test.env || die "nothing is prepared." "Run: $ME prepare"; }
+job() { sudo cat $D/job_id 2>/dev/null; }
+need_job() { JOB=$(job); [ -n "$JOB" ] || die "no job has been submitted."; }
+status() { curl -s -m 10 "http://127.0.0.1:8091/jobs/$1" -H @<(printf '%s' "$HEADER") | field status; }
+
+idle() {                        # 0 idle, 1 busy, 2 unknown: an unanswered question is never taken for "idle"
+    local state found
+    for state in running queued; do
+        found=$(api exec -T worker netcore-service admin list $state </dev/null) || return 2
+        [ -z "$found" ] || return 1
+    done
+}
+
+existing_running() { sudo docker ps -q --filter label=com.docker.compose.project=netcore-api; }
+
+wait_health() {                 # PORT
+    local deadline=$((SECONDS + HEALTH_WAIT)) reply
+    while [ $SECONDS -lt $deadline ]; do
+        reply=$(curl -s -m 5 "http://127.0.0.1:$1/health")
+        if [ "$(field status <<<"$reply")" = ok ]; then echo "port $1: $reply"; return 0; fi
+        sleep 2
+    done
+    echo "port $1 is not healthy after $HEALTH_WAIT seconds. Last answer: ${reply:-none}"
+    return 1
+}
+
+prepare() {
+    local name date=${1:-2026-12-31}
+    [ "$(date -d "$date" +%F 2>/dev/null)" = "$date" ] && [[ "$date" > "$(date +%F)" ]] \
+        || die "$date is not a future date." "Run: $ME prepare YYYY-MM-DD"
+    [ -z "$(job)" ] || die "a job of this test was already submitted: $(job)" \
+        "For another test, after approval: look at $D first, then remove it."
+    sudo docker image inspect $IMAGE >/dev/null || die "the image $IMAGE does not exist." "Build it: docs/FALLBACK.md"
+    name="Fallback test ${CH/-/ run } $(date +%d%H%M)"
+    sudo install -d -o 10001 -g 10001 -m 0700 $D || die "$D could not be created."
+    api exec -T -w /opt/netcore worker /opt/venv/service/bin/python - "$OP" "$name" "$date" \
+        <tools/fallback-test/prepare_payload.py | sudo tee $D/payload.json >/dev/null \
+        || die "the payload could not be prepared. Nothing was changed in Netcore."
+    sudo tee $D/test.env >/dev/null <<END || die "the settings could not be written."
+NETCORE_EXECUTION=live
+NETCORE_API_PORT=8091
+NETCORE_FALLBACK_IMAGE=$IMAGE
+NETCORE_AGENT_FALLBACK=$OP
+NETCORE_INDUCED_FAILURE="$name"
+NETCORE_MAX_BROWSER_ATTEMPTS=1
+NETCORE_MAX_CREDENTIAL_SUBMISSIONS=1
+NETCORE_DISPLAY_DIR=$DISPLAY_DIR
+END
+    sudo chown 10001:10001 $D/payload.json $D/test.env && sudo chmod 0400 $D/payload.json $D/test.env \
+        || die "the permissions could not be set."
+    t config --quiet || die "the Compose files do not merge."
+    say "Prepared: \"$name\", scheduled for $date"
+    echo "Review it here, and do not paste it anywhere:  sudo cat $D/payload.json"
+    echo "Next: $ME preflight"
+}
+
+preflight() {
+    local check seen=no from=${1:-} source=netcore-service_agent-runtime-state
+    prepared
+    [ -z "$(job)" ] || die "a job was already submitted. The preflight would overwrite the agent's state."
+    if [ -n "$from" ]; then
+        [[ $from =~ ^${CH%%-*}(-[2-9])?$ ]] && [ "$from" != "$CH" ] \
+            || die "$from is not an earlier run of this channel."
+        source=netcore-fallback-test-${from}_agent-state-test
+        sudo docker volume inspect $source >/dev/null 2>&1 || die "$from has no agent state to start from."
+    fi
+    idle
+    case $? in 1) die "the deployed API is running a job. Run this again when it has ended." ;;
+               2) die "the deployed worker could not be asked. Is it running?" "Look: sudo docker ps" ;; esac
+    say "1 of 3: copy the agent's state, with its approved Login skill, into the test's own volume (from $source)"
+    t run --rm --no-deps -T -v $source:/old:ro --entrypoint sh worker \
+        -c 'cp -a /old/. /opt/netcore/agent/.runtime-state/' </dev/null || die "the agent's state could not be copied."
+    say "2 of 3: the agent's own checks of this payload (at most $PREFLIGHT_WAIT seconds)"
+    check=$(sudo timeout --foreground $PREFLIGHT_WAIT docker compose -p $PROJECT \
+        --env-file /srv/netcore-private/service.env --env-file $D/test.env \
+        -f compose.service.yaml -f compose.fallback.yaml -f compose.service-viewer.yaml -f compose.fallback-test.yaml \
+        run --rm --no-deps -T -w /opt/netcore/agent -v $D:/input:ro --entrypoint netcore-entrypoint worker \
+        /opt/venv/agent/bin/python - <tools/fallback-test/preflight.py 2>&1)
+    echo "$check"
+    [[ $check == *"PREFLIGHT OK"* ]] || die "the agent's checks failed." \
+        "Nothing was started, and the deployed API still runs. Fix this before anything else."
+    say "3 of 3: the viewer, with two displays one after the other, as the script and the agent will open them"
+    tools/netcore-viewer start || die "the viewer's gateway did not start."
+    t run --rm --no-deps -T --entrypoint netcore-entrypoint worker \
+        sh -c 'for n in 1 2; do netcore-xvfb sleep 8 || exit 1; done' </dev/null &
+    local displays=$!
+    for _ in $(seq 25); do
+        if tools/netcore-viewer check >/dev/null 2>&1; then seen=yes; break; fi
+        sleep 1
+    done
+    wait $displays || die "the display did not start in the container." "docs/BROWSER_VIEWER.md"
+    [ $seen = yes ] || die "this host could not reach the container's display." "Look: tools/netcore-viewer status"
+    say "PREFLIGHT PASSED: no browser, no sign-in, no model call"
+    echo "Next, after approval of the live run: $ME stop-existing"
+}
+
+stop_existing() {
+    prepared
+    if [ -n "$(existing_running)" ]; then
+        confirm "This stops the deployed API until 'restore'."
+        api stop api || die "the deployed API did not stop." "Run: $ME restore"
+        idle
+        case $? in
+            1) api start api; die "the deployed service has a job. Its API runs again." "Run this again when the job has ended." ;;
+            2) api start api; die "the deployed worker could not be asked. Its API was started again." "Look: sudo docker ps -a" ;;
+        esac
+        api stop worker || die "the deployed worker did not stop." "Run: $ME restore"
+    fi
+    [ -z "$(existing_running)" ] || die "the deployed service still runs." "Run: $ME restore"
+    local others
+    others=$(sudo docker ps --format '{{.Names}} {{.Image}}' | grep 'netcore-service:')
+    [ -z "$others" ] || die "another Netcore container runs: $others" "Let it end, then run this again. Or: $ME restore"
+    say "The deployed service is stopped. Nobody may use the Netcore account by hand during the test."
+    echo "Next: $ME start"
+}
+
+start() {
+    prepared
+    [ -z "$(existing_running)" ] || die "the deployed service runs." "Run: $ME stop-existing"
+    t up -d && wait_health 8091 || { t ps -a; t logs --tail 30; die "the test service did not start. Nothing was submitted." \
+        "Try once more: $ME start" "Or give up: $ME restore"; }
+    [ "$(curl -s -m 5 http://127.0.0.1:8091/health | field execution_mode)" = live ] \
+        || die "the test service is not in live mode." "Run: $ME restore"
+    tools/netcore-viewer status
+    say "Open the SSH tunnel above now. Then, in this terminal: $ME submit"
+}
+
+submit() {
+    local reply code id
+    prepared
+    id=$(job)
+    [ -z "$id" ] || die "this test's job was already submitted: $id" "Run: $ME watch"
+    [ -z "$(existing_running)" ] || die "the deployed service runs." "Run: $ME stop-existing"
+    confirm "This signs in to Netcore (at most twice), uses paid inference and leaves one unpublished draft."
+    HEADER=$(key)
+    # The key comes from the payload, so sending it again can only ever return the same job.
+    id=fallback-$(sudo sha256sum $D/payload.json | cut -c1-32)
+    reply=$(sudo cat $D/payload.json | curl -s -m 60 -w '\n%{http_code}' http://127.0.0.1:8091/make_$OP \
+        -H @<(printf '%s' "$HEADER") -H "Idempotency-Key: $id" -H "Content-Type: application/json" --data-binary @-)
+    code=${reply##*$'\n'} reply=${reply%$'\n'*}
+    case $code in
+        2??) ;;
+        000) die "no answer. The job may have been accepted." "Run this again: $ME submit" \
+                 "It sends the same idempotency key, so it finds that job and cannot create a second one." ;;
+        *) echo "$reply"; die "refused, HTTP $code. No job was created." \
+               "Do not change the payload and try again. Run: $ME restore" ;;
+    esac
+    id=$(field job_id <<<"$reply")
+    [ -n "$id" ] || die "the answer names no job." "Run this again: $ME submit (it cannot create a second job)"
+    echo "$id" | sudo tee $D/job_id >/dev/null || echo "WARNING: the job ID could not be saved. Note it down."
+    say "Job $id"
+    echo "Viewer: reload the noVNC page until it connects. After that it reconnects by itself when the agent takes over."
+    echo "Next: $ME watch"
+}
+
+watch() {
+    need_job
+    HEADER=$(key)
+    local began=$SECONDS now last= missed=0
+    say "Job $JOB, for at most $((WATCH_WAIT / 60)) minutes. Ctrl+C stops watching, not the job."
+    while [ $((SECONDS - began)) -lt $WATCH_WAIT ]; do
+        now=$(status "$JOB")
+        case $now in
+            succeeded|failed) say "The job ended: $now"; echo "Next: $ME inspect, then $ME restore"; return 0 ;;
+            needs_reconciliation)
+                say "The job ended: needs_reconciliation. A draft may exist."
+                echo "Do not submit anything again. Look in Netcore for the campaign's name."
+                echo "Next: $ME inspect, then $ME restore"; return 0 ;;
+            "") missed=$((missed + 1)) ;;
+            *) missed=0 ;;
+        esac
+        if [ "$now" != "$last" ]; then echo "$(date +%T) ${now:-no answer}"; last=$now; fi
+        [ $missed -lt $SILENCE ] || { t ps -a; die "the test API does not answer. The job may still be running." \
+            "Do not submit again. Try: $ME watch" \
+            "If it stays silent: $ME stop-test, look in Netcore for a draft, then $ME restore"; }
+        sleep 15
+    done
+    die "still \"$last\" after $((WATCH_WAIT / 60)) minutes. The job was not stopped." \
+        "Look at the viewer. If it is working, run: $ME watch" \
+        "If it is stuck: $ME stop-test, look in Netcore for a draft, then $ME inspect and $ME restore"
+}
+
+inspect() {
+    need_job
+    # A container of its own, so that this also works after stop-test and restore.
+    t run --rm --no-deps -T --entrypoint /opt/venv/service/bin/python worker - "$JOB" <tools/fallback-test/check.py
+}
+
+timeline() {
+    need_job
+    t run --rm --no-deps -T --entrypoint /opt/venv/service/bin/python worker - "$JOB" <tools/fallback-test/timeline.py
+}
+
+stop_test() {
+    prepared
+    say "Stopping the test's worker. A running engine gets time to record what it did (up to 90 seconds)."
+    t stop worker || die "the worker did not stop." "Run: sudo docker kill ${PROJECT}-worker-1"
+    echo "Do not submit again. Look in Netcore for a draft with the campaign's name."
+    echo "Next: $ME inspect, then $ME restore"
+}
+
+restore() {
+    local now left
+    if sudo test -s $D/test.env; then
+        JOB=$(job)
+        if [ -n "$JOB" ] && [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=$PROJECT --filter label=com.docker.compose.service=worker)" ]; then
+            HEADER=$(key); now=$(status "$JOB")
+            case $now in succeeded|failed|needs_reconciliation) ;;
+                *) confirm "The job may still be running (status: ${now:-unknown}). This interrupts it." ;; esac
+        fi
+        t down || echo "The test's containers could not all be removed."      # never -v: the volumes are the evidence
+    fi
+    left=$(sudo docker ps -q --filter label=com.docker.compose.project=$PROJECT)
+    [ -z "$left" ] || die "containers of the test still run. The deployed API was not started." \
+        "Run: sudo docker stop $(echo $left)" "Then: $ME restore"
+    api start && wait_health 8090 || { api ps -a; api logs --tail 30; die "the deployed API is not healthy." \
+        "Wait a minute and run again: $ME restore" \
+        "Still not: sudo docker compose --env-file /srv/netcore-private/service.env -f compose.service.yaml up -d" \
+        "That recreates it from its own image, netcore-service:api, with its settings and jobs."; }
+    say "The deployed service runs again. The test's evidence volumes and $D are kept."
+}
+
+lookup() {                      # read-only: one sign-in, the exact name in the Campaigns list's search filter
+    prepared
+    [ -n "${1:-}" ] || die "give the campaign's exact name."
+    [ -z "$(existing_running)" ] || die "the deployed service runs; two browsers must not use the account." "Run: $ME stop-existing"
+    t run --rm --no-deps -T -w /opt/netcore/script --entrypoint netcore-xvfb worker \
+        /opt/venv/script/bin/python -c "$(cat tools/fallback-test/lookup.py)" "$1" </dev/null
+}
+
+resolve() {                     # closes this test's needs_reconciliation job, with the evidence as the note
+    need_job
+    [ $# -eq 2 ] && [ -n "$2" ] || die "give failed|succeeded and a note."
+    t run --rm --no-deps -T --entrypoint /opt/venv/service/bin/python worker -m service admin resolve "$JOB" "$1" "$2" </dev/null \
+        && t run --rm --no-deps -T --entrypoint /opt/venv/service/bin/python worker -m service admin show "$JOB" </dev/null
+}
+
+case ${1:-} in
+    prepare) shift; prepare "$@" ;;
+    preflight) shift; preflight "$@" ;;
+    start|submit|watch|inspect|timeline|restore) "$1" ;;
+    stop-existing) stop_existing ;;
+    stop-test) stop_test ;;
+    lookup|resolve) cmd=$1; shift; "$cmd" "$@" ;;
+    *) sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 2 ;;
+esac

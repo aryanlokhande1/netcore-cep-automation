@@ -58,7 +58,10 @@ def _campaign(channel: str, setup: dict, content: dict, optional: dict, audience
 
 
 TEMPLATE = {"template_name": _text("Existing template")}
-ANALYTICS = {"google_analytics_tracking": BOOL}
+ANALYTICS = {"google_analytics_tracking": BOOL,
+             "utm_source": _text("Source. Send with use_case_name, and google_analytics_tracking true"),
+             "use_case_name": _text("Term. Send with utm_source. Campaign becomes campaign_name, Content blank; "
+                                    "Medium keeps Netcore's value; a blank RCS Medium becomes RCS")}
 COLUMNS = ("CUSTID", "EMAIL", "MOBILE", "FIRSTNAME")
 
 OPERATIONS = {
@@ -81,7 +84,7 @@ OPERATIONS = {
     "campaign_sms": Operation(
         "/make_campaign_sms", "channel", "sms", "campaign_name", "Configure an SMS campaign up to Preview",
         _campaign("sms", {}, {"sms_channel": _text(), "sender_id": _text(), "custom_domain": _text("Root URL"), **TEMPLATE,
-                              "template_id": {"type": "integer", "minimum": 1}}, {}, "Segments/Lists",
+                              "template_id": {"type": "integer", "minimum": 1}}, dict(ANALYTICS), "Segments/Lists",
                   exclude_required=False)),
     "campaign_whatsapp": Operation(
         "/make_campaign_whatsapp", "channel", "whatsapp", "campaign_name", "Configure a WhatsApp campaign up to Preview",

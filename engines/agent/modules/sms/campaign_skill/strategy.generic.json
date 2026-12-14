@@ -1,0 +1,435 @@
+{
+ "procedure_status": {
+  "setup-campaign-name-fill": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-tag-owned-option": {
+   "status": "untested",
+   "evidence": []
+  },
+  "setup-ga-tracking-state": {
+   "status": "untested",
+   "evidence": []
+  },
+  "audience-mode-and-include": {
+   "status": "untested",
+   "evidence": []
+  },
+  "audience-exclude": {
+   "status": "untested",
+   "evidence": []
+  },
+  "content-channel-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "content-sender-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "content-domain-owned-picker": {
+   "status": "untested",
+   "evidence": []
+  },
+  "content-template-gallery": {
+   "status": "untested",
+   "evidence": []
+  },
+  "schedule-send-later-and-time": {
+   "status": "untested",
+   "evidence": []
+  }
+ },
+ "document": {
+  "stage_notes": {
+   "setup": [
+    {
+     "text": "Work on the earliest unverified field whose prerequisites are verified; leave already verified fields unchanged.",
+     "evidence_refs": []
+    },
+    {
+     "text": "Keep a verified tag chip selected; missing tag Summary text alone is not a reason to select it again.",
+     "evidence_refs": []
+    }
+   ],
+   "audience": [
+    {
+     "text": "Select Segments/Lists before the include picker; the page may name it Lists/Segments.",
+     "evidence_refs": []
+    }
+   ],
+   "content": [
+    {
+     "text": "SMS channel comes first; Sender ID and Custom domain depend on it, and the template depends on all three.",
+     "evidence_refs": []
+    },
+    {
+     "text": "The template is a gallery of cards. Choose it only with the Use action of the card that shows both the approved name and the approved Template ID.",
+     "evidence_refs": []
+    }
+   ],
+   "schedule": [
+    {
+     "text": "Wait for the Schedule controls to settle before writing.",
+     "evidence_refs": []
+    }
+   ],
+   "preview": [
+    {
+     "text": "Preview is read-only: observe it and stop. Reaching Preview and verifying its displayed values are separate outcomes.",
+     "evidence_refs": []
+    }
+   ]
+  },
+  "field_guidance": [],
+  "expected_observations": [
+   {
+    "text": "An owned picker lists its search target only while its popup is open.",
+    "evidence_refs": []
+   },
+   {
+    "text": "A Setup popup can cover Next Step; advance_sms dismisses an owned popup and confirms it closed before pressing Next Step.",
+    "evidence_refs": []
+   }
+  ],
+  "procedures": [
+   {
+    "id": "setup-campaign-name-fill",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "campaign_name",
+    "when": "campaign_name is not yet verified and an owned textbox target for it is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; take the ref listed in owned_targets for campaign_name."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "mode=fill with the complete approved campaign name, field=campaign_name."
+     }
+    ],
+    "verify": "The write result reports field_verified true for campaign_name.",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-tag-owned-option",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "tags",
+    "when": "tags is not yet verified and the tag control is an owned target.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned target for tags with part search or widget."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click that ref with field=tags to open its owned popup."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "mode=fill the complete approved tag into the owned search target with field=tags."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; take the owned target for tags with part commit, the exact existing tag."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click that commit ref with field=tags."
+     }
+    ],
+    "verify": "The click result reports field_verified true for tags (one exact chip is shown).",
+    "evidence_refs": []
+   },
+   {
+    "id": "setup-ga-tracking-state",
+    "kind": "primary",
+    "stage": "setup",
+    "field": "google_analytics_tracking",
+    "when": "google_analytics_tracking is not verified; its switch or the section that holds it is listed as owned.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; read the owned targets and target_conditions for google_analytics_tracking."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click an owned browse target that expands its section only when the switch is not listed."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned switch with field=google_analytics_tracking only when target_conditions say it differs from the approved state."
+     }
+    ],
+    "verify": "field_verified true for google_analytics_tracking in the approved state.",
+    "evidence_refs": []
+   },
+   {
+    "id": "audience-mode-and-include",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "include",
+    "when": "audience_type is verified and include is not.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for include (Include list/segment)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=include."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=include."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=include."
+     }
+    ],
+    "verify": "field_verified true for include with the popup closed (press Escape with field=include if it stays open).",
+    "evidence_refs": []
+   },
+   {
+    "id": "audience-exclude",
+    "kind": "primary",
+    "stage": "audience",
+    "field": "exclude",
+    "when": "include is verified; exclude_enabled or exclude is not.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "If exclude_enabled is not verified, click its owned switch with field=exclude_enabled."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for exclude (Exclude list/segment)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget or commit target with field=exclude."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=exclude."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=exclude."
+     }
+    ],
+    "verify": "field_verified true for exclude_enabled and exclude with the popup closed.",
+    "evidence_refs": []
+   },
+   {
+    "id": "content-channel-owned-picker",
+    "kind": "primary",
+    "stage": "content",
+    "field": "sms_channel",
+    "when": "sms_channel is not verified and its owned picker is listed.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for sms_channel (Channel)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget target with field=sms_channel."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=sms_channel."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=sms_channel."
+     }
+    ],
+    "verify": "field_verified true for sms_channel.",
+    "evidence_refs": []
+   },
+   {
+    "id": "content-sender-owned-picker",
+    "kind": "primary",
+    "stage": "content",
+    "field": "sender_id",
+    "when": "sms_channel is verified and sender_id is not.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for sender_id (Sender ID)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget target with field=sender_id."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=sender_id."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=sender_id."
+     }
+    ],
+    "verify": "field_verified true for sender_id.",
+    "evidence_refs": []
+   },
+   {
+    "id": "content-domain-owned-picker",
+    "kind": "primary",
+    "stage": "content",
+    "field": "custom_domain",
+    "when": "sms_channel is verified and custom_domain is not.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; find the owned targets for custom_domain (Custom domain)."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Open its picker through the owned widget target with field=custom_domain."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "Type the complete approved value into the owned search target when one is listed, field=custom_domain."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the listed commit target of the exact approved option with field=custom_domain."
+     }
+    ],
+    "verify": "field_verified true for custom_domain.",
+    "evidence_refs": []
+   },
+   {
+    "id": "content-template-gallery",
+    "kind": "primary",
+    "stage": "content",
+    "field": "template_name",
+    "when": "sms_channel, sender_id and custom_domain are verified and template_name is not.",
+    "steps": [
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; read the owned targets and target_conditions for template_name."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned search icon with field=template_name when the search input is not open yet."
+     },
+     {
+      "tool": "browser_type",
+      "instruction": "mode=fill the complete approved template name into the owned search target, field=template_name."
+     },
+     {
+      "tool": "browser_key",
+      "instruction": "Press Enter on that search target with field=template_name; then observe until target_conditions show one exact card."
+     },
+     {
+      "tool": "browser_hover",
+      "instruction": "Hover the owned card target so that its three-dot menu button appears."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned menu button of that card with field=template_name."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; take the owned Use target for template_name."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click Use once with field=template_name."
+     }
+    ],
+    "verify": "field_verified true for template_name: the summary shows the approved name and Template ID.",
+    "evidence_refs": []
+   },
+   {
+    "id": "schedule-send-later-and-time",
+    "kind": "primary",
+    "stage": "schedule",
+    "field": "schedule",
+    "when": "Schedule is visible; send_later is not verified, or send_later is verified and schedule is not.",
+    "steps": [
+     {
+      "tool": "browser_click",
+      "instruction": "If send_later is not verified, click its owned target with field=send_later."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned calendar date field once with field=schedule; never again while open."
+     },
+     {
+      "tool": "browser_observe",
+      "instruction": "mode=dom; read target_conditions for schedule: a month to navigate to, CLICK_APPROVED_DAY_n, HOUR_SHOWS_x_SELECT_hh or MINUTE_SHOWS_y_SELECT_mm."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "Click the owned approved day (navigate months first if listed) with field=schedule."
+     },
+     {
+      "tool": "browser_select",
+      "instruction": "Select the approved hour, then the approved minute, in the owned calendar selects, with field=schedule."
+     },
+     {
+      "tool": "browser_click",
+      "instruction": "When target_conditions say APPROVED_DATE_TIME_SET_CLICK_APPLY, click the owned Apply of this calendar once with field=schedule."
+     },
+     {
+      "tool": "observe_sms",
+      "instruction": "Confirm schedule verifies, then call advance_sms to reach Preview and stop."
+     }
+    ],
+    "verify": "field_verified true for schedule with Send later selected and the calendar closed.",
+    "evidence_refs": []
+   }
+  ],
+  "recovery": [
+   {
+    "text": "A refusal is pre-dispatch and retry-safe. Read its owned_targets and target_conditions, then act on a listed ref or satisfy the named condition.",
+    "evidence_refs": []
+   },
+   {
+    "text": "If a picker stays closed after one opener click, focus the combobox and press browser_key ArrowDown once with its field, then observe; inspect the popup state before any other method.",
+    "evidence_refs": []
+   },
+   {
+    "text": "When an observation returns unchanged=true, switch evidence source (inspect a specific ref, accessibility mode, a screenshot) or act; do not observe the same way again.",
+    "evidence_refs": []
+   }
+  ],
+  "dos": [
+   {
+    "text": "Pass field= on every write aimed at a payload field and approach=<procedure id> when following a procedure.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Prefer refs listed in owned_targets for field writes.",
+    "evidence_refs": []
+   }
+  ],
+  "donts": [
+   {
+    "text": "Don't repeat a dispatched action whose outcome is unverified.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Don't change link tracking or any default the payload keeps unchanged.",
+    "evidence_refs": []
+   },
+   {
+    "text": "Don't click Save & Publish, Send, Send Test, Activate or Finish Later.",
+    "evidence_refs": []
+   }
+  ]
+ },
+ "provenance": {
+  "source": "ENGINEER_REVIEWED_SEED",
+  "note": "Adapted from the WhatsApp seed whatsapp-generic-seed-v1 and from the SMS steps verified live with the deterministic script. All untested for the shared agent runtime."
+ }
+}

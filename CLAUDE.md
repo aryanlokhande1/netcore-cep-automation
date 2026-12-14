@@ -12,11 +12,22 @@ without the user's explicit approval, and never publish the image.
 - **Fallback executor:** Doer–Teacher agent, `engines/agent` (`Netcore_agent@afe221a` + approved RCS renewal `6f273785`).
   LangGraph lifecycle, Deep Agents Doer and Teacher, Stagehand plus MCP browser tools, Observer readback, versioned strategies.
   Fallback means a **fresh browser from Login after safe draft reconciliation**. Same-browser handoff (`hybrid-recovery`) is abandoned.
-- **Both engines in one image** (root `Dockerfile`; current tag `netcore-service:segment-agent-candidate`), two venvs (`/opt/venv/script`, `/opt/venv/agent`) and two browsers
+- **Both engines in one image** (root `Dockerfile`; current tags `netcore-service:agent-upgrade-engines` and, with the
+  API, `netcore-service:agent-upgrade-candidate`, also tagged `fallback-candidate`; final build of 2026-12-14, identities in
+  `docs/HANDOVER.md`), two venvs (`/opt/venv/script`, `/opt/venv/agent`) and two browsers
   (Playwright Chromium for the script; sandboxed Debian Chromium for the agent). Headed under a per-command Xvfb.
 - **API service** (`service/`, `docs/API.md`): FastAPI, SQLite job store and a single worker that runs the script engine and
   the segment module as subprocesses. Its image (`docker/service.Dockerfile`, `netcore-service:api`) holds no agent. Agent
-  fallback is not connected; it belongs behind `ExecutionAdapter`. Default mode `validate` never reaches Netcore.
+  fallback (`service/fallback.py`, `docs/FALLBACK.md`) is in `netcore-service:fallback-candidate`: not deployed; its
+  orchestration is verified live on WhatsApp, SMS and RCS. The agent reached a verified-stage RCS Preview (one row
+  unverified) but has not yet completed a live campaign; the batch's corrections are tested offline only. Rollback
+  candidate: `fallback-candidate-pre-upgrade`. Default mode `validate` never reaches Netcore.
+- **Agent Doer (2026-12-14):** every channel has one field procedure (`set_<channel>_field`, `modules/rcs/tools.py`
+  `set_field`) that the Doer uses first; the generic browser tools are its recovery. Shared page knowledge with evidence
+  labels: `engines/agent/skills/campaign/KNOWLEDGE.md`. Findings and open items: `docs/AGENT_AUDIT.md`; status and
+  roadmap: `docs/HANDOVER.md`. Diagnose a test run with `tools/fallback-test/live-test CHANNEL timeline` (names only).
+- **Learning:** strategies live in the agent state volume. Deployment shares one volume, so the next job loads the last
+  Teacher version. Acceptance runs are isolated: chain them with `live-test CHANNEL preflight FROM`.
 - **Frozen baseline (2026-12-11):** `engines/script`, `segment` and `service` passed live acceptance (`docs/API.md`). Do not
   change them during agent work without approval.
 
@@ -60,7 +71,8 @@ sudo -E docker compose $P run --rm -w /opt/netcore/agent offline netcore-xvfb /o
 
 - API service tests, on the host: `python3.11 -m unittest discover -s service/tests -t .` (the HTTP tests are skipped
   there; the image build runs them all).
-- Baselines: script 102 and segment 37 tests OK (2026-12-11); agent suite 172 known failures in the container (2026-12-10). Windows run: 1,473 passed,
+- Baselines: script 119 and segment 37 tests OK (2026-12-14); agent suite 172 known failures in the container, the same
+  names since 2026-12-10 (2026-12-14: 1,618 passed; run it against the image's own skills, `docs/FALLBACK.md`). Windows run: 1,473 passed,
   160 known failures, 306 skipped.
   Report pre-existing failures separately from regressions.
 - Script payload validation without a browser: `run.py --payload <file> --validate-only`.
@@ -79,8 +91,11 @@ sudo -E docker compose $P run --rm -w /opt/netcore/agent offline netcore-xvfb /o
 ## Documentation
 
 - `README.md`: structure, Compose files, build and test; `docs/API.md`: the API, its deployment and job states
-- `docs/ONBOARDING.md`: start here, for a new developer; `docs/AGENT_AUDIT.md`: agent findings and work plan
-- `docs/HEALING_AGENT.md`: where the healing agent plugs in, when it may run, what is missing (not implemented)
+- `docs/INTEGRATION.md`: for the website developer: the four operations, calls, polling, errors, the S3 contract
+- `docs/ONBOARDING.md`: start here, for a new developer; `docs/HANDOVER.md`: status, live evidence, architecture, roadmap
+- `docs/AGENT_AUDIT.md`: agent root causes, live findings and corrections (2026-12-14 first)
+- `docs/FALLBACK.md`: the agent fallback: when it runs, evidence files, build, deploy and acceptance
+- `docs/HEALING_AGENT.md`: the original proposal for it
 - `docs/archive/`: earlier design records; `docker/history/`: older image recipes
 - `docs/EXECUTION_RESULT.md`: script `--result-file` schema, failure classification, campaign identity
 - `docs/BROWSER_VIEWER.md`: container browser viewer (TigerVNC + noVNC over SSH), exploratory browser and capture rules

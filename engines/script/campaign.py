@@ -899,10 +899,7 @@ def whatsapp_setup(page: Page, progress: Progress, payload: dict) -> dict[str, C
     checks["tags"] = choose_tags(page, progress, "setup.tags",
                                  lambda: page.get_by_role("combobox", name=TAGS).filter(visible=True),
                                  payload["tags"])
-    if "google_analytics_tracking" in payload:
-        checks["google_analytics_tracking"] = ensure_switch(
-            page, progress, "setup.ga_tracking", "Google Analytics tracking",
-            lambda: ga_switch(page), payload["google_analytics_tracking"])
+    checks.update(analytics(page, progress, payload))
     stage_readback(progress, "setup", checks)
     return checks
 
@@ -915,6 +912,57 @@ def ga_switch(page: Page) -> Locator:
         if advanced.count() == 1:
             advanced.click()
     return bind_near(page, "ga", GA_LABELS, SWITCH)
+
+
+# Google Analytics block of Setup, the same on all three channels (exploration 20261211-093414).
+UTM_INPUT = 'nxt-ga-analytics input[formcontrolname="{}"]'
+UTM_MEDIUM = UTM_INPUT.format("utm_medium")
+RCS_MEDIUM = "RCS"   # approved for RCS only, when Netcore leaves Medium blank
+
+
+def utm_values(payload: dict) -> dict[str, str]:
+    """The UTM fields to set. Medium is absent: it keeps Netcore's own value (see analytics)."""
+    if "utm_source" not in payload:
+        return {}
+    return {"utm_source": payload["utm_source"], "utm_campaign": payload["campaign_name"], "utm_content": "",
+            "utm_term": payload["use_case_name"]}
+
+
+def analytics(page: Page, progress: Progress, payload: dict) -> dict[str, Callable]:
+    """Tracking switch and UTM fields. Runs last in Setup: Netcore copies the campaign name into
+    Campaign (utm_campaign), and the RCS Medium may depend on the bot, selected before this."""
+    if "google_analytics_tracking" not in payload:
+        return {}
+    checks = {"google_analytics_tracking": ensure_switch(
+        page, progress, "setup.ga_tracking", "Google Analytics tracking",
+        lambda: ga_switch(page), payload["google_analytics_tracking"])}
+    if not (values := utm_values(payload)):
+        return checks
+    box = page.locator(UTM_MEDIUM)
+    with progress.step("read the Medium Netcore set", op="setup.utm_medium") as facts:
+        expect(box).to_have_count(1)
+        medium = poll(page, box.input_value)
+        facts["action"] = "read"
+        blank = not medium.strip()   # seen on RCS, where Netcore requires it all the same
+        if blank and payload["channel"] != "rcs":
+            raise StageError("Netcore left Medium (utm_medium) blank; it is required and the payload cannot set it")
+        if blank and not box.is_editable():
+            raise StageError("Medium (utm_medium) is still blank after the bot was selected, and cannot be edited")
+    if blank:
+        medium = RCS_MEDIUM
+        fill_text(page, progress, "setup.utm_medium_fill", "Medium (utm_medium)", box, medium)
+    for field, value in values.items():
+        checks[field] = fill_text(page, progress, f"setup.{field}", field, page.locator(UTM_INPUT.format(field)), value)
+    checks["utm_medium"] = lambda: box.input_value() == medium
+    return checks
+
+
+def medium_at_preview(page: Page, payload: dict) -> dict[str, Callable]:
+    """Preview check for the Medium that Setup shows now; the payload does not hold it."""
+    if not utm_values(payload):
+        return {}
+    medium = norm(page.locator(UTM_MEDIUM).input_value())
+    return {"utm_medium": lambda values: norm(" ".join(values)) == medium}
 
 
 def exclude_control(page: Page, form_selector: str, kind: str, mark: str) -> Locator:
@@ -1013,6 +1061,12 @@ PREVIEW_LABELS = {
     "schedule": ("when to send", "schedule", "scheduled on", "scheduled at", "scheduled for",
                  "date and time", "send time", "scheduled date"),
     "timezone": ("time zone", "timezone"),
+    # Wording of Setup's Summary panel; whether Preview shows these rows is not confirmed yet.
+    "utm_source": ("source", "source (utm_source)"),
+    "utm_medium": ("medium", "medium (utm_medium)"),
+    "utm_campaign": ("campaign tracking", "campaign (utm_campaign)"),
+    "utm_content": ("content tracking", "content (utm_content)"),
+    "utm_term": ("term", "term (utm_term)"),
     "ttl": ("time to live", "ttl"),
     "frequency_cap": ("frequency cap",),
     "contact_limit": ("contact limit",),
@@ -1085,6 +1139,8 @@ def preview_expected(payload: dict) -> dict[str, Callable[[list[str]], bool | No
             re.sub(r"\D", "", values[0]) == str(content["template_id"])
     if "google_analytics_tracking" in payload:
         checks["google_analytics_tracking"] = switch(payload["google_analytics_tracking"])
+    for field, value in utm_values(payload).items():
+        checks[field] = text(value)
     if "exclude_enabled" in audience:
         checks["exclude_enabled"] = switch(audience["exclude_enabled"])
     if audience.get("exclude_enabled"):
@@ -1100,7 +1156,8 @@ def compare_preview(pairs: list[dict], payload: dict, extra: dict | None = None)
     extra: channel checks known only at run time (RCS: the TTL default read at Schedule)."""
     result = {"matched": [], "mismatched": [], "unreadable": [], "not_displayed": []}
     for field, check in {**preview_expected(payload), **(extra or {})}.items():
-        rows = [p["values"] for p in pairs if p["key"] in PREVIEW_LABELS[field] and p["values"]]
+        rows = [p["values"] for p in pairs if p["key"] in PREVIEW_LABELS[field]
+                and (p["values"] or field == "utm_content")]   # blank is what Content must be
         if not rows:
             result["not_displayed"].append(field)
             continue
@@ -1210,10 +1267,7 @@ def rcs_setup(page: Page, progress: Progress, payload: dict) -> dict[str, Callab
     checks["tags"] = choose_tags(page, progress, "setup.tags",
                                  lambda: page.get_by_role("combobox", name=TAGS).filter(visible=True),
                                  payload["tags"])
-    if "google_analytics_tracking" in payload:
-        checks["google_analytics_tracking"] = ensure_switch(
-            page, progress, "setup.ga_tracking", "Google Analytics tracking",
-            lambda: ga_switch(page), payload["google_analytics_tracking"])
+    checks.update(analytics(page, progress, payload))
     stage_readback(progress, "setup", checks)
     return checks
 
@@ -1289,6 +1343,7 @@ def run_stages(page: Page, payload: dict, progress: Progress, stop_after: str,
     Content by WhatsApp and RCS; the channel supplies Setup and Schedule (SMS also Content).
     Schedule may return extra Preview checks (RCS: the TTL)."""
     setup(page, progress, payload)
+    medium = medium_at_preview(page, payload)
     extra = None
     for source, destination, stage in (("setup", "audience", whatsapp_audience),
                                        ("audience", "content", content or whatsapp_content),
@@ -1302,7 +1357,7 @@ def run_stages(page: Page, payload: dict, progress: Progress, stop_after: str,
     if stop_after == "schedule":
         stop_before_save_and_preview(page, progress, payload)
         return
-    save_and_preview(page, progress, payload, extra)
+    save_and_preview(page, progress, payload, {**(extra or {}), **medium})
 
 
 def configure_whatsapp(page: Page, payload: dict, progress: Progress, stop_after: str) -> None:
@@ -1393,7 +1448,7 @@ READ_SMS_TEMPLATE = r"""([name, id]) => {
 
 
 def sms_setup(page: Page, progress: Progress, payload: dict) -> dict[str, Callable]:
-    """Agent a3d65904: SMS Setup binds only Campaign name and the tag picker (no GA switch)."""
+    """Campaign name and the tag picker (agent a3d65904), then Google Analytics when requested."""
     checks = {}
     checks["campaign_name"] = fill_text(page, progress, "setup.campaign_name", "Campaign name",
                                         page.get_by_role("textbox", name="Campaign name", exact=True),
@@ -1401,6 +1456,7 @@ def sms_setup(page: Page, progress: Progress, payload: dict) -> dict[str, Callab
     checks["tags"] = choose_tags(page, progress, "setup.tags",
                                  lambda: page.get_by_role("combobox", name=TAGS).filter(visible=True),
                                  payload["tags"])
+    checks.update(analytics(page, progress, payload))
     stage_readback(progress, "setup", checks)
     return checks
 

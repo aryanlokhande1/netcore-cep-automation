@@ -1,0 +1,12 @@
+# Live acceptance of the agent fallback, beside the deployed API and apart from it (docs/FALLBACK.md): use it with
+# "-p netcore-fallback-test-CHANNEL", after compose.service.yaml and compose.fallback.yaml. The project name gives the job store,
+# script runs and networks of its own; this file does the same for the agent's evidence and state.
+services:
+  worker:
+    volumes:
+      - agent-outputs-test:/opt/netcore/agent/outputs
+      - agent-state-test:/opt/netcore/agent/.runtime-state
+
+volumes:
+  agent-outputs-test:
+  agent-state-test:                     # seeded with a copy: the agent cannot sign in without its approved Login skill

@@ -27,6 +27,8 @@ TOOL_SUMMARY = {
     'observe_whatsapp': 'current stage readback: which approved values the Observer verifies (DOM or accessibility).',
     'advance_whatsapp': 'the only way to press Next Step / Save and Preview; requires every field of the stage verified.',
     **BROWSER_TOOL_SUMMARY,
+    'set_whatsapp_field': 'the field procedure, used first: one call per field enters every approved value and returns '
+                      'the Observer readback; if it fails on a field, use the generic tools for that field.',
 }
 
 
@@ -63,7 +65,7 @@ WHATSAPP = LearningChannel(
     stage_fields=_stages, prerequisites=_prerequisites, contract=_contract,
     readback_kind='whatsapp_stage_readback', transition_kind='whatsapp_transition_dispatched',
     sealed_evidence='whatsapp-attempt-evidence.json', result_file='whatsapp-result.json', load_skill=_load_skill,
-    shortcut_tools=frozenset(),
+    shortcut_tools=frozenset({'set_whatsapp_field'}),
 )
 
 for _name in ('apply_revision', '_stage_fields', 'allowed_tools', 'check_text', 'validate_document',

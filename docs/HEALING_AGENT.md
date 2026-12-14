@@ -1,6 +1,11 @@
 # Healing agent: integration proposal
 
-**Status: not implemented.** For the developer who takes over the agent; new here? Start with
+**Superseded in part (2026-12-11; status 2026-12-14 in [HANDOVER.md](HANDOVER.md)):** the fallback is now implemented and
+its orchestration verified live; script repair is roadmap item 6 there. [FALLBACK.md](FALLBACK.md) is the reference for when
+it runs and for the evidence files a healing agent can read. Repairing the script is still not implemented. The rest of
+this page is the original proposal.
+
+For the developer who takes over the agent; new here? Start with
 [ONBOARDING.md](ONBOARDING.md). The deterministic script, the segment module and
 the API are a frozen, working baseline; agent work must not change them without approval.
 

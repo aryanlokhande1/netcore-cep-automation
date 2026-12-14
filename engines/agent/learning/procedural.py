@@ -1151,6 +1151,11 @@ def _append(strategy, rows, root, channel):
         _write_journal(path, [*events, *(row for row in rows if row not in events)])
 
 
+def _guidance_lines(content):
+    """What the Doer reads from a rendered strategy, without its version line."""
+    return [line for line in content.splitlines() if not line.startswith('Version: ')]
+
+
 def save_revision(trace, task_digest, document, *, parent, statuses, review_sha256, evidence_refs, retired,
                   root=None, source='TEACHER_GENERIC_REVISION', extra_provenance=None, channel):
     """Publish a validated complete revision atomically and make it the active version."""
@@ -1169,6 +1174,13 @@ def save_revision(trace, task_digest, document, *, parent, statuses, review_sha2
         body = json.dumps([document, statuses], sort_keys=True)
         version = hashlib.sha256((parent.digest + trace.run_id + body).encode()).hexdigest()
         content = render(document, version=version, parent=parent.metadata['version'], statuses=statuses, channel=channel)
+        if _guidance_lines(content) == _guidance_lines(parent.content):
+            # Only evidence the Doer never sees changed (live 61333ec4 and d7961fc8 published versions that differed
+            # from their parent in the version line alone): no new version, the Doer's guidance is unchanged.
+            trace.agent_event(f'{channel.event}_working_strategy_unchanged', role='teacher'
+                              if source == 'TEACHER_GENERIC_REVISION' else 'observer', source=source,
+                              parent_sha256=parent.digest, evidence_refs=evidence_refs)
+            return None
         raw = content.encode('utf-8')
         if len(raw) > MAX_STRATEGY_BYTES:
             raise ValueError(f'{channel.code}_WORKING_STRATEGY_SIZE_LIMIT')

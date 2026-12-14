@@ -368,7 +368,7 @@ MASK_SELECTOR = ("input:not([type=checkbox]):not([type=radio]):not([type=button]
 NETCORE_URL = re.compile(r"^https://(?:[^/?#]+\.)?netcoresmartech\.com(?:[:/]|$)", re.IGNORECASE)
 # Last path segment of an API call that changes something (the four known segment writes, and any
 # other call named as one). Reads such as get_list, get_contacts and upload_logs do not match.
-WRITE_NAME = re.compile(r"(?:create|save|update|delete|remove|edit|add|insert|import|submit|merge|move|copy|clone"
+WRITE_NAME = re.compile(r"auto[_-]?save|draft$|(?:create|save|update|delete|remove|edit|add|insert|import|submit|merge|move|copy|clone"
                         r"|duplicate|archive|publish|activate|send|export|download|set)(?-i:(?![a-z]))"
                         r"|upload(?:_?contacts?|_?files?)?$", re.IGNORECASE)
 
@@ -385,23 +385,62 @@ def is_write(method: str, url: str, resource: str) -> bool:
     return "." not in name and bool(WRITE_NAME.match(name))
 
 
-def guard_read_only(context) -> None:
-    """--read-only: refuse Netcore writes in the browser and never let a file be chosen."""
-    def handle(route):
-        request = route.request
-        if is_write(request.method, request.url, request.resource_type):
-            print(f"BLOCKED (read-only session): {request.method} {sanitize_url(request.url)['url']}", flush=True)
-            route.abort("blockedbyclient")
-        else:
-            route.fallback()
+class Guard:
+    """--read-only. Always: refuse Netcore requests named as writes, and never let a file be chosen.
+    While locked: also refuse every request that is not GET or HEAD, whatever its name or host, so
+    an autosave cannot get out. Refused requests appear as failed in network.jsonl."""
 
-    def attach(page):
+    def __init__(self, context) -> None:
+        self.locked = False
+        self.reported: set = set()
+        context.route("**/*", self.handle)
+        context.on("page", self.attach)
+        for page in context.pages:
+            self.attach(page)
+
+    def handle(self, route) -> None:
+        request = route.request
+        netcore = bool(NETCORE_URL.match(request.url))
+        locked_out = self.locked and request.method not in ("GET", "HEAD")
+        if not locked_out and not (netcore and is_write(request.method, request.url, request.resource_type)):
+            route.fallback()
+            return
+        line = f"{request.method} {sanitize_url(request.url)['url']}"
+        if netcore and line not in self.reported:     # third-party telemetry is refused silently
+            self.reported.add(line)
+            print(f"BLOCKED (read-only session): {line}", flush=True)
+        route.abort("blockedbyclient")
+
+    def attach(self, page) -> None:
         # Listening stops the file dialog from opening; leaving the chooser unanswered selects nothing.
         page.on("filechooser", lambda _: print("BLOCKED (read-only session): file choice.", flush=True))
-    context.route(NETCORE_URL, handle)
-    context.on("page", attach)
-    for page in context.pages:
-        attach(page)
+        page.on("websocket", lambda ws: print(f"NOTE: websocket opened to {sanitize_url(ws.url)['url']} "
+                                              "(not covered by the lock).", flush=True))
+
+
+# Setup routes of the script engine (campaign.ROUTES), below its TENANT_ROOT.
+SETUP_ROUTES = {"wa": "/campaign/whatsapp_campaign/create/whatsapp/regular",
+                "rcs": "/campaign/campaign/create/rcs/regular#setup",
+                "sms": "/campaign/sms_campaign/create/sms/regular"}
+SETTLE_MS = 10_000
+
+
+def open_setup(context, guard: Guard, url: str, settle: int = SETTLE_MS):
+    """Open one campaign form in a new tab. Other tabs are closed first, under the lock, so nothing
+    can leave them while the new form loads (its reads are POSTs too). Then lock again."""
+    guard.locked = True
+    page = context.new_page()
+    for other in context.pages:
+        if other is not page:
+            other.close()
+    page.wait_for_timeout(min(settle, 1000))
+    guard.locked = False
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        page.wait_for_timeout(settle)
+    finally:
+        guard.locked = True
+    return page
 
 
 def parse_label(line: str) -> tuple[int, str]:
@@ -645,10 +684,11 @@ def main(argv=None) -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=False,
                                              args=["--window-position=0,0", "--window-size=1920,1080"])
-        context = browser.new_context(no_viewport=True, accept_downloads=args.allow_downloads)
+        context = browser.new_context(no_viewport=True, accept_downloads=args.allow_downloads,
+                                      service_workers="block" if args.read_only else "allow")
         if not args.login:
             recorder.attach(context, args.allow_downloads)
-        page = context.new_page()
+        page, guard = context.new_page(), None
         if args.login:
             print("Signing in automatically. Do not use the browser until it is ready.", flush=True)
             code = 1
@@ -658,7 +698,7 @@ def main(argv=None) -> int:
                 print("Signed in; approved tenant verified. Opening the lists page.", flush=True)
                 recorder.attach(context, args.allow_downloads)
                 if args.read_only:
-                    guard_read_only(context)
+                    guard = Guard(context)
                 if args.segment_csv:
                     supply_csv(context, args.segment_csv)
                 reason = authenticated.open_lists(page, netcore)
@@ -697,7 +737,8 @@ def main(argv=None) -> int:
               + (f"\nLIVE SEGMENT SESSION ({rows} contacts): at most one list and one upload request, as approved. "
                  "Never repeat a save or submit click." if args.segment_csv else
                  " Do not create lists or upload files in this session." if args.login else "")
-              + ("\nREAD-ONLY: known Netcore writes and file choices are blocked." if args.read_only else "")
+              + ("\nREAD-ONLY: known Netcore writes and file choices are blocked."
+                 "\n  open wa | open rcs | open sms   opens that Setup form, captures it, then LOCKS all writes." if args.read_only else "")
               + "\n", flush=True)
         lines: queue.Queue = queue.Queue()
         threading.Thread(target=read_lines, args=(lines,), daemon=True).start()
@@ -724,6 +765,10 @@ def main(argv=None) -> int:
                     if args.login and shows_password_field(pages[-1]):
                         print("Not captured: a password field is on the page (signed out?).", flush=True)
                         continue
+                    if guard and label.startswith("open ") and label[5:] in SETUP_ROUTES:
+                        print("Opening. Do not touch the browser until it says LOCKED.", flush=True)
+                        pages = [open_setup(context, guard, netcore.TENANT_ROOT + SETUP_ROUTES[label[5:]])]
+                        print("LOCKED: every request that could save is now refused.", flush=True)
                     target = recorder.capture(pages[-1], label, screenshot=not args.no_screenshots)
                     print(f"Captured {target.name}", flush=True)
                 except Error as exc:
