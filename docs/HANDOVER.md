@@ -164,8 +164,22 @@ Older candidates are kept as `fallback-candidate-pre-upgrade` and `fallback-cand
 
 ### Image identities
 
-Recorded after the final build: see the commit that follows the implementation commit in `git log`, which adds them
-here.
+Built on 2026-12-14 from a `git archive` export of commit `688355e` (the implementation commit; root `docs/` are not
+part of any image), each labelled `org.opencontainers.image.revision=688355ea95de45803575b601af210c7767270692`:
+
+| Tag | Image ID | What |
+|---|---|---|
+| `netcore-service:engines-688355e` (also `agent-upgrade-engines`) | `bbeb0ee65720` | both engines, for development and tests |
+| `netcore-service:candidate-688355e` (also `fallback-candidate`, `agent-upgrade-candidate`) | `9f9da4c66ceb` | the API with both engines and the fallback: the deployment candidate |
+| `netcore-service:api` | `5c3f6f0f1ac9` | **deployed**: API, scripts and segment, no agent |
+| `netcore-service:fallback-candidate-pre-upgrade` | `537b59f76b27` | the candidate before the upgrade (rollback) |
+
+On these exact images: agent suite 1,618 passed and the 172 known failures (same names as the baseline), focused
+Chromium set 175 passed with its 7 known failures, script 119 and segment 37 passed, lookup 12 passed, candidate smoke
+and `image_check` passed. To check that an image matches a commit:
+`sudo docker inspect IMAGE --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'`.
+Rebuild exactly: `git archive COMMIT | tar -x -C DIR`, then the two builds of [FALLBACK.md](FALLBACK.md#build-and-test-offline)
+in `DIR`, with `--label org.opencontainers.image.revision=COMMIT`.
 
 ### Provided separately (not in Git)
 
@@ -264,7 +278,10 @@ In order. Each item needs the owner's authorization for any live run.
 
 ## Repository and Git
 
-- Work is on `main`. The old `hard-coded-script` branch (`4ee7908`) is the script's own history: never merge it.
+- Work is on `main` of `github.com/aryanlokhande1/netcore-cep-automation`. The old `hard-coded-script` branch
+  (`4ee7908`) is the script's own history: never merge it. `script-healing-agent` (`62df1fe`, a colleague's, 2026-12-14)
+  is a single standalone commit with unrelated history (a `healing_agent` folder); it was left untouched and is not
+  part of `main`.
 - **Known exposure in public history:** commits before the integration commit `2a19cf6` (the agent repository's
   history, already on GitHub) contain `modules/rcs/payload.json` and `modules/sms/payload.json` with approved campaign
   values (names, lists, tags, templates). They are not in the current tree, but they remain in history; removing them
