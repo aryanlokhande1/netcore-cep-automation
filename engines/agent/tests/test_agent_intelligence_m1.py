@@ -200,7 +200,8 @@ def test_doer_state_carries_progress_and_why_each_field_is_unresolved():
     assert state['unresolved'] == {'frequency_cap': {'observer': 'VALUE_NOT_VERIFIED'},
                                    'contact_limit': {'observer': 'CONTROL_UNRECOGNIZED'}}
     assert state['progress']['recent_calls'][0]['outcome'] == 'unchanged'
-    assert state['next']['field'] == 'frequency_cap' and 'browser_observe owned_targets' in state['next']['method']
+    # A recognized control gets its field procedure first (2026-12-14, tests/test_field_procedure.py).
+    assert state['next'] == {'tool': 'set_whatsapp_field', 'arguments': {'field': 'frequency_cap'}}
 
 
 def test_an_unrecognized_last_field_is_never_answered_with_another_read():

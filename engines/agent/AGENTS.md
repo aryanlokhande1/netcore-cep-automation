@@ -192,6 +192,24 @@ adding guidance for later sessions.
 
 ## Repository guidance
 
+### Campaign runtime as of 2026-12-14 (start here)
+
+- One campaign runtime serves WhatsApp, SMS and RCS: `modules/campaign_job.py` (fallback entry) →
+  `modules/rcs/job.py` (`job_channel`: the payload-narrowed channel) → `modules/rcs/workflow.py` (LangGraph
+  lifecycle, Doer, Teacher) with `modules/rcs/tools.py` (tools), `modules/rcs/observer.py` and
+  `modules/rcs/surface.py` (the Observer's page facts). WhatsApp and SMS supply only their channel tables
+  (`modules/whatsapp/campaign_channel.py`, `modules/sms/campaign_channel.py`).
+- Every channel has one field procedure (`set_whatsapp_field`, `set_sms_field`, `set_rcs_field`, implemented once as
+  `set_field`). The Doer calls it first per field; the generic browser tools are its recovery. A safe recognition
+  miss before any dispatch is returned to the Doer from both; unsafe and uncertain stops end it.
+- Shared page knowledge with evidence labels: `skills/campaign/KNOWLEDGE.md`, loaded into every Doer prompt and
+  recorded by hash. Channel rules: `skills/whatsapp/campaign/SKILL.md`, `modules/sms/campaign_skill/SKILL.md`,
+  `skills/rcs/SKILL.md` (hash-pinned operator baseline; the payload governs where it differs).
+- A seed `strategy.generic.md` is a render of its pinned `strategy.generic.json`: after a change to a channel's tool
+  summary, re-render it with `learning.procedural.render` and keep the JSON (and its SHA-256) unchanged.
+- Live findings, corrections and open items: `../../docs/AGENT_AUDIT.md`; status and roadmap:
+  `../../docs/HANDOVER.md`.
+
 ### Development tooling ownership
 
 - `.agents/skills/` contains project-specific Codex development references.

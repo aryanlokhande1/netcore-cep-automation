@@ -168,3 +168,29 @@ async def test_headless_transition_worker_and_blocked_frame(tmp_path,monkeypatch
             assert not any(e.get('kind') in {'worker','service_worker','shared_worker'} for e in browser.guard.lifecycle if e['state']=='TARGET_ATTACHED')
         finally:await browser.close()
         assert browser.trace.cleanup_result=='CLOSED_AND_PROFILE_REMOVED'
+
+
+async def test_a_cdp_event_over_four_mebibytes_keeps_the_guard_connected():
+    """Live 878a6990 (WhatsApp Content): the guard's client closed with 1009 on one large CDP message and the protected
+    tab was lost. The connection now accepts it, and the guard never asks for request bodies."""
+    import websockets
+    from browser.navigation_guard import CDP_MAX_MESSAGE
+    large = json.dumps({'method': 'Network.requestWillBeSent', 'params': {'request': {'url': 'data:,' + 'x' * (5 * 2**20)}}})
+
+    async def handler(socket):
+        await socket.send(large)
+        await socket.wait_closed()
+    async with websockets.serve(handler, '127.0.0.1', 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with websockets.connect(f'ws://127.0.0.1:{port}', max_size=CDP_MAX_MESSAGE, ping_interval=None) as client:
+            assert len(await asyncio.wait_for(client.recv(), 5)) == len(large)
+
+    guard = NavigationGuard(OriginPolicy(set()))
+    sent = {}
+
+    async def send(method, params=None, session=None):
+        sent[method] = params
+        return {'frameTree': {'frame': {'id': 'PRIVATE-FRAME'}}} if method == 'Page.getFrameTree' else {}
+    guard.send = send
+    await guard._event(attachment())
+    assert sent['Network.enable'] == {'maxPostDataSize': 0}

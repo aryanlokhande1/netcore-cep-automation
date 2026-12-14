@@ -3,7 +3,8 @@
 Creates Netcore CEP lists (by CSV upload) and SMS, WhatsApp and RCS campaigns, by driving the Netcore website in a browser.
 Campaigns stop at a verified **Preview**: nothing is ever published or sent.
 
-**New to the project? Start with [docs/ONBOARDING.md](docs/ONBOARDING.md).**
+**New to the project? Start with [docs/ONBOARDING.md](docs/ONBOARDING.md); current status and roadmap:
+[docs/HANDOVER.md](docs/HANDOVER.md).**
 
 ## Architecture
 
@@ -11,21 +12,23 @@ Campaigns stop at a verified **Preview**: nothing is ever published or sent.
 request ─▶ API ─▶ job store ─▶ worker ─▶ script engine or segment module ─▶ headed Chromium ─▶ Netcore
          FastAPI    SQLite    one at a time      (subprocess)
                                   ╎
-                                  └╌╌ proposed: healing agent, when the script fails (docs/HEALING_AGENT.md)
+                                  └╌╌ agent, in a fresh browser, when the script saved nothing (docs/FALLBACK.md);
+                                      in the candidate image only, not deployed
 ```
 
 | Part | Folder | What it is | Status |
 |---|---|---|---|
-| API service | `service/` | Endpoints, job store, single worker | **Live-verified.** Frozen baseline |
-| Script engine | `engines/script/` | Deterministic Playwright campaign workflows | **Live-verified** through Preview. Frozen baseline |
+| API service | `service/` | Endpoints, job store, single worker | **Live-verified** as deployed |
+| Script engine | `engines/script/` | Deterministic Playwright campaign workflows | **Live-verified** through Preview (primary engine); Google Analytics fields **offline only** |
 | Segment module | `segment/` | Deterministic list creation and CSV upload from S3 | **Live-verified.** Frozen baseline |
 | Sign-in recovery | `engines/script/netcore.py` | Recovers from a wrong page after sign-in | **Partly**: deployed; recovery itself tested offline only |
-| Campaign agent | `engines/agent/` | Doer, Observer and Teacher for SMS, RCS and WhatsApp | **Partly**: earlier supervised live runs; fixed payloads only |
+| Campaign agent | `engines/agent/` | Doer, Observer and Teacher for SMS, RCS and WhatsApp | **Partly live** (2026-12-14): RCS reached Preview with every stage verified; WhatsApp and SMS verified Setup and Audience. No run has succeeded yet; the corrections are offline only |
+| Agent fallback | `service/fallback.py` | Runs the agent when the script fails before saving anything, for all four operations | Orchestration **live-verified** on WhatsApp, SMS and RCS; **not deployed**: [FALLBACK.md](docs/FALLBACK.md) |
 | Segment agent | `engines/agent/modules/segment/` | The same, for lists | **Offline only** |
-| Healing agent | none yet | Agent takes over when the script fails | **Pending**, [proposal](docs/HEALING_AGENT.md) |
+| Healing agent | none yet | Repairs the script after a failure | **Pending**, [proposal](docs/HEALING_AGENT.md) |
 | Publishing, draft cleanup | none | | **Pending**, needs decisions |
 
-Acceptance results and limitations: [docs/API.md](docs/API.md#live-acceptance-2026-12-11).
+Acceptance results and limitations: [docs/API.md](docs/API.md#live-acceptance-2026-12-11), [docs/HANDOVER.md](docs/HANDOVER.md).
 
 ## Technology
 
@@ -52,6 +55,7 @@ viewer/             browser display and exploratory browser
 
 Dockerfile                  image with both engines: agent development, operator runs
 docker/service.Dockerfile   production image: API, script engine and segment module, no agent
+docker/fallback.Dockerfile  candidate image: the API with both engines
 docker/bin/                 commands inside the images
 docker/history/             recipes of older images on the host, for rollback
 compose.service*.yaml       production
@@ -66,6 +70,7 @@ Folder names are fixed by the Docker builds. `hard-coded-script` is a separate b
 | Compose file | For |
 |---|---|
 | `compose.service.yaml`, `compose.service-viewer.yaml` | **Production API**; its optional viewer |
+| `compose.fallback.yaml`, `compose.fallback-test.yaml` | Agent fallback for the API; its live test in a project of its own |
 | `compose.yaml` | Base for one-off containers: `offline` (no network) and `engines` |
 | `compose.private.yaml`, `compose.runtime.yaml` | Overlays: private fixtures; real settings |
 | `compose.segment.yaml`, `compose.segment-agent.yaml` | Segment script; segment agent |
@@ -136,7 +141,7 @@ Nothing here contacts Netcore.
 # API, on the host (the HTTP tests run in the image build)
 python3.11 -m unittest discover -s service/tests -t .
 
-# Script engine (102 tests) and segment module (37), in the API image
+# Script engine and segment module (37 tests), in the API image. The fallback's tests: docs/FALLBACK.md
 for d in script segment; do
   sudo docker run --rm --init --network none --cap-drop ALL --cap-add SYS_CHROOT \
     --security-opt no-new-privileges --security-opt seccomp=./docker/seccomp/chromium-seccomp.json \
@@ -155,9 +160,12 @@ sudo -E docker compose -f compose.yaml -f compose.private.yaml run --rm -w /opt/
 | Document | About |
 |---|---|
 | [ONBOARDING.md](docs/ONBOARDING.md) | Start here: reading order, how it works, your branch |
+| [HANDOVER.md](docs/HANDOVER.md) | Current status, live evidence, architecture diagrams, deployment, the roadmap |
+| [INTEGRATION.md](docs/INTEGRATION.md) | For the website developer: the four operations, calls, polling, errors, the S3 contract |
 | [API.md](docs/API.md) | The API, deployment, acceptance results, limitations |
+| [FALLBACK.md](docs/FALLBACK.md) | The agent fallback: rules, evidence, tests, the live test's commands |
 | [HEALING_AGENT.md](docs/HEALING_AGENT.md) | Where the healing agent plugs in, and what is missing |
-| [AGENT_AUDIT.md](docs/AGENT_AUDIT.md) | The agent's problems, the 172 failing tests, the plan |
+| [AGENT_AUDIT.md](docs/AGENT_AUDIT.md) | The agent: root causes, live findings and corrections, speed, the 172 failing tests |
 | [EXECUTION_RESULT.md](docs/EXECUTION_RESULT.md) | The script engine's result file |
 | [SEGMENT_MODULE.md](docs/SEGMENT_MODULE.md), [SEGMENT_AGENT.md](docs/SEGMENT_AGENT.md) | Lists: the script; the agent |
 | [BROWSER_VIEWER.md](docs/BROWSER_VIEWER.md) | Watching a run; exploring by hand |

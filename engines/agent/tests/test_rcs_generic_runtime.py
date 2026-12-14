@@ -186,6 +186,28 @@ async def test_capability_stop_while_dispatch_pending_is_an_uncertain_write():
 
 
 @pytest.mark.asyncio
+async def test_safe_recognition_miss_in_a_generic_tool_returns_to_the_doer():
+    tools = adapter()
+    tools.stage_value = 'setup'
+
+    async def missed(**_):
+        raise V2Stop('RCS_TARGET_STALE', owner='recognition', unsafe=False)
+    result = await tools._guarded_capability('browser_click', missed)(ref='e1', field='bot_name')
+    assert result['ok'] is False and result['terminal'] is False and result['retry_safe'] is True
+    assert result['code'] == 'RCS_TARGET_STALE' and tools.stop is None
+
+    async def browser_stop(**_):
+        raise V2Stop('RCS_STAGE_DOCUMENT_CHANGED', owner='browser', unsafe=False)
+    stopped = await tools._guarded_capability('browser_click', browser_stop)(ref='e1', field='bot_name')
+    assert stopped['terminal'] is True and tools.stop is stopped
+
+    pending = adapter()
+    pending.stage_value, pending.pending = 'setup', True
+    uncertain = await pending._guarded_capability('browser_click', missed)(ref='e1', field='bot_name')
+    assert uncertain['owner'] == 'uncertain_write' and uncertain['terminal'] is True and pending.stop is uncertain
+
+
+@pytest.mark.asyncio
 async def test_rcs_write_authorization_requires_claim_stage_and_no_stop():
     tools = adapter()
     await tools.capability_authorize_write()

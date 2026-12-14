@@ -212,7 +212,7 @@ Carry these into the controller design; none is resolved by schema version 1.
   id is recorded but has no live evidence; a later controller must reconcile it with the Preview
   identity before using it (for example to find a partial draft).
 - **Only successes and one sign-in failure are verified live** (2026-12-11). Every other outcome is verified
-  offline (102 tests in the container).
+  offline (119 tests in the container).
 
 ## Tests
 

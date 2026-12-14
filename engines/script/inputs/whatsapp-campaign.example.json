@@ -4,7 +4,9 @@
   "waba": "<WhatsApp business account exactly as listed in the dropdown>",
   "business_number": "<business number exactly as listed in the dropdown>",
   "tags": ["<existing tag>"],
-  "google_analytics_tracking": false,
+  "google_analytics_tracking": true,
+  "utm_source": "INT_CAMP",
+  "use_case_name": "UseCase01",
   "audience": {
     "type": "Lists/Segments",
     "include": ["<existing list or segment>"],

@@ -38,6 +38,7 @@ Create the approved regular WhatsApp campaign from the fixed create route and re
 - `browser_hover`: hover a ref to reveal menus or actions.
 - `browser_key`: press an allowed key on a ref or the focused element.
 - `browser_pointer`: coordinate click/hover/wheel on a fresh screenshot; same scope checks as browser_click.
+- `set_whatsapp_field`: the field procedure, used first: one call per field enters every approved value and returns the Observer readback; if it fails on a field, use the generic tools for that field.
 
 ## 4. Stage-wise execution procedures
 

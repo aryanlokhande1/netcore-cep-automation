@@ -284,6 +284,19 @@ class Progress:
             self._events = None
 
 
+class InducedFailure(Exception):
+    """A test failure the operator asked for. It is named as such in the result, never a natural failure."""
+
+
+def induced_failure(progress: Progress, payload: dict) -> None:
+    """Acceptance test of the agent fallback: NETCORE_INDUCED_FAILURE, set to one exact campaign name, fails that
+    campaign's run on the open Setup form, before anything is entered or saved. Any other campaign is unaffected."""
+    wanted = os.environ.get("NETCORE_INDUCED_FAILURE")
+    if wanted and payload.get("campaign_name") == wanted:
+        with progress.step("induced test failure, before any input", op="setup.induced_failure"):
+            raise InducedFailure("induced by NETCORE_INDUCED_FAILURE for this campaign name")
+
+
 def header_create(page: Page) -> Locator:
     return page.locator(".nxt-ia-header-sticky").get_by_role("button", name="CREATE", exact=True)
 
@@ -868,6 +881,7 @@ def run_campaign(settings: "Settings", payload: dict, options: dict, report: dic
                     else:
                         open_campaign_direct(page, channel.route, progress)
                     channel.verify_setup_form(page, progress)
+                    induced_failure(progress, payload)
                     channel.workflow(page, payload, progress, options["stop_after"])
                 except KeyboardInterrupt:
                     raise
@@ -880,7 +894,7 @@ def run_campaign(settings: "Settings", payload: dict, options: dict, report: dic
     except UncertainOutcome as exc:
         progress.report_failure(f"outcome uncertain, not retried: {exc}", "uncertain", type(exc).__name__)
         code = 3
-    except (StageError, CreateBlocked, LandingUnavailable, AuthenticationNotVerified) as exc:
+    except (StageError, CreateBlocked, LandingUnavailable, AuthenticationNotVerified, InducedFailure) as exc:
         progress.report_failure(str(exc), error=type(exc).__name__)
     except TimeoutError as exc:
         blocker = pointer_blocker(exc)

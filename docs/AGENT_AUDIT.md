@@ -1,4 +1,147 @@
-# Agent audit, 2026-12-11
+# Agent audit and upgrade, 2026-12-14
+
+For whoever works on the agent next. What the four live WhatsApp fallback runs showed, why the agent failed where the
+script succeeds, what was changed, how it was tested, and what is still open. Paths are relative to `engines/agent`
+unless they start with `service/`, `tools/` or `docs/`.
+
+Evidence used: the names-only timelines of runs 3 and 4 (`tools/fallback-test/live-test whatsapp-N timeline`), the
+strategy store of run 3's isolated state volume, the source, and the test runs listed below. The outputs volumes
+(traces, Teacher reviews) were **not** read: the project rules forbid it.
+
+**Status words.** *Implemented*: in the repository. *Tested offline*: passed in a container with no network, with real
+Chromium on local pages where stated. *Verified live*: shown in a run against Netcore. Items 1 to 6 were exercised in
+the approved live batch of 2026-12-14 (one fallback run per channel, [below](#live-batch-2026-12-14-findings-and-corrections));
+items 10 to 13 are its corrections, tested offline only.
+
+## Confirmed root causes
+
+| # | Finding | Evidence |
+|---|---|---|
+| 1 | **The WhatsApp and SMS Doers had no field procedure.** Every control was driven one primitive per model turn (`browser_observe`, click, type, click, ...), each followed by an Observer readback. The RCS procedure (`set_rcs_field`) existed but was registered for RCS only (`shortcuts=False` for WhatsApp and SMS), and the job builder switched it off for RCS too whenever a field had several values (several tags, include lists). | Run 4 Setup: 19 Doer model calls, 19 tool calls, 8 dispatches, 11 readbacks, 89 s. Run 3: 19 / 19 / 8 / 10, 91 s. The script's whole run, sign-in included, took 34 s |
+| 2 | **Runs 3 and 4 failed the same way:** after choosing the Audience lists with single clicks, the Doer called advance with the list panel still open. The transition dismissed the panel by its backdrop (`POPUP_ONLY`); closing it sent one Fetch POST and one XHR POST inside the transition's write window, and the gate correctly stopped as an uncertain write. The script never hits this because it closes every panel with Escape right after its choice (`close_panels`). | Both timelines: click, click, type, click, advance, `transition_popup_dismissed`, `transition_popup_unconfirmed` (`no_possible_write_request`; run 4 `Fetch:POSTx1`, `XHR:POSTx1`) |
+| 3 | **Run 3's "new strategy version" contained no new guidance.** Version `47597ce2` differs from its parent in the version line only; so does `6e05eb64` from the earlier run `d7961fc8`. The Teacher classified run 3 as `NO_CHANGE`; the status-only fallback then published a version because evidence references (never shown to the Doer) changed. | `strategy.diff` of both versions in run 3's state volume |
+| 4 | **Run 4 could not load run 3's learning anyway.** `live-test ... preflight` seeds every test from the deployed volume `netcore-service_agent-runtime-state`; run 3 wrote to its own test volume. Normal deployment (`compose.fallback.yaml`) uses one shared volume, so learning does persist there; only the acceptance harness broke the chain. | `tools/fallback-test/live-test` preflight step 1; volumes listed by `docker volume ls` |
+| 5 | **The advertised field procedure could not target the job's own fields.** `FieldArgs.field` was the fixed RCS field list, so even on RCS the UTM fields the job adds were not accepted. | `modules/rcs/tools.py` `FIELD_NAMES` |
+
+Earlier root causes, already corrected before this session and kept: the Observer's single-sample stop on a fragment
+change (runs 1 and 2, `MIN_PROTECT_SAMPLES`), and the request monitor's definition of a write (run 3).
+
+## Guardrails reviewed
+
+The transition gate in finding 2 behaved correctly: Next Step saves the draft, and requests inside its window cannot be
+told apart from that save. The defect was that the agent let a panel's own requests fall into that window. It is
+not relaxed. Other gates reviewed and kept: payload hash grant, tenant and route protection, the claim before the first
+write, the Observer readback after every write, no retry of an uncertain write, refusal of fields the agent does not
+read. The generic browser tools used to end the run on any `V2Stop` (`_guarded_capability`), including recognition
+stops where nothing was dispatched, while the composed tools (`set_*_field`, `advance_*`) returned those as
+recoverable. They now follow the composed tools' rule (item 7 below); unsafe, uncertain and non-recognition stops still
+end the Doer.
+
+## What was changed (implemented, tested offline)
+
+1. **One field procedure for every channel** (`set_whatsapp_field`, `set_sms_field`, `set_rcs_field`;
+   `modules/rcs/tools.py` `set_field`). For a picker or tag field it opens the field's own panel, searches the value
+   the Observer names next (`next_index`, new in `modules/rcs/surface.py`), clicks the exact option, verifies that the
+   count of missing values fell by exactly one (`partial_selected`), repeats for every value, and closes the panel with
+   Escape (`close_field_panel`, the script's `close_panels`). Anything unverified after a click stays an uncertain
+   write. Text, switch, radio, retained (RCS Medium) and calendar fields keep their procedures; the SMS template
+   gallery is left to the generic tools. The schema is built per channel from the job's own writable fields.
+2. **The Doer uses it first.** `execution_state.next` recommends the procedure for the earliest field; after a failure
+   on a field it recommends the generic tools. The WhatsApp/SMS working method and the RCS prompt say so.
+3. **Panels are closed when Escape cannot reach them.** Dismissal gives focus back to the field's own control first
+   (no click), and `advance` also closes open tag panels, not only pickers.
+4. **No content-free strategy versions.** `save_revision` publishes nothing when the rendered guidance equals the
+   parent's (`learning/procedural.py`); it records `<channel>_working_strategy_unchanged`.
+5. **Learning carries across acceptance runs.** `live-test CHANNEL preflight FROM` seeds the test from an earlier
+   run's state volume, so the next run loads what the previous Teacher learned.
+6. **Knowledge.** `skills/campaign/KNOWLEDGE.md`: one shared page of Netcore campaign knowledge with an evidence label
+   per fact (script-live, agent-live, untested), loaded into all three Doer prompts; its SHA-256 is in the attempt
+   evidence (`knowledge_sha256`) and a copy in the run folder (`loaded-KNOWLEDGE.md`). WhatsApp and SMS SKILL.md now
+   describe the procedure-first method, several values per field, and closing panels per field. The RCS SKILL.md is
+   hash-pinned (`skills/rcs/version.json`) and was not changed.
+
+7. **Generic tools recover like the composed tools** (`modules/rcs/capability_adapter.py` `_guarded_capability`): a
+   safe recognition stop with nothing dispatched returns `ok: false, terminal: false` to the Doer, which can try another
+   approach; a stop while a dispatch is pending is still an uncertain write, and browser, authorization or unsafe stops
+   still end the Doer (`tests/test_rcs_generic_runtime.py`).
+8. **Teacher and strategy vocabulary.** The WhatsApp and SMS tool lists the strategy renders (and the Teacher reads as
+   its parent) now include `set_whatsapp_field` / `set_sms_field`; the seeds `strategy.generic.md` were re-rendered
+   from their unchanged JSON (whose pinned SHA-256 is unchanged). Teacher text naming the procedure validates; an
+   unregistered name is refused (`tests/test_field_procedure.py`). Event rows and the Teacher's tool catalog already
+   used the public names (`channel.public`). The Teacher's `Diagnosis.approach` vocabulary is unchanged (open item).
+9. **RCS skill and runtime.** The RCS SKILL.md is the operator's pinned baseline (one tag, one list, Google Analytics
+   off). It stays unchanged; the RCS Doer prompt now says that where it differs from the approved payload (several tags
+   or lists, Google Analytics on), the payload governs (`modules/rcs/workflow.py`).
+
+Not changed: the script engine, the segment module, the API service, the fallback orchestration, Dockerfiles, Compose
+files.
+
+## Live batch, 2026-12-14: findings and corrections
+
+One fallback run per channel on the upgraded agent (`docs/FALLBACK.md`, Live results). Every finding below comes from the
+run's names-only timeline (`live-test CHANNEL timeline`); no trace or output volume was read.
+
+| Run | Verified live | Stopped at | Confirmed cause | Owner |
+|---|---|---|---|---|
+| WhatsApp `878a6990` | Setup (all five analytics fields), Audience | Content, before Next Step: `WHATSAPP_PROTECTED_TAB_OWNERSHIP_CHANGED` | The agent's CDP guard closed its own browser websocket: `sent_close_code: 1009` (message too big). One CDP message on the Content page exceeded the 4 MiB `max_size` of `browser/navigation_guard.py`; the Observer then rightly found the protected tab gone | code |
+| SMS `9a0876f9` | Setup, Audience | Content: `SMS_PREVIEW_UNREACHED` after 67 Doer model calls without a dispatch | `set_sms_field(sms_channel)` returned `SMS_PICKER_CONTROL_UNBOUND`: the Channel combobox has no exact label, and the shared Observer (`modules/rcs/surface.py`) matches labels exactly. The earlier SMS agent and the script bind it by name pattern. The Doer then only observed and scrolled. Teacher: `CODE_FIX_REQUIRED` | code |
+| RCS `05ece00e` | Setup, Audience, Content, Schedule; Preview reached with exact name and ID 19602 | Preview: `RCS_PREVIEW_FIELDS_UNVERIFIED` | One Google Analytics row was displayed and read (one label, one value) but was not On, Enabled or Yes. Its wording is unknown: values never leave the page | Observer vocabulary (cause partly open) |
+
+Also seen: WhatsApp's template option went stale between search and click (`TARGET_STALE`, nothing dispatched); the Doer
+recovered with a generic click, as designed.
+
+Corrections (implemented, tested offline, **not verified live**):
+
+10. **CDP message size** (`browser/navigation_guard.py`, `browser/readonly_cdp.py`): `CDP_MAX_MESSAGE = 2**28` for
+    both browser-level clients, and the guard's `Network.enable` asks for no request bodies (`maxPostDataSize: 0`; it
+    never reads them). Test: a 5 MiB event over a real local websocket (`tests/test_target_attach_repair.py`).
+11. **SMS Channel binding** (`modules/rcs/surface.py`): when no control has an exact label, the one visible combobox
+    whose name says channel and not sender, domain, type, category or group (the script's `SMS_CHANNEL`); two such
+    controls bind nothing (`tests/test_campaign_surface.py`).
+12. **Preview yes/no rows** (`modules/rcs/surface.py`): True and False accepted, as the script's `on_off`; an unmatched
+    row records `value_shapes` (`on_word`, `off_word` or `other_<length>`), never the text. The next RCS run shows
+    which it is.
+13. **Stale option after a search** (`modules/rcs/tools.py` `set_field`): one re-sample and re-bind when the option
+    went stale before any click (`picker_option_rebind`); a second miss goes to the Doer
+    (`tests/test_field_procedure.py`).
+
+The diagnosis tool (`tools/fallback-test/timeline.py`) now also prints the targeted field name, the Observer's
+per-field true/false readback, Preview's unverified and not-displayed fields with value-free diagnostics, and the
+guard's websocket close codes.
+
+## Speed: measured
+
+| | Script, live | Agent before (run 4) | Agent after (batch) |
+|---|---|---|---|
+| Whole job (script to its induced stop, then agent) | 34 to 37 s | 2 min 36 s, stopped in Audience | WhatsApp 2 min 8 s, SMS 4 min 16 s, RCS 2 min 42 s (agent part, sign-in included) |
+| Agent sign-in | — | — | 26 to 31 s |
+| Setup | not recorded per stage | 89 s, 19 Doer model calls | WhatsApp 57.5 s / 6 calls; SMS 38 s / 5; RCS 46 s / 7 |
+| Audience | — | stopped | WhatsApp 14.7 s / 3; SMS 13.4 s / 3; RCS 14.2 s / 3 |
+| Content, Schedule | — | — | RCS 14.2 s / 2 and 39.1 s / 3 |
+| Doer model calls, whole run | — | — | WhatsApp 15, SMS 76 (67 of them the Content stall), RCS 16; Teacher 0, 1, 3 |
+
+The RCS agent reached Preview in about 1 min 47 s of campaign work: roughly 3 to 4 times the script's whole run. Token
+counts and cost are in each run's `model-usage.json` (outputs volume; not read here).
+
+## Offline test results
+
+Reported in [FALLBACK.md](FALLBACK.md#test-results-2026-12-14-upgrade): 172 known failures, identical to the baseline; none new.
+
+## Open items, in order
+
+Detailed, with files and completion criteria: [HANDOVER.md](HANDOVER.md#roadmap).
+
+1. Verify corrections 10 to 13 live: one run per channel on the final `fallback-candidate`.
+2. Runs 3, 4 and the batch's three runs are `needs_reconciliation`, each with a kept, unpublished draft (run 3: ID
+   18063; RCS: ID 19602; run 4 found on Drafts page 1). The admin tool has no state for "partial draft kept".
+3. If RCS Preview's Google Analytics row is still unverified, read its `value_shapes` and extend the vocabulary.
+4. The Teacher's `Diagnosis.approach` vocabulary is primitive-level; per-field procedure lessons are not modelled.
+5. Learning promotion from a test volume to the deployed one is a manual copy; no run in the batch saved a version.
+6. The 172 pre-existing test failures (2026-12-11 audit below) are unchanged.
+
+---
+
+# Agent audit, 2026-12-11 (history)
 
 For whoever works on the agent next. A read-only review of `engines/agent` and of how it would serve as the fallback.
 Nothing was changed or run for it: test findings come from a saved container run of 2026-12-10, behaviour from the source.

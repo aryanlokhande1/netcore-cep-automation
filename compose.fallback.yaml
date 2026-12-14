@@ -1,0 +1,38 @@
+# Adds the agent fallback to the API (docs/FALLBACK.md). Leave this file out to roll back.
+#   sudo docker compose --env-file /srv/netcore-private/service.env -f compose.service.yaml -f compose.fallback.yaml up -d
+# Settings, in service.env:
+#   NETCORE_AGENT_FALLBACK    operations the agent may finish: campaign_rcs,campaign_whatsapp,campaign_sms,segment
+#                             (default: none, so the API behaves exactly as without this file)
+#   NETCORE_AGENT_TIMEOUT     seconds one agent run may take (default 1800)
+#   NETCORE_INDUCED_FAILURE   acceptance test only: the exact name of the one campaign whose script run must fail
+x-image: &image
+  image: ${NETCORE_FALLBACK_IMAGE:-netcore-service:fallback-candidate}
+
+services:
+  api:
+    <<: *image
+  worker:
+    <<: *image
+    environment:
+      NETCORE_AGENT_FALLBACK: ${NETCORE_AGENT_FALLBACK:-}
+      NETCORE_AGENT_TIMEOUT: ${NETCORE_AGENT_TIMEOUT:-1800}
+      NETCORE_INDUCED_FAILURE: ${NETCORE_INDUCED_FAILURE:-}
+    secrets: [agent_env]
+    tmpfs:
+      - /opt/netcore/agent/profiles:uid=10001,gid=10001,mode=0700
+    volumes:
+      # The agent's evidence, claims and learned strategies: the same volumes the engines' containers use.
+      - agent-outputs:/opt/netcore/agent/outputs
+      - agent-runtime-state:/opt/netcore/agent/.runtime-state
+
+volumes:
+  agent-outputs:
+    external: true
+    name: netcore-service_agent-outputs
+  agent-runtime-state:
+    external: true
+    name: netcore-service_agent-runtime-state
+
+secrets:
+  agent_env:
+    file: ${NETCORE_PRIVATE_DIR:-/srv/netcore-private}/.env

@@ -197,9 +197,19 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    return [...inlineValues,...pairedValues];
  }).filter(value=>value&&(s.stage!=='preview'||!/[:\uFF1A]$/.test(value))&&!/^(?:[-\u2013\u2014]+|\.{2,}|n\/a)$/i.test(value));
  const uniqueValue=values=>[...new Set(values)].length===1?values[0]:null;
- const matching=(actual,wanted)=>typeof wanted==='boolean'
-   ? exact(actual,wanted?['On','Enabled','Yes','Send later']:['Off','Disabled','No'])
-   : wanted==='Lists/Segments'?exact(actual,['Lists/Segments','Lists / Segments']):actual===wanted;
+ // One approved value or several: all of them, in any order, and nothing else.
+ const listOf=wanted=>[].concat(wanted);
+ const sameSet=(found,wanted)=>{const want=listOf(wanted);
+   return !!found&&found.length===want.length&&want.every(v=>found.includes(v));};
+ // Displayed text for several values: complete, incomplete (the page shortens long lists) or different.
+ const listStatus=(values,wanted)=>{
+   const parts=[...new Set(values.flatMap(v=>v.split(/\s*,\s*/)).filter(Boolean))].filter(v=>!/^\+\s*\d+(?:\s*more)?$/i.test(v));
+   if(!parts.length)return 'UNREADABLE';
+   if(parts.some(v=>!wanted.includes(v)))return 'MISMATCH';
+   return wanted.every(v=>parts.includes(v))?'MATCH':'UNREADABLE';};
+ const matching=(actual,wanted)=>Array.isArray(wanted)?listStatus(actual===null?[]:[actual],wanted)==='MATCH':typeof wanted==='boolean'
+   ? exact(actual,wanted?['On','Enabled','Yes','True','Send later']:['Off','Disabled','No','False'])
+   : ['Lists/Segments','Segments/Lists'].includes(wanted)?exact(actual,['Lists/Segments','Lists / Segments','Segments/Lists','Segments / Lists']):actual===wanted;
  const summaryLabels={campaign_name:['Campaign name'],bot_name:['Bot name','Bot'],
    tags:['Tags','Tag','Campaign tags'],google_analytics_tracking:['Google Analytics tracking','GA tracking','Enable Google Analytics tracking'],
    audience_type:['Audience type','Audience mode'],include:['Include list/segment','Included list/segment','Included Audience','Include Audience','Target audience'],
@@ -208,10 +218,18 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    schedule:['Scheduled date and time','Schedule','Send date and time'],ttl:['Time to live','TTL'],timezone:['Timezone','Time zone'],
    ...(s.summary_labels||{})};
  const controls={text:'input:not([type=password]):not([type=hidden]):not([type=email]):not([type=search]):not([type=radio]):not([type=checkbox])',
+   retained:'input:not([type=password]):not([type=hidden]):not([type=email]):not([type=search]):not([type=radio]):not([type=checkbox])',
    picker:'select,[role=combobox],button[aria-haspopup]',tag:'input[role=combobox],[role=combobox],button[aria-haspopup]',
    switch:'input[type=checkbox],[role=switch],[role=checkbox]',radio:'input[type=radio],[role=radio]'};
  const owners=(s.stage==='audience'||s.stage==='content')?campaignPickerOwners(s.stage):{};
  const tagsRoot=e=>e.closest('mat-form-field,[role=group]')||e.parentElement;
+ const chipLabels=(e,wanted)=>list(tagsRoot(e),'mat-chip,mat-chip-row,mat-chip-option,[role=option][aria-selected=true]').map(chip=>{
+   const label=chipParts(chip,'\u00d7').label;
+   if(listOf(wanted).includes(label))return label;
+   const marker=oneOf([...chip.querySelectorAll('button,mat-icon')].filter(n=>visible(n)&&
+     (n.hasAttribute('matchipremove')||n.matches('[aria-label^=Remove]'))));
+   return campaignText(collectChipLabel(chip,marker));
+ });
  const hits={};
  const ga=s.stage==='setup'?gaTrackingOwners(document.body):null;
  const gaAnchors=ga?gaLeaves(document.body,gaLabels).filter(e=>!summary?.contains(e)&&
@@ -265,7 +283,63 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    oneOf(list(overlayContainer,'.cdk-overlay-backdrop.cdk-overlay-backdrop-showing')):null;
 
  const switchDiagnostics={};
+ // SMS templates are a gallery of cards; after Use, a summary with "Change Template" replaces it (both read as the
+ // deterministic script reads them, live 20261207-133000). Verified only by the exact name and Template ID.
+ const smsGallery=(name,id)=>{
+   const own=n=>campaignText([...n.childNodes].filter(c=>c.nodeType===3).map(c=>c.textContent).join(' '));
+   const path=n=>n&&visible(n)?cssPath(n):null;
+   const out={selected:false,change:null,heading:null,toggle:null,search:null,searched:false,listed:0,card:null,menu:null,use:null};
+   const all=list(document,'body *');
+   const change=oneOf(all.filter(n=>n.matches('button,[role=button],a')&&
+     /^change template$/i.test(campaignText(n.innerText)||campaignText(n.getAttribute('aria-label')))));
+   if(change){
+     out.change=path(change);
+     const idOf=n=>/^Template ID\s*:{1,2}\s*(\d+)$/i.exec(campaignText(n.innerText))?.[1]??null;
+     const ids=all.filter(n=>idOf(n)&&![...n.children].some(c=>idOf(c)===idOf(n)));
+     for(let owner=change.parentElement;owner&&owner!==document.body;owner=owner.parentElement){
+       const found=ids.filter(n=>owner.contains(n));
+       if(found.length>1)break;
+       if(!found.length)continue;
+       out.selected=idOf(found[0])===id&&all.filter(n=>owner.contains(n)&&own(n)===name).length===1;
+       if(out.selected)break;
+     }
+     return out;
+   }
+   const heading=oneOf(list(document,'h1,h2,h3,h4,h5,h6,strong').filter(n=>
+     /^select from existing templates$/i.test(campaignText(n.textContent))));
+   if(!heading)return out;
+   out.heading=path(heading);
+   const bar=oneOf([...document.querySelectorAll('nxt-search-bar[sit="sms-template-search"]')]);
+   if(bar){
+     const input=oneOf([...bar.querySelectorAll('input')].filter(n=>!n.disabled&&!n.readOnly&&visible(n)));
+     out.search=path(input);out.searched=!!input&&input.value===name;
+     if(!input)out.toggle=path(oneOf(list(bar,'mat-icon.mat-search-icon-search')));
+   }
+   const cards=list(document,'nxt-sms-saved-template .sms-template-thumbnail');
+   out.listed=cards.length;
+   const nameOf=c=>{const n=c.querySelectorAll('[id^="preview_template_button_"]');return n.length===1?campaignText(n[0].textContent):null;};
+   const cardId=c=>{const ids=[...c.querySelectorAll('span')].map(n=>/^ID:\s*(\d+)$/i.exec(campaignText(n.textContent))?.[1]).filter(Boolean);
+     return ids.length===1?ids[0]:null;};
+   const card=oneOf(cards.filter(c=>nameOf(c)===name&&cardId(c)===id));
+   if(!card)return out;
+   out.card=path(card);
+   const menu=oneOf([...card.querySelectorAll('.nxt-hover-action-btn button[aria-haspopup="menu"]')]);
+   out.menu=path(menu);
+   const popup=menu&&menu.getAttribute('aria-expanded')==='true'?document.getElementById(menu.getAttribute('aria-controls')||''):null;
+   if(popup&&visible(popup))out.use=path(oneOf(list(popup,'[role=menuitem]').filter(n=>/^use\W*$/i.test(campaignText(n.innerText)))));
+   return out;
+ };
  for(const [key,spec] of Object.entries(s.fields)){
+   if(spec.kind==='gallery'){
+     const gallery=smsGallery(s.values[key],s.values.template_id);
+     const control=gallery.change||gallery.search||gallery.toggle||gallery.heading;
+     if(control){
+       const r=one(control).getBoundingClientRect();
+       hits[key]={control,target:null,native:false,selected:gallery.selected,gallery,
+         rect:{x:r.x,y:r.y,width:r.width,height:r.height}};
+     }
+     continue;
+   }
    if(!controls[spec.kind])continue;
    let candidates=[...document.querySelectorAll(controls[spec.kind])].filter(e=>
      (visible(e)||[...(e.labels||[])].some(visible))&&exact(label(e),spec.labels)&&
@@ -277,6 +351,15 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    if(!candidates.length){
      const owned=owners[{include:'include_audience',exclude:'exclude_audience',template_name:'template'}[key]];
      if(owned)candidates=[owned];
+   }
+   if(!candidates.length&&key==='sms_channel'){
+     // Live 9a0876f9: SMS Content's channel combobox has no exact label (SMS_PICKER_CONTROL_UNBOUND). The script's
+     // live-verified rule (engines/script SMS_CHANNEL) and the earlier SMS agent's companion rule: the one visible
+     // combobox whose name says channel and not sender, domain, type, category or group.
+     const named=[...document.querySelectorAll(controls.picker)].filter(e=>visible(e)&&
+       /\bchannel\b/i.test(label(e))&&!/\b(?:sender|domain|type|category|group)\b/i.test(label(e))&&
+       !e.closest('[role=listbox],mat-expansion-panel,header,nav,[role=navigation]'));
+     if(named.length===1)candidates=named;
    }
    if(!candidates.length&&(spec.kind==='tag'||spec.kind==='picker'||spec.kind==='switch')){
      // Live cefbef90: WhatsApp's "Contact limit" is a role=heading followed by an unlabeled switch.
@@ -310,6 +393,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    let selected=false;
    const wanted=s.values[key];
    if(spec.kind==='text')selected=e.value===wanted;
+   if(spec.kind==='retained')selected=e.value.trim()!=='';  // the application's own value: any
+   let next=listOf(wanted)[0];  // the approved value to choose now: the first one not selected yet
    if(spec.kind==='switch'||spec.kind==='radio'){
      const actual=e.matches('input')?e.checked:e.getAttribute('aria-checked');
      const expected=spec.kind==='radio'?true:wanted;
@@ -318,19 +403,16 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    if(spec.kind==='picker'){
      const picked=e.matches('select')?[campaignText(e.selectedOptions[0]?.textContent)]:campaignSelection(e);
      const chip=[...e.querySelectorAll('mat-chip,mat-chip-row,mat-chip-option,[role=option][aria-selected=true]')].some(visible);
-     selected=!!picked&&picked.length===1&&picked[0]===wanted&&(!['include','exclude'].includes(key)||chip||
+     next=listOf(wanted).find(v=>!(picked||[]).includes(v))??next;
+     selected=sameSet(picked,wanted)&&(!['include','exclude'].includes(key)||chip||
        [...e.querySelectorAll('button,mat-icon,[role=button]')].some(n=>visible(n)&&['x','\u00d7','\u2715'].some(mark=>chipActionCue(n,mark))));
    }
    if(spec.kind==='tag'){
-     const chips=list(tagsRoot(e),'mat-chip,mat-chip-row,mat-chip-option,[role=option][aria-selected=true]');
-     selected=chips.length===1&&chipParts(chips[0],'\u00d7').label===wanted;
-     if(chips.length===1&&!selected){
-       const marker=oneOf([...chips[0].querySelectorAll('button,mat-icon')].filter(n=>visible(n)&&
-         (n.hasAttribute('matchipremove')||n.matches('[aria-label^=Remove]'))));
-       selected=campaignText(collectChipLabel(chips[0],marker))===wanted;
-     }
+     const picked=chipLabels(e,wanted);
+     next=listOf(wanted).find(v=>!picked.includes(v))??next;
+     selected=sameSet(picked,wanted);
    }
-   hits[key]={control:cssPath(e),target:actionable(target)&&!e.disabled?cssPath(target):null,
+   hits[key]={control:cssPath(e),target:actionable(target)&&!e.disabled&&!(spec.kind==='retained'&&(e.readOnly||e.getAttribute('aria-disabled')==='true'))?cssPath(target):null,
       native:e.tagName==='SELECT',selected,rect:{x:target.getBoundingClientRect().x,y:target.getBoundingClientRect().y,
         width:target.getBoundingClientRect().width,height:target.getBoundingClientRect().height}};
    if(s.picker!==key)continue;
@@ -354,16 +436,19 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
      const candidates=list(popup,'[role=option],mat-option').filter(actionable);
      optionCount=candidates.length;
      if(spec.kind==='tag'){
-       const existing=candidates.map(n=>exactTagAddAction(n,wanted)).filter(Boolean);
+       const existing=candidates.map(n=>exactTagAddAction(n,next)).filter(Boolean);
        choice=oneOf(existing);
      }else{
-       choice=oneOf(candidates.filter(n=>campaignOptionExact(n,wanted,key==='template_name'?'template':key)));
+       choice=oneOf(candidates.filter(n=>campaignOptionExact(n,next,key==='template_name'?'template':key)));
      }
    }
    const nativeOptions=e.matches('select')?[...e.options].filter(o=>!o.disabled&&
-     !o.closest('optgroup[disabled]')&&campaignText(o.textContent)===wanted&&
+     !o.closest('optgroup[disabled]')&&campaignText(o.textContent)===next&&
      [...e.options].filter(candidate=>candidate.value===o.value).length===1):[];
-   hits[key].picker={popup:popup?cssPath(popup):null,search:search?cssPath(search):null,searched:!!search&&search.value===wanted,
+   hits[key].picker={missing:spec.kind==='tag'?listOf(wanted).filter(v=>!chipLabels(e,wanted).includes(v)).length
+        :listOf(wanted).filter(v=>!(campaignSelection(e)||[]).includes(v)).length,
+      next_index:listOf(wanted).indexOf(next),
+      popup:popup?cssPath(popup):null,search:search?cssPath(search):null,searched:!!search&&search.value===next,
       option:choice&&actionable(choice)?cssPath(choice):null,option_count:optionCount,
       expanded:expanded==='true'?true:expanded==='false'?false:null,focus_owned:focusOwned,
       known_selection:spec.kind==='tag'?[...tagsRoot(e).querySelectorAll('mat-chip,mat-chip-row,mat-chip-option')].filter(visible).map(n=>campaignText(n.innerText))
@@ -376,6 +461,7 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
      const values=rows(summaryAreas,summaryLabels[key]).filter(value=>
        !Object.values(summaryLabels).some(labels=>exact(value,labels))&&
        (typeof wanted!=='boolean'||exact(value,['On','Off','Enabled','Disabled','Yes','No','Send later','Send now'])));
+     if(Array.isArray(wanted))return [key,listStatus(values,wanted)];
      return [key,values.length===0?'UNREADABLE':values.every(value=>matching(value,wanted))?'MATCH':'MISMATCH'];
    }));
  const summaryMatches=Object.fromEntries(Object.entries(summaryStatus).map(([key,status])=>[key,status==='MATCH']));
@@ -391,6 +477,10 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    const actual=uniqueValue(rows(previewRoot?[previewRoot]:[],names));
    if(['schedule','timezone','ttl'].includes(key))previewRows[key]=actual;
    else if((s.preview_optional||['audience_type','exclude_enabled']).includes(key)&&actual===null)previewRows[key]=null;
+   else if(Array.isArray(s.values[key])){
+     const status=listStatus(rows(previewRoot?[previewRoot]:[],names),s.values[key]);
+     previewRows[key]=status==='UNREADABLE'?null:status==='MATCH';
+   }
    else if(Object.hasOwn(s.values,key))previewRows[key]=matching(actual,s.values[key]);
  }
  // Why each Preview row was or was not read: how it was identified, and per contract key the number of displayed
@@ -398,8 +488,14 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
  const previewDiagnostics=s.stage==='preview'?{heading:!!finalHeading,heading_scope:!!finalRoot,name_anchored:nameAnchored,
    rows:Object.fromEntries(Object.entries(summaryLabels).map(([key,names])=>{
      const labelled=previewRoot?orderedPairs(previewRoot).filter(p=>exact(p.label_text,names)):[];
+     const shown=rows(previewRoot?[previewRoot]:[],names);
+     // Live 05ece00e: one Google Analytics row was read and did not match. For a yes/no field, the shape of what
+     // was shown (an on word, an off word, or other text and its length), never the text itself.
+     const shape=typeof s.values[key]==='boolean'&&shown.length?[...new Set(shown)].slice(0,3).map(v=>
+       exact(v,['On','Enabled','Yes','True'])?'on_word':exact(v,['Off','Disabled','No','False'])?'off_word':
+       'other_'+String(campaignText(v).length)):undefined;
      return [key,{labels:labelled.length,reasons:[...new Set(labelled.map(p=>p.reason))],
-       distinct_values:new Set(rows(previewRoot?[previewRoot]:[],names)).size}];}))}:null;
+       distinct_values:new Set(shown).size,...(shape?{value_shapes:shape}:{})}];}))}:null;
  const ttlState=s.stage==='schedule'&&s.ttl!==false?rcsTtlState():null;
  // Labeled Summary rows of the committed schedule (live 9453a84f: the applied value and the default TTL
  // were displayed while the TTL section bound no control). Date/zone-shaped values only.
@@ -454,7 +550,8 @@ SURFACE = r'''(s=>{''' + V2_LABEL_HELPERS + TAG_CHIP_HELPERS + CAMPAIGN_PICKER_H
    diagnostics:ownedRows.diagnostics}:null;
  const ttlValue=ttlState?.status==='BOUND'?ttlState.value:null;
  const preview=campaignPreviewRegion();
- const messagePopulated=!!preview&&(
+ // An SMS gallery template has no message preview; its summary already proved the exact name and Template ID.
+ const messagePopulated=!!hits.template_name?.gallery?.selected||!!preview&&(
    campaignText(preview.innerText).replace(/^(?:template|message|rcs|live)?\s*preview\s*/i,'').length>0||
    [...preview.querySelectorAll('img,video')].some(n=>visible(n)&&n.currentSrc));
  const actions=list(document,'button,[role=button],input[type=submit]');

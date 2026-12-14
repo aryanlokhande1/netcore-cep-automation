@@ -1,6 +1,7 @@
 # Start here
 
-For a developer joining the project, whose first task is the healing agent.
+For a developer joining the project. Current status, live evidence and the prioritized roadmap are in
+[HANDOVER.md](HANDOVER.md); read this page first.
 
 ## The project in one minute
 
@@ -10,20 +11,23 @@ WhatsApp and RCS campaigns. A campaign stops at **Preview**: publishing or sendi
 There are two ways to do the same work:
 
 - **Scripts** (`engines/script`, `segment`): fixed steps, no AI. The API runs these, and they work. They are **frozen**.
-- **The agent** (`engines/agent`): AI models that look at the page and decide what to do. It exists, but nothing runs it
-  automatically yet.
+- **The agent** (`engines/agent`): AI models that look at the page and decide what to do. The fallback runs it after
+  a safe script failure ([FALLBACK.md](FALLBACK.md)). Its orchestration is verified live; the agent itself reached
+  Preview on RCS but has not yet completed a campaign; it is not deployed.
 
-**The task:** when a script fails, let the agent finish the job safely. This is the *healing agent*.
+**The work ahead:** make the agent finish each channel live, show that it learns across runs, then let it repair the
+script (the *healing agent*). The order and details: [HANDOVER.md](HANDOVER.md#roadmap).
 
 ## Reading order
 
 | | Read | To learn |
 |---|---|---|
+| 0 | [HANDOVER.md](HANDOVER.md) | status, live evidence, architecture diagrams, deployment, roadmap |
 | 1 | [README.md](../README.md) | parts, folders, technology, build and tests |
 | 2 | [CLAUDE.md](../CLAUDE.md) | the hard rules: they apply to people too |
 | 3 | [API.md](API.md), [EXECUTION_RESULT.md](EXECUTION_RESULT.md) | jobs and their states; what a script reports when it fails |
 | 4 | [HEALING_AGENT.md](HEALING_AGENT.md) | where the new code plugs in |
-| 5 | [AGENT_AUDIT.md](AGENT_AUDIT.md) | what is wrong with the agent today, and the order to fix it |
+| 5 | [AGENT_AUDIT.md](AGENT_AUDIT.md) | the agent's root causes, live findings and corrections, and open items |
 | 6 | [AGENTS.md](../engines/agent/AGENTS.md), then `ARCHITECTURE.md`, `MCP_CONTRACT.md` and `DECISIONS.md` in `engines/agent/docs/` | the agent's rules and design |
 | 7 | [SEGMENT_AGENT.md](SEGMENT_AGENT.md) | the best example of how an agent job should work |
 
@@ -55,12 +59,14 @@ less certain is `needs_reconciliation`, and a person must look in Netcore. Never
 | Controller | starts and ends the run, enforces limits (LangGraph) | no | `modules/rcs/workflow.py` |
 | Login Doer | signs in once, in a fresh browser | yes | `modules/login/` |
 | Campaign Doer | chooses the next browser action (Deep Agents) | yes | `modules/rcs/workflow.py` |
-| Browser tools | the only actions a Doer has (MCP, Stagehand) | no | `app/browser_mcp.py`, `browser/`, `modules/rcs/tools.py` |
+| Field procedure | `set_<channel>_field`: one field end to end, as the script does it; the Doer's first choice | no | `modules/rcs/tools.py` `set_field` |
+| Browser tools | the only actions a Doer has (MCP, Stagehand); the procedure's recovery | no | `app/browser_mcp.py`, `browser/`, `modules/rcs/tools.py` |
 | Observer | reads the page and decides whether a field really holds the approved value | no | `modules/rcs/observer.py`, `modules/rcs/surface.py` |
 | Teacher | after the browser closes, studies the run and improves the instructions | yes | `modules/rcs/workflow.py`, `learning/` |
 
-RCS and WhatsApp share `modules/rcs/`; WhatsApp's own parts are the `campaign_*.py` files in `modules/whatsapp/`. SMS has
-`modules/sms/`, segments `modules/segment/`. The command line is `app/cli.py` (`netcore-segment-agent` for segments).
+All three campaign channels run on `modules/rcs/` (entry: `modules/campaign_job.py`); WhatsApp's and SMS's own parts
+are the `campaign_*.py` files in `modules/whatsapp/` and `modules/sms/`. Segments: `modules/segment/`. Shared page
+knowledge for every Doer: `skills/campaign/KNOWLEDGE.md`. The command line is `app/cli.py` (`netcore-segment-agent` for segments).
 
 The Doer saying "done" counts for nothing: only the Observer's reading does.
 
@@ -93,8 +99,8 @@ into a chat or an AI tool, any password, key or private payload.
 ```bash
 git clone -c core.autocrlf=false <repository address> netcore
 cd netcore
-git switch -c feature/healing-agent origin/main
-git push -u origin feature/healing-agent
+git switch -c feature/<topic> origin/main
+git push -u origin feature/<topic>
 ```
 
 Keep `core.autocrlf=false`: some files are checked by hash and break with Windows line endings. To pick up later changes to
@@ -106,6 +112,7 @@ main: `git fetch origin`, then `git merge origin/main`. Finish through a pull re
 1. Read 1 to 5 above.
 2. Run the API tests: `python3.11 -m unittest discover -s service/tests -t .` Then read `service/adapters.py` and
    `service/tests/`.
-3. Get the agent suite run in Docker, and compare the failures with the groups in [AGENT_AUDIT.md](AGENT_AUDIT.md).
-4. Ask the owner whether agent changes may begin: they are on hold until the updated campaign payloads arrive. Then start
-   with step 1 of the plan, in the smallest change that has a test.
+3. Run the agent suite in Docker ([FALLBACK.md](FALLBACK.md#build-and-test-offline)) and check that its 172 failures
+   are the known ones.
+4. Read the live findings in [AGENT_AUDIT.md](AGENT_AUDIT.md), then start with roadmap item 1 in
+   [HANDOVER.md](HANDOVER.md#roadmap), after the owner authorizes the live runs.

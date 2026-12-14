@@ -38,7 +38,8 @@ READ_ONLY_OPERATIONS = frozenset({
     'ttl_diagnostic', 'schedule_controls_stable', 'schedule_readback_predicates', 'schedule_send_later_verified',
     'schedule_target_refresh', 'failed_predicate', 'picker_state', 'picker_open_verified', 'picker_open_unresolved',
     'visual_mask_check', 'transition_verified', 'verified_composed_field', 'transition_obstruction',
-    'transition_obstruction_wait', 'transition_stale_before_dispatch'})
+    'transition_obstruction_wait', 'transition_stale_before_dispatch', 'transition_popup_settled',
+    'transition_popup_unconfirmed'})
 # Events that show the application's own state moved (route/document settling or navigation): a value change
 # observed across one of these is not, by itself, evidence of an Observer fault.
 APPLICATION_STATE_EVENTS = frozenset({'browser_route_settled'})

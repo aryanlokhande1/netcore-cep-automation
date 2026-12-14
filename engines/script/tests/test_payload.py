@@ -189,8 +189,7 @@ class SmsPayloadTests(unittest.TestCase):
         bad = copy.deepcopy(SMS)
         bad["content"]["custom_domain"] = "http://m.example.in/path"
         self.assertIn("content.custom_domain", self.errors(bad))
-        self.assertIn("unsupported fields google_analytics_tracking",
-                      self.errors(dict(SMS, google_analytics_tracking=False)))
+        self.assertEqual(self.errors(dict(SMS, google_analytics_tracking=False)), "")
         bad = copy.deepcopy(SMS)
         bad["schedule"]["ttl"] = "preserve_default"
         self.assertIn("schedule: unsupported fields ttl", self.errors(bad))

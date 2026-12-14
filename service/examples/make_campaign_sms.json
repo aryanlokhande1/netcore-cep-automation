@@ -4,6 +4,9 @@
   "tags": [
     "<existing tag>"
   ],
+  "google_analytics_tracking": true,
+  "utm_source": "INT_CAMP",
+  "use_case_name": "UseCase01",
   "audience": {
     "type": "Segments/Lists",
     "include": [

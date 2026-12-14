@@ -75,16 +75,19 @@ def check_keys(errors: list[str], name: str, value: object, required: set, optio
     return value
 
 
+ANALYTICS = ("google_analytics_tracking", "utm_source", "use_case_name")
+
+
 def validate_whatsapp(payload: dict, now: datetime | None = None) -> None:
     """The agent's WhatsApp campaign payload format plus "channel"."""
-    validate_regular(payload, ("waba", "business_number"), {"google_analytics_tracking", "delivery_controls"},
+    validate_regular(payload, ("waba", "business_number"), {*ANALYTICS, "delivery_controls"},
                      frozenset(), now)
 
 
 def validate_rcs(payload: dict, now: datetime | None = None) -> None:
     """The agent's RCS payload format (Netcore_agent/modules/rcs/payload.json) plus "channel".
     schedule.ttl may only be "preserve_default": the Time to live is read, never edited."""
-    validate_regular(payload, ("bot_name",), {"google_analytics_tracking"}, frozenset({"ttl"}), now)
+    validate_regular(payload, ("bot_name",), set(ANALYTICS), frozenset({"ttl"}), now)
 
 
 SMS_CONTENT = ("sms_channel", "sender_id", "custom_domain", "template_name", "template_id")
@@ -94,7 +97,7 @@ def validate_sms(payload: dict, now: datetime | None = None) -> None:
     """The agent's SMS payload (Netcore_agent/modules/sms/payload.json) in this script's format:
     Setup has only the name and tags; Content holds the SMS channel, sender ID, custom domain and
     the existing template by name and ID. Exclusion is optional (the agent never changed it)."""
-    validate_regular(payload, (), set(), frozenset(), now, content_fields=SMS_CONTENT,
+    validate_regular(payload, (), set(ANALYTICS), frozenset(), now, content_fields=SMS_CONTENT,
                      audience_optional=frozenset({"exclude_enabled"}))
 
 
@@ -116,6 +119,14 @@ def validate_regular(payload: dict, setup_fields: tuple, optional: set, schedule
         errors += text_list_errors("tags", payload["tags"], 1, 5)
     if "google_analytics_tracking" in payload and not isinstance(payload["google_analytics_tracking"], bool):
         errors.append("google_analytics_tracking: must be true or false")
+    utm = [field for field in ("utm_source", "use_case_name") if field in payload]
+    for field in utm:
+        if error := text_error(payload[field]):
+            errors.append(f"{field}: {error}")
+    if len(utm) == 1:
+        errors.append("utm_source, use_case_name: send both or neither")
+    if utm and payload.get("google_analytics_tracking") is not True:
+        errors.append("utm_source, use_case_name: need google_analytics_tracking to be true")
 
     if "audience" in payload:
         audience = check_keys(errors, "audience", payload["audience"],

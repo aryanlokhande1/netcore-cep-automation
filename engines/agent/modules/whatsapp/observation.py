@@ -452,7 +452,7 @@ CAMPAIGN_PICKER_HELPERS = r'''
          if(triggers.length!==1)continue;
          if(field==='exclude_audience'){
            const includeMode=[...p.querySelectorAll('input[type=radio]')].some(e=>
-             [...e.labels].some(n=>campaignVisible(n)&&/^lists\s*\/\s*segments$/i.test(campaignText(n.innerText))));
+             [...e.labels].some(n=>campaignVisible(n)&&/^(?:lists\s*\/\s*segments|segments\s*\/\s*lists)$/i.test(campaignText(n.innerText))));
            if(includeMode)break;
          }
          candidates.add(triggers[0]);break;
@@ -464,7 +464,7 @@ CAMPAIGN_PICKER_HELPERS = r'''
    // the include picker belongs to the checked mode radio's native form.
    if(stage==='audience'&&!owners.include_audience){
      const modes=checkedAudienceMode ? [checkedAudienceMode] : [...document.querySelectorAll('input[type=radio]:checked')].filter(e=>
-       [...e.labels].some(label=>campaignVisible(label)&&/^lists\s*\/\s*segments$/i.test(campaignText(label.innerText))));
+       [...e.labels].some(label=>campaignVisible(label)&&/^(?:lists\s*\/\s*segments|segments\s*\/\s*lists)$/i.test(campaignText(label.innerText))));
      const form=modes.length===1?modes[0].form:null;
      if(campaignVisible(form)){
        const triggers=[...form.querySelectorAll('mat-select[role=combobox]')].filter(campaignVisible);

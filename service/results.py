@@ -53,9 +53,48 @@ def interpret(job: dict, returncode: int, path: Path) -> Outcome:
         error = _error(document)
         if validating:
             return Outcome("failed", None, error)
-        return Outcome("failed" if _nothing_saved(document, segment) else "needs_reconciliation", result, error)
+        return Outcome("failed" if nothing_saved(document, segment) else "needs_reconciliation", result, error)
     except (KeyError, TypeError, AttributeError):
         return unknown("the engine's result is incomplete")
+
+
+CATEGORIES = ("verified_completion", "failed", "authorization_refused", "human_intervention_required",
+              "reconciliation_required", "uncertain_mutation")
+
+
+def interpret_agent(job: dict, returncode: int, path: Path) -> Outcome:
+    """From the agent's result to a job outcome, by the same rule: "failed" needs proof that nothing was saved."""
+    if job["operation"] == "segment":
+        return interpret(job, returncode, path)              # the segment agent writes the segment module's schema
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        identity = (document["schema"], document["schema_version"], document["payload_sha256"], document["exit_code"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return unknown("the agent left no readable result")
+    if identity != ("netcore.agent.result", 1, hashlib.sha256(job["payload"]).hexdigest(), returncode):
+        return unknown("the agent's result does not match this job")
+    try:
+        campaign, draft, category = document["campaign"], document["draft"]["state"], document["category"]
+        if category not in CATEGORIES or document["published"] is not False:
+            return unknown("the agent's result is incomplete")
+        done = document["status"] == "verified" and category == "verified_completion" and returncode == 0
+        result = {
+            "outcome": "preview_verified" if done else "not_completed", "published": False, "category": category,
+            "campaign_id": campaign.get("id"), "campaign_id_verification": campaign.get("verification"),
+            "observed_campaign_id": campaign.get("id"),
+            "name_matched_at_preview": campaign.get("name_matched_at_preview"),
+            "draft_state": draft, "last_verified_stage": document["progress"].get("last_verified_stage"),
+            "run_id": document["evidence"].get("run_id"),
+            "verification": {key: document["verification"].get(key) for key in
+                             ("stages", "confirmed_at_preview", "not_displayed_at_preview")},
+            "learning": {key: document["learning"].get(key) for key in
+                         ("teacher", "teacher_ran", "strategy_before", "strategy_after")}}
+        if done:
+            return Outcome("succeeded", result, None)
+        certain = draft == "none" and category in ("failed", "authorization_refused", "human_intervention_required")
+        return Outcome("failed" if certain else "needs_reconciliation", result, _error(document))
+    except (KeyError, TypeError, AttributeError):
+        return unknown("the agent's result is incomplete")
 
 
 def _attempts(document: dict) -> list:
@@ -108,7 +147,7 @@ def _error(document: dict) -> dict:
             **{key: clean(failure.get(key)) for key in ("classification", "stage", "op", "step")}}
 
 
-def _nothing_saved(document: dict, segment: bool) -> bool:
+def nothing_saved(document: dict, segment: bool) -> bool:
     if document["status"] not in ("failed", "invalid_input", "conflict"):
         return False                               # uncertain, interrupted, internal_error, or an odd "verified"
     if (document.get("action_outcome") or {}).get("dispatch") == "uncertain":

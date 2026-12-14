@@ -34,6 +34,8 @@ laptop     ssh -L 127.0.0.1:6080:<novnc.sock>  ──►  http://127.0.0.1:6080/
 - `compose.viewer.yaml`: viewer overlay for `engines` / `offline`. `compose.explore.yaml`: standalone `explore` service.
 - `docker/history/viewer.Dockerfile`: candidate image (`phase2b-candidate` + TigerVNC + viewer files). The full `Dockerfile` installs the same package.
 - `tools/netcore-viewer`: host gateway (`setup`, `start`, `status`, `check`, `stop`).
+- `compose.service-viewer.yaml`: the API's worker, view-only; also used by the fallback's live test (`docs/FALLBACK.md`).
+  The script and the agent each open a display of their own, one after the other; the noVNC page reconnects between them.
 - `viewer/tests`: container tests (real Xvnc and Chromium; temporary folders only).
 
 Never run `docker compose build` with `compose.viewer.yaml`: it would build the full Dockerfile under the candidate tag.
@@ -108,6 +110,9 @@ sudo env NETCORE_PRIVATE_DIR=/srv/netcore-private NETCORE_DISPLAY_DIR=/home/prog
 - The lists page is opened by its captured route; if it does not appear, the person opens it.
 - `--read-only` blocks known Netcore writes (the four segment writes, and any Netcore call named as one) and every
   file choice. It recognises calls by name, so it is a safety net and not permission to click anything.
+- With `--read-only`, typing `open wa`, `open rcs` or `open sms` closes the other tabs, opens that campaign's Setup form,
+  waits 10 seconds, then **locks** the session: every request except GET and HEAD is refused, to any host, so an autosave
+  cannot get out. The lock lifts only while the next form loads. It does not cover websockets, which are announced.
 - `+8 <label>` captures 8 seconds later, for a hover. `--known <value>` keeps an ID that is not contact data readable.
 - `--segment-csv` (live segment session, approval needed): docs/SEGMENT_MODULE.md, Session B.
 - The viewer accepts input during the sign-in, so leave the browser alone until the terminal says it is ready.

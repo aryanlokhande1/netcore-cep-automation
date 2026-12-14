@@ -67,7 +67,8 @@ def test_rcs_profile_is_identity_and_whatsapp_names_are_its_own():
 def test_whatsapp_registers_only_supported_tools_and_events_use_public_names():
     tools = tools_for(WHATSAPP)
     names = [tool.name for tool in tools.registered_tools()]
-    assert names == ['open_whatsapp_campaign', 'observe_whatsapp', 'advance_whatsapp']  # no RCS shortcuts
+    # The composed field procedure (tests/test_field_procedure.py), but no RCS visual shortcuts (picker steps, pointer).
+    assert names == ['open_whatsapp_campaign', 'observe_whatsapp', 'set_whatsapp_field', 'advance_whatsapp']
     observe = tools.registered_tools()[1]
     assert observe.args_schema is ObserveDomArgs
     with pytest.raises(ValueError):

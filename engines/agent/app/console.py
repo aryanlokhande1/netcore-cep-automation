@@ -48,7 +48,8 @@ _WARNINGS = {
 _RECOVERY_ACTIONS = {
     'failed_predicate', 'ga_advanced_recovery', 'ga_section_scroll', 'picker_keyboard_dispatched',
     'picker_open_unresolved', 'progression_fallback', 'setup_popup_dismiss', 'summary_discrepancy',
-    'transition_popup_closed', 'transition_popup_dismissed', 'transition_rebind',
+    'transition_popup_closed', 'transition_popup_dismissed', 'transition_popup_settled',
+    'transition_popup_unconfirmed', 'transition_pickers_closed', 'transition_rebind',
 }
 _COLORS = {
     'Login Doer': '36', 'Campaign Doer': '36', 'Browser': '34', 'Observer': '32', 'Controller': '36',

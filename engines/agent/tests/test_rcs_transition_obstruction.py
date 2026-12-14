@@ -22,7 +22,9 @@ IFRAME = {'hit_present': True, 'tag': 'IFRAME', 'popup': False, 'banner': False,
 def tools(dispatches, clears, *, autonomous=True):
     obj = CampaignTools.__new__(CampaignTools)
     trace = SimpleNamespace(agent_event=lambda *a, **k: None)
-    observer = SimpleNamespace(stage='setup')
+    async def no_open_picker(picker=None):   # advance() first closes a picker left open; none is here
+        return {'fields': {}}, DOCUMENT
+    observer = SimpleNamespace(stage='setup', sample=no_open_picker)
     obj.__dict__.update(browser=SimpleNamespace(trace=trace), observer=observer, events=[], pending=False,
                         operation_source='model', current_tool=None, transition_obstruction=None,
                         transition_dispatch_source='DOER', autonomous_mode=autonomous, stop=None,

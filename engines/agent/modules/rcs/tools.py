@@ -3,8 +3,10 @@ import asyncio
 import base64
 import io
 import json
+import re
 from time import monotonic
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from langchain_core.tools import StructuredTool
@@ -117,6 +119,12 @@ def tool(name, schema, handler, description, middleware=None, *, visual=False, p
                                         response_format='content_and_artifact' if visual else 'content')
 
 
+def campaign_id(url):
+    """The campaign's number, when the protected page's own URL names exactly one ("id=<digits>")."""
+    values = parse_qs(urlsplit(url).query).get('id', [])
+    return values[0] if len(values) == 1 and re.fullmatch(r'\d{1,20}', values[0]) else None
+
+
 class ObserverMCP:
     channel = RCS
 
@@ -154,10 +162,10 @@ class ObserverMCP:
         route = destination_route(document[-1], self.stage, source=source,
                                   reached=self.stage != 'entry' and self.channel.campaign_route(document[-1], self.stage))
         if self.stage == 'preview':
-            result = {**self.observer.preview(facts, scheduled), 'route': route}
+            result = {**self.observer.preview(facts, scheduled), 'route': route, 'campaign_id': campaign_id(document[-1])}
             self.observer.last = result
             return result
-        result = {**self.observer.readback(facts), 'route': route}
+        result = {**self.observer.readback(facts), 'route': route, 'campaign_id': campaign_id(document[-1])}
         self.observer.last = result
         if self.stage == 'schedule':
             readiness = self.observer.schedule_readiness(facts, document)
@@ -181,6 +189,13 @@ class ObserverMCP:
     def registered_tools(self):
         return [tool('read_rcs_application', EmptyArguments, self.inspect,
                      'Inspect actual stage, applied field values, Summary and Preview predicates.')]
+
+
+SET_FIELD_DESCRIPTION = (
+    'Proven procedure for one current-stage field (use it first): enters approved text, sets a switch or radio, or '
+    'opens the field\'s own picker, searches and clicks the exact approved option (each one, when the field has '
+    'several), closes the panel with Escape and returns the independent Observer readback. Never creates tags, lists '
+    'or templates. When it fails it says why and nothing is retried: continue with the generic browser tools.')
 
 
 class CampaignTools(RCSCapabilityAdapter):
@@ -291,12 +306,19 @@ class CampaignTools(RCSCapabilityAdapter):
             actionable = [name for name in remaining if unresolved[name]['observer'] != 'CONTROL_UNRECOGNIZED'
                           and 'awaits' not in unresolved[name]]
             target = actionable[0] if actionable else remaining[0]
-            if unresolved[target]['observer'] == 'CONTROL_UNRECOGNIZED':
+            procedure_failed = any(key[0] == self.stage and key[2] == 'set_rcs_field'
+                                   and dict(key[3]).get('field') == target for key in getattr(self, 'failures', {}))
+            if (not procedure_failed and self.channel.fields[target].kind != 'gallery'
+                    and unresolved[target]['observer'] != 'CONTROL_UNRECOGNIZED'):
+                # The field's proven procedure first: one call opens, searches, picks the exact option(s), closes
+                # the panel and returns the Observer readback. The generic tools are the recovery when it fails.
+                recommendation = {'tool': 'set_rcs_field', 'arguments': {'field': target}}
+            elif unresolved[target]['observer'] == 'CONTROL_UNRECOGNIZED':
                 recommendation = {'field': target, 'method': UNRECOGNIZED_FIELD_METHOD}
             else:
-                recommendation = {'field': target, 'method': 'browser_observe owned_targets and target_conditions '
-                                  'for this field, act with field= set, and verify' + (
-                                      '; set_rcs_field is an optional shortcut' if self.channel.shortcuts else '')}
+                recommendation = {'field': target, 'method': 'set_rcs_field failed on this field (see '
+                                  'last_unresolved_failure): browser_observe owned_targets and target_conditions '
+                                  'for this field, act with field= set, and verify'}
         elif remaining and current.get('visible') and not conflicts:
             recommendation = {'tool': 'set_rcs_field', 'arguments': {'field': remaining[0]}}
             picker = picker_state.get(remaining[0], {})
@@ -801,7 +823,7 @@ class CampaignTools(RCSCapabilityAdapter):
             await self.selected(field)
         operation_name = operation_name or {'search': 'search', 'option': 'select'}.get(
             part, 'type' if self.channel.fields[field].kind == 'text' else 'click')
-        approved_value = self.values[field] if operation_name in ('search', 'select', 'type') else None
+        approved_value = self.values.get(field) if operation_name in ('search', 'select', 'type') else None
         self.event('dispatch', field=field, part=part, operation=operation_name, approved_value=approved_value)
 
     async def selected(self, field):
@@ -887,32 +909,100 @@ class CampaignTools(RCSCapabilityAdapter):
             self.control_revision += 1
             return await self.selected(field)
         if kind in ('picker', 'tag'):
-            facts, _ = await self.observer.sample(picker=field)
-            picker = facts['fields'].get(field, {}).get('picker', {})
-            if not picker.get('popup') and picker.get('native_value') is None:
+            wanted = self.values[field]
+            # One pass per approved value (the script's choose / choose_tags): open the field's own panel, search the
+            # value the Observer names next, click its exact option, and verify the addition before the next one.
+            for _ in range(len(wanted) if isinstance(wanted, list) else 1):
+                facts, _ = await self.observer.sample(picker=field)
+                row = facts['fields'].get(field, {})
+                picker = row.get('picker', {})
+                if row.get('selected'):
+                    break
+                if kind == 'tag' and not picker.get('popup'):
+                    await self.type_tag_filter(field, picker)
+                elif not picker.get('popup') and picker.get('native_value') is None:
+                    try:
+                        await self.picker(field, 'open')
+                    except V2Stop as error:
+                        if field != 'bot_name' or error.code != self.channel.c('PICKER_POPUP_OWNERSHIP_UNVERIFIED'):
+                            raise
+                        current, _ = await self.observer.sample(picker=field)
+                        row = current['fields'].get(field, {})
+                        state = row.get('picker', {})
+                        if not row.get('target') or state.get('expanded') is not False or state.get('known_selection') is None:
+                            raise
+                        await self.picker(field, 'keyboard_open')
+                facts, _ = await self.observer.sample(picker=field)
+                picker = facts['fields'].get(field, {}).get('picker', {})
+                if picker.get('search') and not picker['searched']:
+                    await self.picker(field, 'search')
                 try:
-                    await self.picker(field, 'open')
-                except V2Stop as error:
-                    if field != 'bot_name' or error.code != self.channel.c('PICKER_POPUP_OWNERSHIP_UNVERIFIED'):
+                    result = await self.picker(field, 'select')
+                except (V2Stop, SetupStop) as error:
+                    # Live 878a6990 (WhatsApp template): the option list re-rendered after the search and the bound
+                    # option went stale before any click. Nothing was dispatched, so the Observer samples the settled
+                    # list once more and the option is bound again, once; anything else, or a second miss, goes up.
+                    stale = (error.code == self.channel.c('TARGET_STALE') if isinstance(error, V2Stop)
+                             else error.code in ('CONTROL_IDENTITY_NOT_UNIQUE', 'STALE_CONTROL_REFERENCE',
+                                                 'ACTION_LOCATOR_NOT_UNIQUE'))
+                    if self.pending or getattr(error, 'unsafe', False) or not stale:
                         raise
-                    current, _ = await self.observer.sample(picker=field)
-                    row = current['fields'].get(field, {})
-                    state = row.get('picker', {})
-                    if not row.get('target') or state.get('expanded') is not False or state.get('known_selection') is None:
-                        raise
-                    await self.picker(field, 'keyboard_open')
-            facts, _ = await self.observer.sample(picker=field)
-            picker = facts['fields'].get(field, {}).get('picker', {})
-            if picker.get('search') and not picker['searched']:
-                await self.picker(field, 'search')
-            return await self.picker(field, 'select')
+                    self.event('picker_option_rebind', field=field, code=error.code, dispatch_status='NOT_DISPATCHED')
+                    await asyncio.sleep(.5)
+                    await self.observer.sample(picker=field)
+                    result = await self.picker(field, 'select')
+                if not result.get('value_added'):
+                    break
+            result = await self.selected(field)
+            await self.close_field_panel(field)
+            return result
+        if kind == 'gallery':
+            # The template gallery is a sequence of distinct controls (search, card, menu, Use) that the generic tools
+            # drive from target_conditions; nothing was dispatched here.
+            self.require(False, self.channel.c('FIELD_PROCEDURE_USES_GENERIC_TOOLS'))
         if kind == 'text':
             await self.act(field, 'target', lambda loc: loc.fill(self.values[field], timeout=self.timeout_ms),
                            pending=True)
+        elif kind == 'retained':
+            # Netcore fills it; only a blank, editable one is filled once (RCS Medium), as the field targets allow.
+            from modules.rcs.job import RCS_MEDIUM
+
+            await self.act(field, 'target', lambda loc: loc.fill(RCS_MEDIUM, timeout=self.timeout_ms), pending=True,
+                           operation_name='type')
         else:
             await self.act(field, 'target', lambda loc: loc.click(timeout=self.timeout_ms), pending=True,
                            pointer=True)
         return await self.selected(field)
+
+    async def type_tag_filter(self, field, picker):
+        """Type the next approved tag into the tag input, as the script does (click, fill): its autocomplete panel
+        opens on typing. Typing only filters; Enter, which would create a tag, is never sent. Nothing is saved."""
+        text = self.next_value(field, picker)
+        await self.act(field, 'target', lambda loc: loc.fill(text, timeout=self.timeout_ms), operation_name='search')
+        for _ in range(10):
+            facts, _ = await self.observer.sample(picker=field)
+            state = facts['fields'].get(field, {}).get('picker', {})
+            if state.get('popup'):
+                self.event('picker_open_verified', field=field, approach='type_filter',
+                           **self.picker_evidence(facts['fields'][field]))
+                return
+            await asyncio.sleep(.2)
+        raise V2Stop(self.channel.c('TAG_AUTOCOMPLETE_UNVERIFIED'), owner='recognition')
+
+    async def close_field_panel(self, field):
+        """After a verified selection, close the field's panel with Escape (the script's close_panels), so no picker
+        is left open over later fields or Next Step. The value is already verified; a panel that cannot be closed
+        safely here is left to advance(), which closes it before anything is dispatched."""
+        try:
+            closed = await self.picker(field, 'dismiss')
+        except V2Stop as error:
+            if error.unsafe or self.pending:
+                raise
+            self.event('picker_close_deferred', field=field, ok=False, code=error.code, dispatch_status='NOT_DISPATCHED')
+            return False
+        if self.observer.last.get('stage') == self.stage:
+            await self.read()  # the selection, re-read after the panel closed
+        return not closed.get('popup_open', False)
 
     async def recover_ttl(self):
         """One owned-section scroll and at most three passive samples; no clicks."""
@@ -1019,7 +1109,8 @@ class CampaignTools(RCSCapabilityAdapter):
         if step == 'search':
             self.require(picker.get('popup') and picker.get('search'), self.channel.c('PICKER_SEARCH_UNBOUND'))
             if not picker['searched']:
-                await self.act(field, 'search', lambda loc: loc.fill(self.values[field], timeout=self.timeout_ms),
+                text = self.next_value(field, picker)
+                await self.act(field, 'search', lambda loc: loc.fill(text, timeout=self.timeout_ms),
                                pending=True, verify_on_error=False)
             facts, _ = await self.observer.sample(picker=field)
             self.require(facts['fields'].get(field, {}).get('picker', {}).get('searched'), self.channel.c('PICKER_SEARCH_UNVERIFIED'))
@@ -1028,9 +1119,14 @@ class CampaignTools(RCSCapabilityAdapter):
         if step == 'dismiss':
             if not picker.get('popup') and picker.get('expanded') is not True:
                 return {'ok': True, 'field': field, 'popup_open': False}
-            focused = await self.browser.page.evaluate(
-                '(s=>[s.popup,s.control].some(q=>q&&document.querySelector(q)?.contains(document.activeElement)))('
-                + json.dumps({'popup': picker['popup'], 'control': row['control']}) + ')')
+            owned_focus = ('(s=>[s.popup,s.control].some(q=>q&&document.querySelector(q)?.contains(document.activeElement)))('
+                           + json.dumps({'popup': picker['popup'], 'control': row['control']}) + ')')
+            focused = await self.browser.page.evaluate(owned_focus)
+            if not focused and row.get('control'):
+                # Focus left the picker (for example after a search filled elsewhere): give it back to the field's
+                # own control, as a keyboard user would, so that Escape reaches this panel and no other.
+                await self.browser.page.evaluate('(q=>document.querySelector(q)?.focus())(' + json.dumps(row['control']) + ')')
+                focused = await self.browser.page.evaluate(owned_focus)
             self.require(focused, self.channel.c('PICKER_ESCAPE_FOCUS_UNVERIFIED'))
             document = await self.protect()
             await self.guard_writes(document)
@@ -1063,24 +1159,79 @@ class CampaignTools(RCSCapabilityAdapter):
                 facts, _ = await self.observer.sample(picker=field)
                 picker = facts['fields'].get(field, {}).get('picker', {})
             self.require(picker.get('option'), self.channel.c('EXACT_OWNED_OPTION_UNAVAILABLE'))
+            missing = picker.get('missing') or 0
             await self.act(field, 'option', lambda loc: loc.click(timeout=self.timeout_ms), pending=True)
+            if missing > 1:
+                return await self.partial_selected(field, missing)
         return await self.selected(field)
+
+    def next_value(self, field, picker):
+        """The approved value the Observer names as the next one to choose (one of several, or the only one)."""
+        wanted = self.values[field]
+        if not isinstance(wanted, list):
+            return wanted
+        index = picker.get('next_index')
+        self.require(isinstance(index, int) and 0 <= index < len(wanted), self.channel.c('PICKER_NEXT_VALUE_UNBOUND'))
+        return wanted[index]
+
+    async def partial_selected(self, field, missing):
+        """One of several approved values was clicked: verify it was added, and only it, before the next one.
+
+        The independent readback of the whole field cannot verify yet (more values follow), so the Observer's own
+        count of approved values still missing is the readback: it must fall by exactly one and the field must hold
+        nothing outside the payload. Anything else leaves the click's effect unknown, which stays an uncertain write."""
+        for _ in range(10):
+            facts, _ = await self.observer.sample(picker=field)
+            row = facts['fields'].get(field, {})
+            now = (row.get('picker') or {}).get('missing')
+            if row.get('selected') or now == missing - 1:
+                self.pending = False
+                self.control_revision += 1
+                # The panel may close after each choice (tag autocomplete): the next value may open it again.
+                self.picker_open_dispatches.discard((self.stage, field))
+                self.event('picker_value_added', field=field, ok=True, remaining=0 if row.get('selected') else now)
+                return {'ok': True, 'field': field, 'value_added': True, 'remaining': 0 if row.get('selected') else now}
+            await asyncio.sleep(.2)
+        raise V2Stop(self.channel.c('FIELD_READBACK_UNVERIFIED'), owner='recognition')
 
     @staticmethod
     def passive_click_monitor():
         from browser.readonly_cdp import ReadOnlyCDP
 
-        writes = []
+        requests = []
 
         def observe_request(event):
+            # Type and method only: no address, header or body is kept.
             if event.get('method') != 'Network.requestWillBeSent':
                 return
             params = event.get('params', {})
-            if (params.get('type') in ('Document', 'Fetch', 'XHR')
-                    or params.get('request', {}).get('method') not in ('GET', 'HEAD', 'OPTIONS')):
-                writes.append(True)
+            kind = params.get('type') or 'Other'
+            method = params.get('request', {}).get('method') or 'UNKNOWN'
+            # A possible write: any document, Fetch or XHR request, and any request whose method is not safe.
+            # Live 8eb941c2 left open whether background GETs caused its stop; live d3a1fc29 recorded the requests
+            # (one Fetch POST, one XHR POST, no GET), so the strict rule stays: nothing here is relaxed.
+            requests.append({'type': kind, 'method': method,
+                             'write': kind in ('Document', 'Fetch', 'XHR') or method not in ('GET', 'HEAD', 'OPTIONS')})
 
-        return ReadOnlyCDP(observe_request), writes
+        return ReadOnlyCDP(observe_request), requests
+
+    @staticmethod
+    def popup_settle_failures(after, requests, monitor):
+        """Why a popup-only dismissal cannot be confirmed as having written nothing; empty when it can."""
+        return [name for name, failed in (
+            ('popup_closed', bool(after['popup']['count'])),
+            ('update_banner_closed', bool(after['rcs_update_banner']['count'])),
+            ('no_possible_write_request', any(row['write'] for row in requests)),
+            ('request_monitor_healthy', monitor.failure is not None),
+            ('request_monitor_attached', not monitor.active_sessions)) if failed]
+
+    @staticmethod
+    def request_summary(requests):
+        counts = {}
+        for row in requests:
+            key = f"{row['type']}:{row['method']}"
+            counts[key] = counts.get(key, 0) + 1
+        return sorted(f'{key}x{count}' for key, count in counts.items())
 
     @property
     def transition_dispatch_source(self):
@@ -1148,13 +1299,19 @@ class CampaignTools(RCSCapabilityAdapter):
                 for _ in range(5):
                     after, bound = await self.observer.sample()
                     if bound != document:
+                        self.event('transition_popup_unconfirmed', ok=False, dispatch_status='POPUP_ONLY',
+                                   failed_predicates=['document_unchanged'],
+                                   observed_requests=self.request_summary(writes))
                         return 'unconfirmed', document
                     if not after['popup']['count'] and not after['rcs_update_banner']['count']:
                         break
                     await asyncio.sleep(.2)
                 await asyncio.sleep(.3)
-                if (after['popup']['count'] or after['rcs_update_banner']['count']
-                        or writes or monitor.failure or not monitor.active_sessions):
+                failed = self.popup_settle_failures(after, writes, monitor)
+                self.event('transition_popup_settled' if not failed else 'transition_popup_unconfirmed',
+                           ok=not failed, dispatch_status='POPUP_ONLY', failed_predicates=failed,
+                           observed_requests=self.request_summary(writes))
+                if failed:
                     return 'unconfirmed', document
             return result, document
         finally:
@@ -1218,6 +1375,29 @@ class CampaignTools(RCSCapabilityAdapter):
                    operator_assisted=True)
         return True
 
+    async def close_open_pickers(self, stage, document):
+        """Close a picker of this stage left open, before Next Step, through its own verified dismissal.
+
+        The script closes every dropdown right after its choice (close_panels: Escape keeps the selection), so the
+        panel's own requests belong to the field operation. Live 8eb941c2 and d3a1fc29: the Doer advanced with the
+        Audience list picker still open; the transition then closed it by its backdrop, and the two POST requests
+        that closing sent (Fetch and XHR) fell inside the transition's write window, which correctly stopped as an
+        uncertain write. Closing it here keeps that window to Next Step alone. Nothing is dispatched to Next Step
+        until the selection is verified unchanged and the panel closed (picker 'dismiss')."""
+        closed = []
+        for field in self.channel.stage_fields[stage]:
+            if self.channel.fields[field].kind not in ('picker', 'tag'):
+                continue
+            facts, _ = await self.observer.sample(picker=field)
+            picker = facts['fields'].get(field, {}).get('picker', {})
+            if picker.get('popup') or picker.get('expanded') is True:
+                await self.picker(field, 'dismiss')
+                closed.append(field)
+        if not closed:
+            return document
+        self.event('transition_pickers_closed', ok=True, fields=closed, dispatch_status='NOT_DISPATCHED')
+        return await self.protect()
+
     async def advance(self):
         source_stage = self.stage
         next_stage = STAGES[STAGES.index(source_stage) + 1]
@@ -1225,6 +1405,7 @@ class CampaignTools(RCSCapabilityAdapter):
         if self.pending:
             raise V2Stop(self.channel.c('TRANSITION_ALREADY_PENDING'), owner='uncertain_write', unsafe=True)
         original = await self.protect()
+        original = await self.close_open_pickers(source_stage, original)
         popup_closed = False
         fresh_retry = False
         obstruction_waits = 0
@@ -1568,23 +1749,34 @@ class CampaignTools(RCSCapabilityAdapter):
             self.event('browser_scroll' if gesture == 'wheel' else 'browser_pointer', operation=gesture)
         return {'ok': True}
 
+    def field_arguments(self):
+        """The field procedure's arguments: this channel's own writable fields (the job's, with its UTM fields)."""
+        from pydantic import create_model
+
+        writable = tuple(name for name, spec in self.channel.fields.items()
+                         if spec.kind != 'read' and name not in self.channel.read_only_fields)
+        return create_model(f'{self.channel.code.title()}FieldArgs', __base__=EmptyArguments,
+                            field=(Literal.__getitem__(writable), ...))
+
     def registered_tools(self):
+        FieldArgs = self.field_arguments()
         entries = (
             ('open_rcs_campaign', EmptyArguments, self.open, 'At entry only, open the exact granted RCS Setup URL.'),
             ('observe_rcs', ObserveArgs, self.observe, 'Inspect RCS DOM or sanitized accessibility. Schedule supports focus=send_later, schedule or ttl independently of screenshot availability. TTL focus returns owned DOM diagnostics; TTL visual focus is unsupported. Visual privacy restrictions remain required. TTL is never writable.'),
-            ('set_rcs_field', FieldArgs, self.set_field, 'Set a current-stage field to its approved value with Observer readback. Send later uses bounded pre-dispatch DOM rebinding then an independent accessibility binding. When operator assistance is authorized, only after safe autonomous exhaustion may one scoped Schedule operator handoff select Send later and apply the approved date/time, retaining verified default TTL. The Doer owns Save and Preview afterward. Never retry an uncertain dispatch.'),
+            ('set_rcs_field', FieldArgs, self.set_field, SET_FIELD_DESCRIPTION + ' Send later uses bounded pre-dispatch DOM rebinding then an independent accessibility binding. When operator assistance is authorized, only after safe autonomous exhaustion may one scoped Schedule operator handoff select Send later and apply the approved date/time, retaining verified default TTL. The Doer owns Save and Preview afterward. Never retry an uncertain dispatch.'),
             ('rcs_picker', PickerArgs, self.picker, 'Inspect, open, keyboard_open, search, select or dismiss a current-stage owned picker. Keyboard open needs an independently closed combobox.'),
             ('advance_rcs', EmptyArguments, self.advance, 'Verify the current stage, then advance once and verify the destination.'),
             ('rcs_pointer', PointerArgs, self.pointer, 'Wheel in the current viewport. A fresh screenshot is required to move, hover, or click an approved picker opener or GA switch.'),
         )
         if not self.channel.shortcuts:
-            # Channels without proven composed shortcuts use the shared generic capabilities only;
-            # observation is DOM/accessibility (no RCS visual/TTL focus).
+            # Channels without the RCS visual shortcuts (picker steps, screenshot pointer): observation is
+            # DOM/accessibility. Every channel gets the composed field procedure.
             entries = ((entries[0][0], EmptyArguments, self.open,
                         f'At entry only, open the exact granted {self.channel.name} Setup URL.'),
                        (entries[1][0], ObserveDomArgs, self.observe,
                         f'Current {self.channel.name} stage readback (DOM or sanitized accessibility): which approved '
                         'values the independent Observer verifies, Summary status and Preview predicates.'),
+                       (entries[2][0], FieldArgs, self.set_field, SET_FIELD_DESCRIPTION),
                        entries[4])
         registered = [tool(name, schema, handler, desc, self.call, visual=name == 'observe_rcs',
                            public=self.channel.tool(name))

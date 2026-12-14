@@ -19,6 +19,11 @@ from modules.whatsapp.schedule_draft import _parse_display, _zone_matches
 
 # A read-only observation is repeated at most this many times when its document changes during the read.
 SAMPLE_ATTEMPTS = 4
+# protect() never declares a document incoherent on fewer samples than this, however long one sample took. Live
+# 0df2280f and 91ac466c (WhatsApp, 2026-12-14): one sample on the newly opened Setup page outlasted the whole 1-second
+# window while the application settled its URL, and that single read became an unsafe stop. Every check still runs on
+# every sample, and a document that stays incoherent for all of them still stops.
+MIN_PROTECT_SAMPLES = 3
 _CONTEXT_LOST = ('execution context was destroyed', 'cannot find context with specified id',
                  'execution context is not available')
 
@@ -107,9 +112,12 @@ class Observer:
 
     async def protect(self, *, allow_source=None, settling=False):
         browser = self.browser
-        deadline = monotonic() + (8 if settling else 1)
+        started = monotonic()
+        deadline = started + (8 if settling else 1)
         prior_failure = None
+        samples = 0
         while True:
+            samples += 1
             self.require_owned()
             await browser.guard.ensure_observable()
             browser.budget()
@@ -166,16 +174,21 @@ class Observer:
                 if not failed:
                     document = (*before, last)
                     if prior_failure is not None:
-                        self.coherence_event('STABILIZED', [], previous_failed_predicates=prior_failure)
+                        self.coherence_event('STABILIZED', [], previous_failed_predicates=prior_failure,
+                                             samples=samples, elapsed_ms=round(1000 * (monotonic() - started)))
                     elif self.last_coherent_document != document:
                         self.coherence_event('BOUND', [], generation=before[2], document_generation=before[3])
                     self.last_coherent_document = document
                     return document
             if failed != prior_failure:
-                self.coherence_event('WAIT_READ_ONLY', failed, sdk_cdp_url_differences=differences)
+                self.coherence_event('WAIT_READ_ONLY', failed, sdk_cdp_url_differences=differences,
+                                     read_differences=navigation_url_difference(first, last) if first != last else [],
+                                     samples=samples, elapsed_ms=round(1000 * (monotonic() - started)))
                 prior_failure = failed
-            if monotonic() >= deadline:
-                self.coherence_event('STOP', failed, code=self.channel.c('PROTECTED_DOCUMENT_NOT_COHERENT'))
+            if monotonic() >= deadline and samples >= MIN_PROTECT_SAMPLES:
+                self.coherence_event('STOP', failed, code=self.channel.c('PROTECTED_DOCUMENT_NOT_COHERENT'),
+                                     samples=samples, elapsed_ms=round(1000 * (monotonic() - started)),
+                                     read_differences=navigation_url_difference(first, last) if first != last else [])
                 raise V2Stop(self.channel.c('PROTECTED_DOCUMENT_NOT_COHERENT'), owner='browser', unsafe=True)
             await asyncio.sleep(.25)
 

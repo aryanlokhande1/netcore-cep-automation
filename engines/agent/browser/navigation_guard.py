@@ -13,6 +13,9 @@ from time import monotonic
 from browser.guard_state import GuardSession,SessionDetached
 
 
+
+CDP_MAX_MESSAGE = 2**28  # bytes; websockets' own default (1 MiB) and the former 4 MiB were too small
+
 class GuardProtocolError(RuntimeError):
     """Keep Chromium's safe diagnostic identity, never its arbitrary error text."""
     def __init__(self,error):
@@ -289,7 +292,10 @@ class NavigationGuard:
         from browser.cdp_endpoint import browser_websocket
         endpoint=browser_websocket(cdp_url,info)
         self.connection_level="BROWSER"
-        self.ws = await websockets.connect(endpoint, max_size=2**22,ping_interval=None)
+        # Browser-level CDP carries every owned target's events; one message (a large data: URL or response
+        # event on a template page) passed 4 MiB in live 878a6990 and the client closed with 1009 (message too
+        # big), which the guard rightly read as a lost tab. The bound stays, far above any page event.
+        self.ws = await websockets.connect(endpoint, max_size=CDP_MAX_MESSAGE, ping_interval=None)
         self.reader = asyncio.create_task(self._read())
         self.reader_state='RUNNING'
         self.record('CDP_CONNECTED',guard={'connection_level':self.connection_level})
@@ -576,7 +582,8 @@ class NavigationGuard:
         self.record('REQUEST_DECISION',session=session,request=item['alias'],scope=item['scope'],
             kind=owner.kind if owner else 'unknown',resource='Document' if p.get('resourceType')=='Document' else 'other',
             policy='ALLOW' if allowed else 'DENY',command=decision,code=reason,
-            primary_observable=self.primary_observable())
+            primary_observable=self.primary_observable(),
+            **({} if allowed else {'blocked_host':urlsplit(url).hostname or 'unknown'}))
         try:
             await self.send(decision,{'requestId':p['requestId'],**({'errorReason':'BlockedByClient'} if decision=='Fetch.failRequest' else {})},session)
             self.paused_requests.pop(key,None)
@@ -614,7 +621,7 @@ class NavigationGuard:
             if owner.kind not in {'page','iframe'}:raise RuntimeError('Unexpected target type')
             self.session_frames[session]=(owner.kind,None)
             await self.send('Fetch.enable',{'patterns':[{'urlPattern':'*','resourceType':'Document','requestStage':'Request'}]},session)
-            await self.send('Network.enable',session=session)
+            await self.send('Network.enable',{'maxPostDataSize':0},session=session)  # bodies are never read
             owner.intercepting=True
             self.lifecycle_changed.set()
             await self.send('Target.setAutoAttach',auto_attach_settings(),session)

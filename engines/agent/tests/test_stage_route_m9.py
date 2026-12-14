@@ -104,7 +104,10 @@ async def test_stage_route_is_recorded_on_next_step_destinations():
 
 def tools_for(channel, reads, *, payload=PAYLOAD):
     tools = CampaignTools.__new__(CampaignTools)
-    observer = SimpleNamespace(stage='schedule', last={}, payload=payload, owned_tab_current=lambda: True)
+    async def no_open_picker(picker=None):   # advance() first closes a picker left open; none is here
+        return {'fields': {}}, None
+    observer = SimpleNamespace(stage='schedule', last={}, payload=payload, owned_tab_current=lambda: True,
+                               sample=no_open_picker)
     trace = Trace()
     tools.__dict__.update(channel=channel, browser=SimpleNamespace(trace=trace, page=None), payload=payload,
                           values=channel.approved_values(payload), observer=observer, stop=None, pending=False,

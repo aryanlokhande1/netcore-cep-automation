@@ -32,7 +32,8 @@ class ReadOnlyCDP:
         async with httpx.AsyncClient(trust_env=False) as client:
             info=(await client.get(cdp_url+'/json/version')).json()
         from browser.cdp_endpoint import browser_websocket
-        self.ws=await websockets.connect(browser_websocket(cdp_url,info),max_size=2**22,ping_interval=None)
+        from browser.navigation_guard import CDP_MAX_MESSAGE
+        self.ws=await websockets.connect(browser_websocket(cdp_url,info),max_size=CDP_MAX_MESSAGE,ping_interval=None)
         self.reader=asyncio.create_task(self._read())
         self.record('CDP_CONNECTED',guard={'connection_level':'BROWSER','owner':'READONLY_OBSERVER'})
         # Snapshot the supplied ownership set; never iterate a set changing on guard events.
