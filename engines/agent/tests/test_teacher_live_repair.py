@@ -1,6 +1,7 @@
 ﻿import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 import pytest
 from langchain_core.messages import HumanMessage,AIMessage
@@ -19,12 +20,12 @@ class CanonicalTeacher(SyntheticChatModel):
     def _generate(self,messages,**kwargs):
         self.calls+=1
         data=json.loads(next(m.content for m in reversed(messages) if isinstance(m,HumanMessage)))
-        assert [e['event_index'] for e in data['events']]==list(range(len(data['events'])))
-        assert not any('source_event_index' in e for e in data['events'])
-        assert data['evidence_index_contract']['maximum']==len(data['events'])-1
+        # Current package (teacher-evidence/v1): evidence cards cite original pre-Teacher event indices.
+        offered=sorted({i for card in data['evidence'] for i in card['events']})
+        assert offered and all(0<=i<data['source_event_count'] for i in offered)
         args={'outcome':'failure' if self.wrong_outcome else data['outcome'],'change_required':False,
             'finding':'Supported steps were inspected; preserve the supplied verification outcome.',
-            'proposed_change':'','strategy_rule':None,'analysis_kind':'no_change','evidence_events':[999 if self.wrong_index else data['events'][-1]['event_index']]}
+            'proposed_change':'','strategy_rule':None,'analysis_kind':'no_change','evidence_events':[999 if self.wrong_index else offered[-1]]}
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content='',tool_calls=[{'id':uuid4().hex,'name':'TeacherProposal','args':args,'type':'tool_call'}]))])
 
 @pytest.mark.parametrize('verification',[Result.AUTHENTICATED_AND_VERIFIED,Result.UNEXPECTED_PAGE])
@@ -37,14 +38,22 @@ async def test_canonical_teacher_indices_and_outcomes_are_unambiguous(verificati
     assert result['teacher_status']=='ANALYZED' and model.calls==1
     assert result['teacher_validation_summary']['out_of_range_citations']==0
 
-@pytest.mark.parametrize('kwargs,code',[({'wrong_index':True},'EVIDENCE_INDEX_OUT_OF_RANGE'),({'wrong_outcome':True},'OUTCOME_MISMATCH')])
+@pytest.mark.parametrize('kwargs,code',[({'wrong_index':True},'EVIDENCE_REFERENCE_NOT_OFFERED'),({'wrong_outcome':True},'OUTCOME_MISMATCH')])
 async def test_rejection_is_not_silently_accepted_and_has_an_exact_safe_code(kwargs,code):
     trace=Trace();trace.add('verify',Observation(),Result.AUTHENTICATED_AND_VERIFIED)
     result={'verification':str(Result.AUTHENTICATED_AND_VERIFIED),'teacher_proposal':None}
-    await review_completed(result,trace,CanonicalTeacher(role='teacher',**kwargs),InferenceBudget(2),True)
+    model=CanonicalTeacher(role='teacher',**kwargs)
+    await review_completed(result,trace,model,InferenceBudget(2),True)
     assert result['teacher_status']=='ANALYSIS_UNAVAILABLE' and result['teacher_proposal'] is None
     assert result['teacher_diagnostic']['validation_code']==code
-    assert result['teacher_rejected_proposal'] and result['teacher_validation_summary']['event_count']==1
+    # The rejection is explicit and happens at proposal validation, after exactly one model answer. No committed
+    # version ever wrote 'teacher_rejected_proposal'; the validation summary exists only for an accepted proposal.
+    # The rejected answer is retained only on the production decision path ('teacher_rejected_decision').
+    assert result['teacher_error']=='TEACHER_ANALYSIS_UNAVAILABLE' and model.calls==1
+    assert result['teacher_diagnostic']['stage']=='PROPOSAL_VALIDATION'
+    assert result['teacher_diagnostic']['category']=='PROPOSAL_VALIDATION'
+    assert 'teacher_validation_summary' not in result
+    assert result['teacher_evidence']['source_event_count']==1
 
 def test_failed_teacher_stops_an_otherwise_verified_live_iteration():
     result={'verification':str(Result.AUTHENTICATED_AND_VERIFIED),'login_submissions':1,'submission_state':'COMPLETED',
@@ -63,16 +72,26 @@ async def test_private_discovery_uses_only_observed_cached_json_without_network_
     browser=StagehandClient(config,OriginPolicy(set(permit.origins)),Trace(),live_permit=permit)
     browser.expected_account=SecretStr('SYNTHETIC-PRIVATE-ACCOUNT')
     class Page:
+        page_id='owned-page'
         async def url(self):return 'https://tprappin2r.netcoresmartech.com/'
         async def evaluate(self,expression):return {
             'dashboard_candidates':[{'selector':'main','frame_selectors':[],'kind':'CONTENT_HEADING'}],
             'tenant_candidates':[{'selector':'#tenant','frame_selectors':[],'kind':'EXACT_EXPECTED_ACCOUNT_TEXT'}]}
     browser.page=Page();commands=[]
+    # The owned page is the active SDK page.
+    browser.browser=SimpleNamespace(context=SimpleNamespace(active_page=AsyncMock(return_value=browser.page)))
     async def send(method,params,session):
         commands.append(method)
         return {'body':json.dumps({'authenticated':True,'account':'SYNTHETIC-PRIVATE-ACCOUNT','unused_private_token':'SYNTHETIC-PRIVATE-TOKEN'})}
-    browser.guard=SimpleNamespace(failed=False,blocking_hosts=set(),send=send,primary_session='guard-session',
-        session_states={'guard-session':SimpleNamespace(loader_id='private-loader',frame_id='private-frame')})
+    async def guard_frame_tree(method,params=None,session=None):
+        # Guard-owned frame metadata for the primary document (login_page_context): not an HTTP request.
+        assert method=='Page.getFrameTree' and session=='guard-session'
+        return {'frameTree':{'frame':{'id':'private-frame','loaderId':'private-loader','url':'https://tprappin2r.netcoresmartech.com/'}}}
+    owner=SimpleNamespace(target='private-target',session='guard-session',generation=1,document_generation=1,
+        loader_id='private-loader',frame_id='private-frame')
+    browser.guard=SimpleNamespace(failed=False,blocking_hosts=set(),send=guard_frame_tree,primary_session='guard-session',
+        session_states={'guard-session':owner},primary_observable=lambda:True,ensure_observable=AsyncMock(),
+        session_aliases={'guard-session':1},target_aliases={'private-target':1})
     discovery=ReadOnlyDiscovery(browser)
     discovery.channel=SimpleNamespace(ready=True,failure=None,active_sessions={'private-session'},send=send)
     url='https://tprappin2r.netcoresmartech.com/observed-fixture-context'

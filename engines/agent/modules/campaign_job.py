@@ -309,6 +309,8 @@ def main(argv=None):
     if actual != args.approve_payload_sha256:
         print('campaign_job: the payload is not the approved one', file=sys.stderr)
         return 2
+    from modules.job_progress import install
+    install(args.operation, actual)                 # live stage progress for the API; observation only
     return asyncio.run(supervised(args, actual))
 
 

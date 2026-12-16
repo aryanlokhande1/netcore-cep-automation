@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException
 
+from service.combined import WORKFLOWS
 from service.config import Config
-from service.contracts import OPERATIONS, Operation
+from service.contracts import OPERATIONS, Operation, combined_schema
 from service.store import Store
 from service.submission import MAX_BODY, Rejected, Submitter
 from service.views import job_view
@@ -24,9 +25,11 @@ poll `GET /jobs/{job_id}`.
 * A finished segment means that Netcore **accepted the upload**. Contact processing is not checked.
 * `needs_reconciliation`: something was, or may have been, saved in Netcore. Do not submit it again; a person must look.
 * `execution_mode` "validate": payloads are only checked and nothing reaches Netcore.
+* A campaign endpoint also takes a **combined request** (`segment` + `campaign`): one job creates or reuses the list,
+  then configures the campaign for it. Its result and `workflow` show each phase.
 """
 ERRORS = {401: "Missing or wrong API key", 400: "Not JSON, or no valid Idempotency-Key",
-          409: "The Idempotency-Key or the name was already used", 413: "Body over 64 KiB",
+          409: "The Idempotency-Key, the campaign name or the list name was already used", 413: "Body over 64 KiB",
           422: "The payload is not valid; `error.details` names the fields", 503: "The queue is full"}
 
 
@@ -77,11 +80,16 @@ def create_app(config: Config, api_key: str) -> FastAPI:
                 description="Required. 8 to 128 letters, digits or . _ : - . One value per campaign or list; "
                             "repeat it when repeating a request.")] = None):
             return await submit(name, request, idempotency_key)
+        body = {"schema": spec.schema, "example": spec.example}
+        if name in WORKFLOWS:
+            body = {"schema": {"oneOf": [spec.schema, combined_schema(name)]}, "examples": {
+                "campaign": {"summary": "Campaign only, for existing lists", "value": spec.example},
+                "combined": {"summary": "Combined: a new segment from S3, then the campaign",
+                             "value": spec.combined_example}}}
         app.add_api_route(
             spec.path, endpoint, methods=["POST"], name=name, operation_id=name, summary=spec.summary, status_code=202,
             dependencies=[Depends(authorized)], responses={code: {"description": text} for code, text in ERRORS.items()},
-            openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
-                "schema": spec.schema, "example": spec.example}}}})
+            openapi_extra={"requestBody": {"required": True, "content": {"application/json": body}}})
 
     for name, spec in OPERATIONS.items():
         add_operation(name, spec)

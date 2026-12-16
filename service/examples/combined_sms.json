@@ -1,0 +1,50 @@
+{
+  "channel": "sms",
+  "segment": {
+    "mode": "create",
+    "list_name": "<new list name>",
+    "list_description": "",
+    "s3_uri": "s3://<bucket>/<key>.csv",
+    "audience_type": "identified",
+    "upload_method": "bulk_upload",
+    "fix_typos": true,
+    "columns": [
+      "CUSTID",
+      "EMAIL",
+      "MOBILE",
+      "FIRSTNAME"
+    ],
+    "attribute_mapping": {
+      "CUSTID": "<attribute shown for CUSTID>",
+      "EMAIL": "<attribute shown for EMAIL>",
+      "MOBILE": "<attribute shown for MOBILE>",
+      "FIRSTNAME": "<attribute shown for FIRSTNAME>"
+    },
+    "default_values": {
+      "FIRSTNAME": "<default value shown for FIRSTNAME>"
+    }
+  },
+  "campaign": {
+    "campaign_name": "<campaign name>",
+    "tags": [
+      "<existing tag>"
+    ],
+    "google_analytics_tracking": true,
+    "utm_source": "INT_CAMP",
+    "use_case_name": "UseCase01",
+    "audience": {},
+    "content": {
+      "sms_channel": "<SMS channel>",
+      "sender_id": "<sender ID>",
+      "custom_domain": "<custom domain URL>",
+      "template_name": "<existing template name>",
+      "template_id": 0
+    },
+    "schedule": {
+      "type": "send_later",
+      "date": "2026-12-31",
+      "time": "16:00",
+      "timezone": "Asia/Kolkata"
+    }
+  }
+}

@@ -68,7 +68,13 @@ class Api(unittest.TestCase):
         self.assertEqual(set(spec["paths"]), {"/make_segment", "/make_campaign_sms", "/make_campaign_whatsapp",
                                               "/make_campaign_rcs", "/jobs/{job_id}", "/health"})
         post = spec["paths"]["/make_campaign_sms"]["post"]
-        self.assertIn("campaign_name", post["requestBody"]["content"]["application/json"]["schema"]["properties"])
+        # Campaign-only or combined (docs/WORKFLOW.md)
+        only, combined = post["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+        self.assertIn("campaign_name", only["properties"])
+        self.assertEqual(set(combined["required"]), {"channel", "segment", "campaign"})
+        self.assertIn("campaign_name", combined["properties"]["campaign"]["properties"])
+        self.assertIn("list_name", spec["paths"]["/make_segment"]["post"]["requestBody"]["content"][
+            "application/json"]["schema"]["properties"])
         self.assertIn("Idempotency-Key", [p["name"] for p in post["parameters"]])
         self.assertTrue(post["security"])
 
@@ -89,6 +95,24 @@ class Api(unittest.TestCase):
                 self.worker.run_one()
                 code, job, _ = self.call("/jobs/" + job["job_id"])
                 self.assertEqual((code, job["status"], job["finished"]), (200, "succeeded", True))
+
+    def test_combined_request_runs_as_one_job_with_its_phases(self):
+        from service.tests.test_workflow import body
+        from service.workflow import build_worker_adapter
+        code, job, _ = self.call("/make_campaign_whatsapp", body("whatsapp"), key="request-combined")
+        self.assertEqual((code, job["operation"], job["workflow"]["phase"]), (202, "workflow_whatsapp", "validation"))
+        Worker(self.config, self.store, build_worker_adapter(self.config, self.store)).run_one()
+        code, job, _ = self.call("/jobs/" + job["job_id"])
+        self.assertEqual((code, job["status"], job["result"]["outcome"]), (200, "succeeded", "preview_verified"))
+        self.assertEqual({k: v["status"] for k, v in job["workflow"]["phases"].items()},
+                         {"segment": "succeeded", "campaign": "succeeded"})
+        progress = job["progress"]                  # docs/API.md "Progress"
+        self.assertEqual((progress["state"], progress["draft_ready"], progress["published"]), ("draft_ready", True, False))
+        self.assertEqual([s["name"] for s in progress["stages"] if s["status"] == "completed"],
+                         ["validation", "segment", "segment_upload_accepted", "login", "setup", "audience", "content",
+                          "schedule", "preview_verified", "draft_completed"])
+        code, answer, _ = self.call("/make_campaign_whatsapp", body("whatsapp"), key="request-combined-2")
+        self.assertEqual((code, answer["error"]["code"]), (409, "name_already_submitted"))
 
     def test_every_campaign_endpoint_accepts_its_channel(self):
         for channel in ("sms", "whatsapp", "rcs"):

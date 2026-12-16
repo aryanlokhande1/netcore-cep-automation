@@ -119,7 +119,7 @@ Everything runs on the EC2 host in Docker (Docker needs `sudo` there). Nothing b
 | Environment smoke | `sudo -E docker compose -f compose.yaml -f compose.private.yaml run --rm offline netcore-smoke` |
 | API tests (host) | `python3.11 -m unittest discover -s service/tests -t .` |
 | Script and segment tests | [README.md](../README.md#tests) |
-| Agent tests, with real Chromium | [FALLBACK.md](FALLBACK.md#build-and-test-offline); 172 known failures, compare names with the baseline |
+| Agent tests, with real Chromium | [FALLBACK.md](FALLBACK.md#build-and-test-offline); 170 known failures on empty volumes (2026-12-16; 163 expected on the deployed volumes), compare names with the baseline |
 | Validate a script payload, no browser | `run.py --payload FILE --validate-only` inside the image |
 | Run one script campaign or segment by hand | [engines/script/README.md](../engines/script/README.md), [SEGMENT_MODULE.md](SEGMENT_MODULE.md) (live: authorized only) |
 | Run the agent alone | `engines/agent/app/cli.py` inside the engines image ([engines/agent/README.md](../engines/agent/README.md)); live: authorized only |
@@ -260,9 +260,10 @@ In order. Each item needs the owner's authorization for any live run.
 - **How:** read `model-usage.json` per run for tokens; reduce Observer resampling (16 to 19 readbacks in Setup) and
   look at whether `advance_*` waits are longer than needed. Keep every safety check.
 
-### 8. Regression coverage and the 172 known failures
+### 8. Regression coverage and the known failures
 
-- 172 agent tests fail identically on the baseline image; most need retained private run records or describe older
+- 170 agent tests fail on empty volumes (2026-12-16; 163 expected on the deployed volumes, as nine of the original 172 were
+  resolved, [AGENT_AUDIT.md](AGENT_AUDIT.md#agent-regression-audit-2026-12-16)); most need retained private run records or describe older
   behaviour ([AGENT_AUDIT.md](AGENT_AUDIT.md#the-172-failing-tests)). Fix or retire them group by group, never by
   deleting a test to pass.
 

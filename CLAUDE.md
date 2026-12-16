@@ -71,8 +71,8 @@ sudo -E docker compose $P run --rm -w /opt/netcore/agent offline netcore-xvfb /o
 
 - API service tests, on the host: `python3.11 -m unittest discover -s service/tests -t .` (the HTTP tests are skipped
   there; the image build runs them all).
-- Baselines: script 119 and segment 37 tests OK (2026-12-14); agent suite 172 known failures in the container, the same
-  names since 2026-12-10 (2026-12-14: 1,618 passed; run it against the image's own skills, `docs/FALLBACK.md`). Windows run: 1,473 passed,
+- Baselines: script 119 and segment 37 tests OK (2026-12-14); agent suite on empty volumes 170 known failures, 1,617 passed
+  (2026-12-16; on the deployed volumes 163 expected, the former 172 less nine resolved, not re-measured; `docs/AGENT_AUDIT.md`; run it against the image's own skills, `docs/FALLBACK.md`). Windows run: 1,473 passed,
   160 known failures, 306 skipped.
   Report pre-existing failures separately from regressions.
 - Script payload validation without a browser: `run.py --payload <file> --validate-only`.
@@ -92,8 +92,9 @@ sudo -E docker compose $P run --rm -w /opt/netcore/agent offline netcore-xvfb /o
 
 - `README.md`: structure, Compose files, build and test; `docs/API.md`: the API, its deployment and job states
 - `docs/INTEGRATION.md`: for the website developer: the four operations, calls, polling, errors, the S3 contract
+- `docs/WORKFLOW.md`: combined segment + campaign request (one parent job, phases, segment reuse, failure table)
 - `docs/ONBOARDING.md`: start here, for a new developer; `docs/HANDOVER.md`: status, live evidence, architecture, roadmap
-- `docs/AGENT_AUDIT.md`: agent root causes, live findings and corrections (2026-12-14 first)
+- `docs/AGENT_AUDIT.md`: agent root causes, live findings and corrections (2026-12-16 regression audit first)
 - `docs/FALLBACK.md`: the agent fallback: when it runs, evidence files, build, deploy and acceptance
 - `docs/HEALING_AGENT.md`: the original proposal for it
 - `docs/archive/`: earlier design records; `docker/history/`: older image recipes

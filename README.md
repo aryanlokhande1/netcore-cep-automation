@@ -149,7 +149,7 @@ for d in script segment; do
     --entrypoint /opt/venv/script/bin/python netcore-service:api -m unittest discover -s tests
 done
 
-# Agent, in the image with both engines: 172 known failures
+# Agent, in the image with both engines: 170 known failures on empty volumes (163 expected on the deployed volumes), docs/AGENT_AUDIT.md
 export NETCORE_PRIVATE_DIR=/srv/netcore-private NETCORE_IMAGE=netcore-service:engines-<date>
 sudo -E docker compose -f compose.yaml -f compose.private.yaml run --rm -w /opt/netcore/agent offline \
   netcore-xvfb /opt/venv/agent/bin/python -m pytest -q -p no:cacheprovider tests
@@ -165,7 +165,7 @@ sudo -E docker compose -f compose.yaml -f compose.private.yaml run --rm -w /opt/
 | [API.md](docs/API.md) | The API, deployment, acceptance results, limitations |
 | [FALLBACK.md](docs/FALLBACK.md) | The agent fallback: rules, evidence, tests, the live test's commands |
 | [HEALING_AGENT.md](docs/HEALING_AGENT.md) | Where the healing agent plugs in, and what is missing |
-| [AGENT_AUDIT.md](docs/AGENT_AUDIT.md) | The agent: root causes, live findings and corrections, speed, the 172 failing tests |
+| [AGENT_AUDIT.md](docs/AGENT_AUDIT.md) | The agent: root causes, live findings and corrections, speed, the known failing tests |
 | [EXECUTION_RESULT.md](docs/EXECUTION_RESULT.md) | The script engine's result file |
 | [SEGMENT_MODULE.md](docs/SEGMENT_MODULE.md), [SEGMENT_AGENT.md](docs/SEGMENT_AGENT.md) | Lists: the script; the agent |
 | [BROWSER_VIEWER.md](docs/BROWSER_VIEWER.md) | Watching a run; exploring by hand |

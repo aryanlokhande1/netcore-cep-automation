@@ -112,7 +112,7 @@ main: `git fetch origin`, then `git merge origin/main`. Finish through a pull re
 1. Read 1 to 5 above.
 2. Run the API tests: `python3.11 -m unittest discover -s service/tests -t .` Then read `service/adapters.py` and
    `service/tests/`.
-3. Run the agent suite in Docker ([FALLBACK.md](FALLBACK.md#build-and-test-offline)) and check that its 172 failures
-   are the known ones.
+3. Run the agent suite in Docker ([FALLBACK.md](FALLBACK.md#build-and-test-offline)) and check that its failures
+   are the known ones: 170 on empty volumes, 163 expected on the deployed volumes ([AGENT_AUDIT.md](AGENT_AUDIT.md#agent-regression-audit-2026-12-16)).
 4. Read the live findings in [AGENT_AUDIT.md](AGENT_AUDIT.md), then start with roadmap item 1 in
    [HANDOVER.md](HANDOVER.md#roadmap), after the owner authorizes the live runs.

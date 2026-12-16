@@ -309,8 +309,11 @@ def operator_tenant_route_allowed(url):
 async def human_assisted_session_safety(browser, *, operator_route=False):
     """Observable ownership predicates, separate from production authentication.
 
-    Keep URL admission conservative. A query rejection is not evidence of lost
-    ownership and cannot be silently discharged from historical UI appearance.
+    A query string is admitted and only its presence is recorded: Netcore's own
+    authenticated routes carry one (Preview: ``channel`` and ``id``). Query values
+    are never exported. Ownership, origin, tenant, credential-free URL, fragment,
+    guard and active-page predicates fail closed; authentication is decided
+    separately by the independent verifier (``human_assisted_route``).
     """
     from browser.discovery import login_page_context
     from urllib.parse import urlsplit

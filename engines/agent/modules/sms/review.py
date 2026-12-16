@@ -1802,6 +1802,28 @@ def redact_values(trace, value):
     return trace.redact_agent(value)
 
 
+PROGRAMMING_ERRORS = (AssertionError, AttributeError, LookupError, NameError, TypeError, ImportError)
+LIMIT_CODES = {'MODEL_BUDGET_EXHAUSTED', 'OUTPUT_LIMIT_INCOMPLETE', 'TOTAL_TOKEN_BUDGET_EXHAUSTED'}
+
+
+def teacher_failure_category(error):
+    """A fixed category for an unexpected Teacher failure; never the exception message or arguments."""
+    try:
+        from openai import APIError
+    except ImportError:  # the classifier must never raise inside the fail-safe handler
+        APIError = ()
+
+    if isinstance(error, TimeoutError):
+        return 'TIMEOUT'
+    if APIError and isinstance(error, APIError):
+        return 'PROVIDER'
+    if isinstance(error, RuntimeError) and error.args and error.args[0] in LIMIT_CODES:
+        return 'BUDGET_OR_OUTPUT_LIMIT'
+    if isinstance(error, PROGRAMMING_ERRORS):
+        return 'PROGRAMMING_ERROR'
+    return 'EXECUTION_FAILURE'
+
+
 def teacher_request_tokens(request, *, schema_tokens, image):
     """Local estimate of the provider boundary measure: user message, system prompt, strict schema,
     image allowance and the boundary margin."""
@@ -1983,6 +2005,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
     approved = tuple(str(value) for value in payload.values() if value not in (None, ''))
     revisions, proposal = [], None
     assessment = {'status': 'ANALYSIS_UNAVAILABLE'}
+    teacher_stage = 'CONSTRUCTION'
     try:
         model = openai_model('teacher', settings, trace, budget, max_output_tokens=settings.sms_teacher_output)
         image_url = model.allow_captured_teacher_image(image) if image else None
@@ -2010,11 +2033,13 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 content.append({'type': 'image_url', 'image_url': {'url': image_url, 'detail': 'low'}})
             proposal, location = None, None
             try:
+                teacher_stage = 'MODEL_EXECUTION'
                 with tracing_context(enabled=False):
                     async with asyncio.timeout(90):
                         result = await agent.ainvoke({'messages': [{'role': 'user', 'content': content}]},
                             {'configurable': {'thread_id': f'{trace.run_id}-{prefix}-generic-teacher-{number + 1}'},
                              'recursion_limit': 6})
+                teacher_stage = 'RESPONSE_VALIDATION'
                 wire = learning.GenericStrategyReview.model_validate(result.get('structured_response'))
                 proposal = wire.model_dump()
                 data, classification, document = validate_generic_review(
@@ -2043,6 +2068,7 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                 detail = code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,100}', code) else type(error).__name__
                 location = getattr(error, 'location', None)
             else:
+                teacher_stage = 'STRATEGY_PERSISTENCE'
                 statuses = learning.merge_statuses(parent_document, parent_statuses, exercises,
                                                    document or parent_document, channel=learning.CHANNEL)
                 learned = data.pop('validated_knowledge', [])
@@ -2096,8 +2122,15 @@ async def review_generic_campaign(trace, settings, budget, directory, *, task_di
                           'teacher_integration_failure': not revisions}
     except Exception as error:
         diagnostic = next((row for row in reversed(trace.model_diagnostics) if row.get('role') == 'teacher'), {})
+        # Stage and a fixed category separate our own programming errors from provider and budget failures.
+        # Only the exception class name is kept: messages can carry payload or page values.
+        category = teacher_failure_category(error)
         assessment = {'status': 'ANALYSIS_UNAVAILABLE', 'error': type(error).__name__,
-                      'code': (diagnostic.get('failure') or {}).get('code'), 'teacher_integration_failure': True}
+                      'code': (diagnostic.get('failure') or {}).get('code'), 'teacher_integration_failure': True,
+                      'failure_stage': teacher_stage, 'failure_category': category}
+        trace.agent_event(f'{prefix}_teacher_unavailable', role='teacher', error=type(error).__name__,
+                          failure_stage=teacher_stage, failure_category=category)
+        print(f'[TEACHER] Analysis unavailable | {teacher_stage} | {category} | {type(error).__name__}', flush=True)
     if not assessment.get('working_strategy'):
         # Independent exercise outcomes are Observer evidence, not Teacher guidance. Keep them even
         # when the Teacher answer is unavailable or rejected, as a status-only version of the parent.

@@ -36,7 +36,8 @@ FAKE = textwrap.dedent('''
     else:
         doc.update(run={"mode": a.stop_after}, list={"state": "created", "id": "77", "id_status": "verified", "name": name},
                    upload={"state": "submitted", "request_id": "88", "request_id_status": "found"}, warnings=[],
-                   input={"source": {"bucket": "private-bucket"}, "csv": {"rows": 4}})
+                   input={"source": {"bucket": "private-bucket", "key": "private/key.csv", "sha256": "ab" * 32,
+                                     "etag": '"e1"', "version_id": "v1", "size_bytes": 99}, "csv": {"rows": 4}})
     if a.validate_only: doc["status"] = "validated"
     def finish(code=0, **kw):
         doc.update(exit_code=code, **kw)
@@ -45,8 +46,53 @@ FAKE = textwrap.dedent('''
     fail = {"classification": "before_dispatch", "reason": "no option in /opt/netcore/x for jane@corp.in 9876543210",
             "stage": "audience", "op": "audience.include", "step": "include"}
     none = {"draft": {"state": "none"}} if camp else {"list": {"state": "none"}, "upload": {"state": "none"}}
+    # The run's events.jsonl, shaped as the real engines write it (docs/EXECUTION_RESULT.md), in a run folder of its
+    # own: the segment's under --run-root, the script's beside run.py. HOME/pause-at names an operation to wait at.
+    CAMPAIGN_OPS = ["browser.launch", "login.form", "login.submit", "login.campaigns", "entry.navigate", "setup.name",
+                    "setup.readback", "setup.next_step", "audience.include", "audience.readback", "audience.next_step",
+                    "content.template", "content.readback", "content.next_step", "schedule.datetime",
+                    "schedule.readback", "preview.open", "preview.verify"]
+    SEGMENT_OPS = ["input.fetch", "input.validate", "browser.launch", "login.form", "login.submit", "login.campaigns",
+                   "lists.reconcile", "create.open", "create.submit", "upload.file", "mapping.verify", "submit.click",
+                   "confirm.ids"]
+    FAILS_AT = {"fails-clean": "audience.include", "fails-after-save": "audience.include", "in-use": "audience.include",
+                "fails-uncertain-edit": "audience.include", "uncertain": "audience.include",
+                "never-landed": "login.campaigns", "partial-success": "preview.open"} if camp else {
+                "s3-fails": "input.fetch", "csv-invalid": "input.validate", "list-only": "upload.file",
+                "fails-clean": "lists.reconcile", "in-use": "lists.reconcile", "uncertain": "submit.click"}
+    HALTS_AT = {"slow": "content.template", "stubborn": "content.template"} if camp else {
+                "slow": "upload.file", "stubborn": "upload.file"}
+    def events():
+        home = Path(os.environ["HOME"])
+        hold = (home / "pause-at").read_text().strip() if (home / "pause-at").exists() else None
+        run = Path(a.run_root) if a.run_root else Path(__file__).resolve().parent / "runs"
+        (run / f"run-{os.getpid()}").mkdir(parents=True)
+        with open(run / f"run-{os.getpid()}" / "events.jsonl", "a") as stream:
+            def line(event, op):
+                stream.write(json.dumps({"seq": 1, "run": "r1", "event": event, "op": op, "stage": op.split(".")[0],
+                                         "value": name, "reason": "jane@corp.in"}) + "\\n"); stream.flush()
+            stream.write('{"event": "run_started", "channel": "x"}\\n{"truncated'); stream.write('": 1}\\n')
+            for op in (CAMPAIGN_OPS if camp else SEGMENT_OPS):
+                line("op_start", op)
+                if op == hold:
+                    (home / "engine-paused").touch()
+                    for _ in range(400):
+                        if (home / "engine-go").exists(): break
+                        time.sleep(0.05)
+                if op == HALTS_AT.get(name): return
+                if op == FAILS_AT.get(name):
+                    line("op_failed", op); return
+                line("op_verified", op)
+                if camp and (op.endswith(".readback") or op == "preview.verify"):
+                    doc["progress"]["last_verified_stage"] = op.split(".")[0]
     if a.validate_only: finish()
+    if camp: doc["progress"]["last_verified_stage"] = None      # what the run verifies, as a real run reports it
+    events()
     if name == "fails-clean": finish(1, status="failed", failure=fail, **none)
+    if name == "s3-fails": finish(1, status="failed", failure=dict(fail, op="input.fetch", stage=None), **none)
+    if name == "csv-invalid": finish(2, status="invalid_input", failure=dict(fail, op="input.validate", stage=None), **none)
+    if name == "list-only": finish(1, status="failed", failure=dict(fail, classification="after_dispatch"),
+                                   list={"state": "created", "id": "77", "id_status": "verified"}, upload={"state": "none"})
     if name == "fails-after-save": finish(1, status="failed", failure=fail)
     if name == "fails-uncertain-edit": finish(1, status="failed", failure=dict(fail, classification="dispatch_uncertain"), **none)
     if name == "uncertain": finish(3, status="uncertain", failure=dict(fail, classification="outcome_uncertain"))

@@ -28,7 +28,7 @@ may run the agent after the script ([FALLBACK.md](FALLBACK.md)); the endpoints s
 | Endpoint | Does | Key |
 |---|---|---|
 | `POST /make_segment` | Creates a list and uploads a CSV from S3 | yes |
-| `POST /make_campaign_sms`, `_whatsapp`, `_rcs` | Configures a campaign up to Preview | yes |
+| `POST /make_campaign_sms`, `_whatsapp`, `_rcs` | Configures a campaign up to Preview; with a combined request, first creates or reuses its list ([WORKFLOW.md](WORKFLOW.md)) | yes |
 | `GET /jobs/{job_id}` | Status and result | yes |
 | `GET /health` | 200 while a worker is running, else 503 | no |
 | `GET /docs` | Swagger. The page loads its scripts from a public CDN, in your browser. | no |
@@ -59,6 +59,7 @@ key for live.
 | `failed` | The engine proved that it saved nothing in Netcore | yes, with a new `Idempotency-Key` |
 | `needs_reconciliation` | Something was, or may have been, saved | **no**; a person must look |
 | `cancelled` | Never started | yes, with a new `Idempotency-Key` |
+| `partial` | Combined jobs only: the list exists and is reusable, the campaign saved nothing | reuse the segment, with a new `Idempotency-Key` |
 
 Success means exactly this, and no more:
 
@@ -82,11 +83,62 @@ The service itself never runs a job again. A worker that stops, crashes or resta
 $API exec worker netcore-service admin list needs_reconciliation
 $API exec worker netcore-service admin resolve <job_id> failed "no draft in Netcore"      # frees the name
 $API exec worker netcore-service admin resolve <job_id> succeeded "draft is complete"     # keeps it taken
+$API exec worker netcore-service admin resolve <job_id> partial "list exists, no draft"   # combined jobs only
 ```
+
+A combined job (`workflow_<channel>`) has one record per phase in `admin show`: check `workflow.phases.segment` and
+`workflow.phases.campaign` separately. Its files are in `jobs/<job_id>/segment/` and `jobs/<job_id>/campaign/`, each laid
+out like a job of its own.
+
+## Progress
+
+Every job response has `progress`: the stages of the job, each `pending`, `running`, `completed`, `failed`, `uncertain`
+or `skipped`, plus the running engine, the attempt, the fallback decision and `draft_ready`. The contract for callers,
+with examples, is in [INTEGRATION.md](INTEGRATION.md#progress-live-stages-for-the-progress-display). How it is made
+(`service/progress.py`):
+
+- **Sources.** Only structured facts. While the script engine runs, the worker reads the run's `events.jsonl`
+  (`op_start` and `op_verified` lines; only the event and operation names are read). A stage starts with its first
+  operation. It is completed only by the operation that verifies it: `login.campaigns`, `<stage>.readback`,
+  `preview.verify`, and for a segment `create.submit`. When an engine ends, its result decides: stages up to the
+  result's `last_verified_stage` are completed, anything after it is not, and the result's failure stage is marked.
+  `draft_completed` and `draft_ready` come only from a succeeded live job whose result is `preview_verified`.
+  Console output is never read.
+- **Where the events are.** A segment run writes under `jobs/<id>/[segment/]runs/`. The script writes under
+  `/opt/netcore/script/runs/` (the `script-runs` volume). The worker follows the one run folder that appears there after
+  it starts the engine; it runs one engine at a time. If it cannot tell which folder is the run's, the stages
+  are filled in from the result at the end.
+- **The agent** (2026-12-16) reports live through a file the service names: before starting it, `AgentAdapter` empties
+  `jobs/<id>/[campaign/|segment/]agent-progress.jsonl` and passes its path and a fresh random token in
+  `NETCORE_AGENT_PROGRESS_FILE` and `NETCORE_AGENT_PROGRESS_ID`. The agent (`engines/agent/modules/job_progress.py`,
+  fed by one hook in `app/trace.py`) appends one line per fact:
+  `{schema: "netcore.agent.progress", schema_version: 1, progress_id, operation, payload_sha256, iteration, seq, ts,
+  event, stage, verification, source}`, with `event` one of `attempt_started`, `stage_started`, `stage_verified`,
+  `login_operator_confirmed`. The service keeps a line only if its token, operation and payload digest are this
+  attempt's, its `seq` is above the last one kept (duplicates and reordering are dropped), its event and stage are
+  in the contract, and a `stage_verified` names the stage's own verifier: `independent_authentication` (login, the
+  agent's independent sign-in check), `observer` (setup to Preview: the Observer's readback before Next Step and its
+  sight of the next page, or its Preview check), `write_verified` (segment: the list's create write confirmed by one
+  accepted request and the page). A half-written line waits until it is whole. Doer claims, tool success, reached
+  pages, model text and the Teacher never produce `stage_verified`. A new `iteration` (the agent's fresh browser
+  inside its attempt) resets the phase's stages and counts `restarts`. An operator's confirmed sign-in is recorded
+  as `login_confirmed_by: "operator"` and does not complete Login. The attempt's `stage_reporting` turns `live` with
+  its first valid line; an agent without the hook (an older image) ignores the variables and reports `on_completion`.
+  A fallback is a new attempt; the campaign stages start again from `pending`, and the segment stages keep theirs.
+- **Storage.** One document per job in the new `progress` table, rewritten only when something changes (about 10 to 20
+  writes per job), at most once a second while an engine runs. The final document is written in the same transaction as
+  the job's final status, and a write is refused once the job is no longer `running`. It holds stage names, statuses,
+  engine names, reason codes and times, never payload values, page text or paths, and is under 4 KiB.
+- **Failures.** A progress write that fails is logged and ignored. The next change writes the whole document again. A
+  progress error never changes a job's outcome and never runs an engine again.
+- **Interruption.** `GET` settles a job that is no longer running: a stage still `running` becomes `uncertain`
+  (`needs_reconciliation`) or `failed`, and later stages become `skipped`. Stages verified before the stop are kept.
+  The reading is one transaction with the job and its workflow, so `progress`, `status` and `workflow` always agree.
 
 ## Payloads
 
-Exactly the engines' own contracts; Swagger shows every field. Examples: `service/examples/`. Their `<placeholders>` are
+Exactly the engines' own contracts; Swagger shows every field. The campaign endpoints also take the combined request,
+whose `segment` and `campaign` parts are turned into these same contracts ([WORKFLOW.md](WORKFLOW.md)). Examples: `service/examples/`. Their `<placeholders>` are
 refused until replaced. Names of tags, lists, templates, senders and accounts must already exist in Netcore.
 
 **Google Analytics** (campaigns, optional): with `google_analytics_tracking: true`, send `utm_source` and `use_case_name`
@@ -103,6 +155,23 @@ Not supported, because the scripts do not support it:
 - Segments: CSV columns other than `CUSTID, EMAIL, MOBILE, FIRSTNAME`, anonymous contacts, changing the attribute mapping
   (it is checked, not set), adding to an existing list, files over 10 MiB.
 - The Netcore tenant is fixed in `engines/script/netcore.py`.
+
+## Testing a service change without a rebuild
+
+The contract tests validate payloads with the engine **baked into the image** (`/opt/netcore/script`,
+`/opt/netcore/segment`), not with the repository's copy. Mount the changed `service/` only into an image whose engines
+match the repository, today `netcore-service:candidate-688355e` (also `fallback-candidate`). `netcore-service:api` holds the
+engine frozen on 2026-12-11, which predates the Google Analytics fields: there the unchanged service tests themselves fail
+(`unsupported fields google_analytics_tracking, use_case_name, utm_source`). Read-only, no network, nothing kept:
+
+```bash
+cd /srv/netcore/Netcore_service
+sudo docker run --rm --network none -v "$PWD/service:/opt/netcore/service:ro" \
+  --entrypoint /opt/venv/service/bin/python netcore-service:candidate-688355e -m unittest discover -s service/tests -t .
+```
+
+The `sqlite3.DatabaseError: file is not a database` traceback in that output is expected: `test_unexpected_error_reveals_nothing`
+corrupts its own temporary database on purpose and checks that the API answers 500 without detail.
 
 ## Deploying
 
@@ -183,6 +252,15 @@ As reported by the operator. Times are for the whole job. Record IDs are kept ou
 - The worker lock covers API jobs only. Do not run `netcore-script`, `netcore-segment` or the agent against Netcore by hand
   while the API is live.
 - There is no endpoint to list or cancel jobs.
+- The combined workflow (2026-12-15) is tested offline only. Its limitations are in [WORKFLOW.md](WORKFLOW.md#limitations).
+- The data store gained the tables `workflows`, `phases`, `segments` and `progress`. They are created on start and
+  are additive: an older image ignores them. Jobs finished before `progress` existed show `progress.stages: null`.
+- Progress (2026-12-16) is tested offline only, with fake engines that write events shaped like the real ones; agent
+  progress uses the agent's real translator and trace, fed event shapes taken from the agent's sources
+  (`modules/rcs/tools.py` `advance()`, `modules/whatsapp/workflow.py` sign-in, `modules/segment/tools.py`). No live
+  agent run has produced a progress file yet.
+- Agent failures, timeouts and interruptions are placed on a stage by the agent's final result (its failure stage),
+  not by live lines; until it ends, the stage it stopped in shows `running`.
 - Job folders and Playwright traces accumulate on the volumes; traces can hold campaign content. Nothing deletes them yet.
 - The API key is shared by all callers, and there is no TLS: keep the port on localhost.
 - The worker sees the whole `/srv/netcore-private/.env`, which also holds the agent's OpenAI key.
