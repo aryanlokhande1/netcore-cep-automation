@@ -24,6 +24,8 @@ UTM_FIELDS = {
     'utm_term': Field('setup', 'text', ('Term (utm_term)',)),
 }
 RCS_MEDIUM = 'RCS'
+DEFAULT_UTM_SOURCE = 'INT_CAMP'
+DEFAULT_USE_CASE_NAME = 'usecase01'
 UTM_SUMMARY = {'utm_source': ['Source'], 'utm_medium': ['Medium'], 'utm_campaign': ['Campaign tracking'],
                'utm_content': ['Content tracking'], 'utm_term': ['Term']}
 
@@ -59,9 +61,10 @@ def values_of(payload):
     values['tags'] = one_or_all(payload['tags'])
     if 'google_analytics_tracking' in payload:
         values['google_analytics_tracking'] = payload['google_analytics_tracking']
-    if 'utm_source' in payload:
-        values.update(utm_source=payload['utm_source'], utm_campaign=payload['campaign_name'], utm_content='',
-                      utm_term=payload['use_case_name'])
+    if payload.get('google_analytics_tracking') is True:
+        values.update(utm_source=payload.get('utm_source', DEFAULT_UTM_SOURCE),
+                      utm_campaign=payload['campaign_name'], utm_content='',
+                      utm_term=payload.get('use_case_name', DEFAULT_USE_CASE_NAME))
     values.update(audience_type=audience['type'], include=one_or_all(audience['include']))
     if 'exclude_enabled' in audience:
         values['exclude_enabled'] = audience['exclude_enabled']
@@ -105,7 +108,7 @@ def job_channel(payload, digest):
         raise ConfigurationError('The agent does not support these fields: ' + ', '.join(unsupported))
     # "read" and "calendar" fields have their value in the schedule or on the page, not in values_of.
     wanted = values.keys() | {name for name, spec in base.fields.items() if spec.kind in ('read', 'calendar')}
-    wanted |= {'utm_medium'} if 'utm_source' in payload else set()
+    wanted |= {'utm_medium'} if payload.get('google_analytics_tracking') is True else set()
     fields = {name: spec for name, spec in base.fields.items() if name in wanted}
     fields.update((name, spec) for name, spec in UTM_FIELDS.items() if name in wanted)
     by_stage = {stage: tuple(n for n, spec in fields.items() if spec.stage == stage) for stage in STAGES}

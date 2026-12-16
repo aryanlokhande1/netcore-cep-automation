@@ -99,14 +99,14 @@ class VersionManager:
         prev_best_path = Path(state["best_code_path"]) if state.get("best_code_path") else None
 
         if score == 100:
-            # Promote only after 100% real-browser Preview verification.
+            # Promote only after 100% real-browser Preview verification: v2 replaces active_script_path,
+            # and failed v1 + candidate snapshots are deleted so only the working script remains.
             tmp = self.active_script_path.with_suffix(".tmp")
             tmp.write_text(cand_path.read_text(encoding="utf-8"), encoding="utf-8")
             os.replace(tmp, self.active_script_path)
 
-            # Truncate all superseded candidate files.
             for item in list(self.candidates_dir.glob("*.py")):
-                if item != cand_path and item.is_file():
+                if item.is_file():
                     item.unlink()
             for row in state["history"]:
                 if row["version"] == version_id:
@@ -116,7 +116,7 @@ class VersionManager:
             state.update({
                 "best_version": version_id,
                 "best_score": 100,
-                "best_code_path": str(cand_path),
+                "best_code_path": str(self.active_script_path),
             })
             self._save_state(state)
             return {"decision": "PROMOTED", "version": version_id, "score": 100, "truncated": False}

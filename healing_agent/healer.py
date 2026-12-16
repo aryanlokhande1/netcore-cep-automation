@@ -8,10 +8,11 @@ from healing_agent.schema import ScriptPatch
 
 SYSTEM_PROMPT = (
     "You are a Playwright script healing agent for Netcore CEP.\n"
-    "Given a failing Python function, stage rules from SKILL.md/strategy.md, "
-    "sanitized Doer traces, and any rejected lessons, return ONLY a JSON object with keys:\n"
+    "Given a failing Python function, live Inspect HTML (`failure_dom_html`) from Playwright trace.zip, "
+    "stage rules from SKILL.md/strategy.md, sanitized Doer traces, and any rejected lessons, return ONLY a JSON object with keys:\n"
     '{"root_cause": str, "target_function": str, "replacement_code": str, "verification_check": str}.\n'
     "Rules:\n"
+    "- Prefer exact tags, id, role, formcontrolname, aria-label, and placeholder seen in failure_dom_html.\n"
     "- replacement_code must define ONLY target_function with valid Python syntax.\n"
     "- Never click Save & Publish, Publish, Activate, or Send.\n"
     "- Never read .env, credentials, or modify payload.json.\n"

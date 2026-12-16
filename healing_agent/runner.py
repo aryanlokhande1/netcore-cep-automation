@@ -8,6 +8,12 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from healing_agent.context_builder import build_healing_context
+from healing_agent.draft_cleanup import (
+    DeleteFn,
+    cleanup_local_heal_artifacts,
+    delete_heal_test_draft,
+    is_heal_test_campaign_name,
+)
 from healing_agent.draft_ledger import DraftLedger
 from healing_agent.healer import ModelFn, apply_function_patch, generate_patch
 from healing_agent.schema import compute_progress_score
@@ -167,8 +173,13 @@ def heal_and_verify(
     strategy_md_path: Path | None = None,
     doer_evidence_path: Path | None = None,
     doer_trace_path: Path | None = None,
+    failure_run_dir: Path | None = None,
     model_fn: ModelFn | None = None,
     executor_fn: ExecutorFn | None = None,
+    delete_fn: DeleteFn | None = None,
+    script_dir: Path | None = None,
+    python_executable: str | None = None,
+    cleanup_local_runs: bool = False,
     max_heals: int = 3,
 ) -> dict[str, Any]:
     """Run bounded self-healing against the original payload; promote active_script_path ONLY at 100% verified."""
@@ -204,6 +215,7 @@ def heal_and_verify(
             strategy_md_path=strategy_md_path,
             doer_evidence_path=doer_evidence_path,
             doer_trace_path=doer_trace_path,
+            failure_run_dir=failure_run_dir,
             rejected_lessons=vm.rejected_lessons(),
         )
         print(f"[HEALER] Extracted target_function={context['target_function']} (stage={context['stage']})", flush=True)
@@ -251,9 +263,23 @@ def heal_and_verify(
         attempts.append({"attempt": attempt_idx, "run_id": run_id, **decision})
 
         if decision["decision"] == "PROMOTED":
+            cleanup_info: dict[str, Any] | None = None
+            if is_heal_test_campaign_name(campaign_name):
+                netcore_id = (result.get("campaign") or {}).get("id") or (result.get("campaign") or {}).get("observed_id")
+                cleanup_info = delete_heal_test_draft(
+                    campaign_name,
+                    netcore_id=str(netcore_id) if netcore_id else None,
+                    script_dir=script_dir,
+                    python_executable=python_executable,
+                    env=_subprocess_env(),
+                    delete_fn=delete_fn,
+                )
+            if cleanup_local_runs:
+                cleanup_local_heal_artifacts(result_path.parent, state_dir)
             return {
                 "status": "HEALED_AND_PROMOTED",
                 "promoted_version": cand_ver,
+                "draft_cleanup": cleanup_info,
                 "attempts": attempts,
             }
 

@@ -1,0 +1,28 @@
+{
+  "channel": "sms",
+  "campaign_name": "ATTO_SMS_20261215_181540",
+  "tags": [
+    "test"
+  ],
+  "google_analytics_tracking": true,
+  "audience": {
+    "type": "Segments/Lists",
+    "include": [
+      "agent_test"
+    ]
+  },
+  "content": {
+    "sms_channel": "bajajfinservmarket_bajajfinservdirect",
+    "sender_id": "BFDLPS",
+    "custom_domain": "http://m.bmkts.in/",
+    "template_name": "LP_SEC_HLF_SMS_RTCS_SEPT_24NOV",
+    "template_id": 16683
+  },
+  "schedule": {
+    "type": "send_later",
+    "date": "2026-12-31",
+    "time": "16:00",
+    "timezone": "Asia/Kolkata"
+  }
+}
+

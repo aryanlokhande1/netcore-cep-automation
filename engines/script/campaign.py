@@ -917,15 +917,25 @@ def ga_switch(page: Page) -> Locator:
 # Google Analytics block of Setup, the same on all three channels (exploration 20261211-093414).
 UTM_INPUT = 'nxt-ga-analytics input[formcontrolname="{}"]'
 UTM_MEDIUM = UTM_INPUT.format("utm_medium")
-RCS_MEDIUM = "RCS"   # approved for RCS only, when Netcore leaves Medium blank
+DEFAULT_UTM_SOURCE = "INT_CAMP"
+DEFAULT_USE_CASE_NAME = "usecase01"
+CHANNEL_MEDIUM = {"rcs": "RCS", "whatsapp": "WhatsApp", "sms": "SMS"}
 
 
 def utm_values(payload: dict) -> dict[str, str]:
-    """The UTM fields to set. Medium is absent: it keeps Netcore's own value (see analytics)."""
-    if "utm_source" not in payload:
+    """The UTM fields to set when Google Analytics tracking is enabled.
+
+    Uses DEFAULT_UTM_SOURCE / DEFAULT_USE_CASE_NAME when omitted from the payload.
+    Medium is absent: it keeps Netcore's own value (or fills the channel name if blank).
+    """
+    if payload.get("google_analytics_tracking") is not True:
         return {}
-    return {"utm_source": payload["utm_source"], "utm_campaign": payload["campaign_name"], "utm_content": "",
-            "utm_term": payload["use_case_name"]}
+    return {
+        "utm_source": payload.get("utm_source", DEFAULT_UTM_SOURCE),
+        "utm_campaign": payload["campaign_name"],
+        "utm_content": "",
+        "utm_term": payload.get("use_case_name", DEFAULT_USE_CASE_NAME),
+    }
 
 
 def analytics(page: Page, progress: Progress, payload: dict) -> dict[str, Callable]:
@@ -944,12 +954,10 @@ def analytics(page: Page, progress: Progress, payload: dict) -> dict[str, Callab
         medium = poll(page, box.input_value)
         facts["action"] = "read"
         blank = not medium.strip()   # seen on RCS, where Netcore requires it all the same
-        if blank and payload["channel"] != "rcs":
-            raise StageError("Netcore left Medium (utm_medium) blank; it is required and the payload cannot set it")
         if blank and not box.is_editable():
-            raise StageError("Medium (utm_medium) is still blank after the bot was selected, and cannot be edited")
+            raise StageError("Medium (utm_medium) is still blank and cannot be edited")
     if blank:
-        medium = RCS_MEDIUM
+        medium = CHANNEL_MEDIUM.get(payload["channel"], payload["channel"])
         fill_text(page, progress, "setup.utm_medium_fill", "Medium (utm_medium)", box, medium)
     for field, value in values.items():
         checks[field] = fill_text(page, progress, f"setup.{field}", field, page.locator(UTM_INPUT.format(field)), value)

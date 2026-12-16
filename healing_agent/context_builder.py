@@ -1,7 +1,9 @@
 """Stage-scoped, sanitized context extractor from script, SKILL.md, strategy.md, and Doer traces."""
 import ast
+import html
 import json
 import re
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,124 @@ def extract_doer_stage_trace(
     return summary
 
 
+_SKIP_DOM_TAGS = frozenset({"script", "style", "svg", "path", "noscript", "meta", "link"})
+_KEEP_DOM_ATTRS = frozenset({
+    "id", "class", "name", "role", "type", "formcontrolname", "aria-label",
+    "aria-expanded", "aria-checked", "aria-disabled", "placeholder", "disabled",
+    "readonly", "for", "data-testid",
+})
+_KEEP_DOM_TAGS = frozenset({
+    "form", "input", "button", "select", "option", "textarea", "label",
+    "dialog", "mat-select", "mat-option", "mat-checkbox", "mat-slide-toggle",
+    "mat-expansion-panel-header", "a",
+})
+
+
+def _render_playwright_snapshot_node(node: Any, out: list[str], budget: list[int], depth: int = 0) -> None:
+    """Render a Playwright frame-snapshot node into compact, sanitized Inspect HTML."""
+    if budget[0] <= 0 or depth > 18:
+        return
+    if isinstance(node, str):
+        text = " ".join(node.split())
+        if text:
+            snippet = html.escape(text[:80])
+            out.append(snippet)
+            budget[0] -= len(snippet)
+        return
+    if not isinstance(node, list) or not node:
+        return
+
+    tag = str(node[0]).lower() if isinstance(node[0], str) else ""
+    if not tag or tag in _SKIP_DOM_TAGS:
+        return
+    attrs = node[1] if len(node) > 1 and isinstance(node[1], dict) else {}
+    children = node[2:] if len(node) > 2 else (node[1:] if len(node) > 1 and not isinstance(node[1], dict) else [])
+
+    kept_attrs: list[str] = []
+    is_pw_secret = str(attrs.get("type", "")).lower() == "password"
+    for key, val in attrs.items():
+        k_lower = str(key).lower()
+        if k_lower not in _KEEP_DOM_ATTRS or val is None or val is False:
+            continue
+        if is_pw_secret and k_lower == "value":
+            continue
+        val_str = "" if val is True else str(val)[:80]
+        kept_attrs.append(f'{k_lower}="{html.escape(val_str, quote=True)}"' if val_str else k_lower)
+
+    is_interesting = (
+        tag in _KEEP_DOM_TAGS
+        or tag.startswith(("nxt-", "mat-"))
+        or bool(kept_attrs)
+    )
+    if is_interesting:
+        attr_text = (" " + " ".join(kept_attrs)) if kept_attrs else ""
+        open_tag = f"<{tag}{attr_text}>"
+        out.append(open_tag)
+        budget[0] -= len(open_tag)
+
+    for child in children:
+        if budget[0] <= 0:
+            break
+        _render_playwright_snapshot_node(child, out, budget, depth + 1)
+
+    if is_interesting and budget[0] > 0:
+        close_tag = f"</{tag}>"
+        out.append(close_tag)
+        budget[0] -= len(close_tag)
+
+
+def extract_playwright_failure_dom(run_dir: Path | None, max_chars: int = 4000) -> str:
+    """Extract a compact, sanitized Inspect-style HTML snapshot from Playwright's trace.zip."""
+    if not run_dir:
+        return ""
+    trace_zip = Path(run_dir) / "trace.zip"
+    if not trace_zip.is_file():
+        return ""
+    try:
+        with zipfile.ZipFile(trace_zip) as zf:
+            if "trace.trace" not in zf.namelist():
+                return ""
+            lines = zf.read("trace.trace").decode("utf-8", errors="ignore").splitlines()
+    except (OSError, zipfile.BadZipFile):
+        return ""
+
+    last_snapshot: dict[str, Any] | None = None
+    for raw in lines:
+        if "frame-snapshot" not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if event.get("type") == "frame-snapshot" and isinstance(event.get("snapshot"), dict):
+            last_snapshot = event["snapshot"]
+
+    if not last_snapshot or not last_snapshot.get("html"):
+        return ""
+
+    out: list[str] = []
+    _render_playwright_snapshot_node(last_snapshot["html"], out, [max_chars])
+    return "\n".join(out)[:max_chars]
+
+
+def _resolve_failure_run_dir(ledger_failure: dict[str, Any], failure_run_dir: Path | None) -> Path | None:
+    if failure_run_dir:
+        return Path(failure_run_dir)
+    artifacts = ledger_failure.get("artifacts") or {}
+    if artifacts.get("run_dir"):
+        return Path(artifacts["run_dir"])
+    result_file = artifacts.get("result_file")
+    if result_file and Path(result_file).is_file():
+        try:
+            doc = json.loads(Path(result_file).read_text(encoding="utf-8"))
+            run_dir = (doc.get("evidence") or {}).get("run_dir")
+            if run_dir:
+                return Path(run_dir)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def build_healing_context(
     *,
     script_path: Path,
@@ -117,6 +237,7 @@ def build_healing_context(
     strategy_md_path: Path | None = None,
     doer_evidence_path: Path | None = None,
     doer_trace_path: Path | None = None,
+    failure_run_dir: Path | None = None,
     rejected_lessons: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build a compact, stage-scoped healing packet for Healer LLM."""
@@ -125,6 +246,7 @@ def build_healing_context(
     op = failure.get("op")
     channel = str(ledger_failure.get("channel") or "")
     fn_name, fn_source = extract_function_source(script_path, stage, op, channel=channel)
+    resolved_run_dir = _resolve_failure_run_dir(ledger_failure, failure_run_dir)
 
     return {
         "channel": ledger_failure.get("channel"),
@@ -138,6 +260,7 @@ def build_healing_context(
         },
         "target_function": fn_name,
         "failing_code": fn_source,
+        "failure_dom_html": extract_playwright_failure_dom(resolved_run_dir),
         "skill_guidance": extract_markdown_stage(skill_md_path, stage),
         "strategy_guidance": extract_markdown_stage(strategy_md_path, stage),
         "doer_trace_slice": extract_doer_stage_trace(doer_evidence_path, doer_trace_path, stage),

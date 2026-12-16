@@ -4,12 +4,20 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
-from healing_agent.context_builder import build_healing_context
+from healing_agent.context_builder import build_healing_context, extract_playwright_failure_dom
+from healing_agent.draft_cleanup import (
+    cleanup_local_heal_artifacts,
+    delete_heal_test_draft,
+    is_heal_test_campaign_name,
+    select_unique_draft_row,
+)
 from healing_agent.draft_ledger import DraftLedger
 from healing_agent.runner import heal_and_verify
 from healing_agent.schema import ScriptPatch, compute_progress_score
 from healing_agent.validator import PatchValidationError, validate_patch
+from healing_agent.wrapper import is_safe_fallback_eligibility, run_with_healing
 
 SAMPLE_SCRIPT = '''def fill_setup(page, payload):
     page.fill("#name", payload["campaign_name"])
@@ -222,6 +230,202 @@ class TestHealingAgent(unittest.TestCase):
         )
         self.assertEqual(ctx["target_function"], "rcs_schedule")
         self.assertIn("def rcs_schedule(", ctx["failing_code"])
+
+    def test_extract_playwright_failure_dom_from_trace_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run-1"
+            run_dir.mkdir()
+            snapshot_event = {
+                "type": "frame-snapshot",
+                "snapshot": {
+                    "html": [
+                        "html", {},
+                        ["head", {}, ["style", {}, "body { color: red; }"]],
+                        ["body", {},
+                            ["script", {}, "console.log('secret')"],
+                            ["nxt-ga-analytics", {},
+                                ["input", {"id": "utm_src", "formcontrolname": "utm_source", "placeholder": "Source"}],
+                                ["input", {"type": "password", "id": "pw", "value": "super_secret"}],
+                                ["button", {"role": "button", "aria-label": "Next Step"}, "Next Step"],
+                            ],
+                        ],
+                    ]
+                },
+            }
+            with zipfile.ZipFile(run_dir / "trace.zip", "w") as zf:
+                zf.writestr("trace.trace", json.dumps(snapshot_event) + "\n")
+
+            dom = extract_playwright_failure_dom(run_dir)
+            self.assertIn('formcontrolname="utm_source"', dom)
+            self.assertIn('aria-label="Next Step"', dom)
+            self.assertNotIn("color: red", dom)
+            self.assertNotIn("super_secret", dom)
+            self.assertNotIn("console.log", dom)
+
+    def test_draft_cleanup_safety_guards(self):
+        self.assertTrue(is_heal_test_campaign_name("HEAL_TEST_rcs_01"))
+        self.assertFalse(is_heal_test_campaign_name("rcs_test"))
+        self.assertFalse(is_heal_test_campaign_name("HEAL_TEST_"))
+
+        # Refuses non-HEAL_TEST_ campaign names
+        res = delete_heal_test_draft("rcs_test", netcore_id="19611", delete_fn=lambda *_: {"deleted": True})
+        self.assertFalse(res["deleted"])
+        self.assertEqual(res["reason"], "refused_not_heal_test_prefix")
+
+        # Unique DRAFT match vs ambiguous / non-DRAFT
+        ok, row, reason = select_unique_draft_row(
+            [{"name": "HEAL_TEST_wa_1", "status": "DRAFT", "id": "101"}],
+            campaign_name="HEAL_TEST_wa_1",
+            netcore_id="101",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(row["id"], "101")
+
+        ok_dup, _, reason_dup = select_unique_draft_row(
+            [
+                {"name": "HEAL_TEST_wa_1", "status": "DRAFT", "id": "101"},
+                {"name": "HEAL_TEST_wa_1", "status": "DRAFT", "id": "102"},
+            ],
+            campaign_name="HEAL_TEST_wa_1",
+        )
+        self.assertFalse(ok_dup)
+        self.assertEqual(reason_dup, "ambiguous_multiple_drafts")
+
+        ok_pub, _, reason_pub = select_unique_draft_row(
+            [{"name": "HEAL_TEST_wa_1", "status": "PUBLISHED", "id": "101"}],
+            campaign_name="HEAL_TEST_wa_1",
+        )
+        self.assertFalse(ok_pub)
+        self.assertEqual(reason_pub, "no_matching_draft")
+
+        # Local folder cleanup only allows state_dir/runs/heal-*
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            heal_dir = state_dir / "runs" / "heal-abc123"
+            other_dir = state_dir / "versions" / "rcs"
+            heal_dir.mkdir(parents=True)
+            other_dir.mkdir(parents=True)
+
+            bad = cleanup_local_heal_artifacts(other_dir, state_dir)
+            self.assertFalse(bad["deleted"])
+            self.assertTrue(other_dir.is_dir())
+
+            good = cleanup_local_heal_artifacts(heal_dir, state_dir)
+            self.assertTrue(good["deleted"])
+            self.assertFalse(heal_dir.exists())
+
+    def test_wrapper_three_stage_handoff_and_v1_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            script_path = root / "campaign.py"
+            script_path.write_text(SAMPLE_SCRIPT, encoding="utf-8")
+
+            payload_path = root / "payload.json"
+            payload_path.write_text(
+                json.dumps({"channel": "rcs", "campaign_name": "HEAL_TEST_rcs_01"}),
+                encoding="utf-8",
+            )
+            skill_md = root / "SKILL.md"
+            skill_md.write_text("# RCS\n## Setup\nUse Bot name combobox.\n", encoding="utf-8")
+
+            # Prepare Stage 1 trace.zip DOM + Stage 2 Doer evidence
+            s1_trace_dir = root / "s1_trace"
+            s1_trace_dir.mkdir()
+            with zipfile.ZipFile(s1_trace_dir / "trace.zip", "w") as zf:
+                zf.writestr("trace.trace", json.dumps({
+                    "type": "frame-snapshot",
+                    "snapshot": {"html": ["body", {}, ["input", {"id": "fixed-date", "role": "textbox"}]]},
+                }) + "\n")
+
+            agent_ev_dir = root / "agent_ev"
+            agent_ev_dir.mkdir()
+            (agent_ev_dir / "agent-trace.json").write_text(
+                json.dumps({"events": [{"stage": "schedule", "kind": "tool_ok"}]}),
+                encoding="utf-8",
+            )
+            (agent_ev_dir / "rcs-attempt-evidence.json").write_text(
+                json.dumps({"readbacks": [{"stage": "schedule", "field": "date", "verified": True}]}),
+                encoding="utf-8",
+            )
+
+            script_calls = []
+            deleted_calls = []
+
+            def fake_script(cand: Path, _payload: Path, res_path: Path):
+                code = cand.read_text(encoding="utf-8")
+                script_calls.append(cand.name)
+                res_path.parent.mkdir(parents=True, exist_ok=True)
+                if "V1_MARKER" in code:
+                    out = {
+                        "status": "failed",
+                        "draft": {"state": "none"},
+                        "progress": {"last_verified_stage": "content", "completed_ops": 15},
+                        "failure": {"stage": "schedule", "op": "schedule.date", "reason": "date failed"},
+                        "evidence": {"run_dir": str(s1_trace_dir)},
+                    }
+                else:
+                    out = {
+                        "status": "verified",
+                        "draft": {"state": "saved"},
+                        "campaign": {"id": "19999"},
+                    }
+                res_path.write_text(json.dumps(out), encoding="utf-8")
+                return out
+
+            def fake_agent(_ch: str, _payload: Path, res_path: Path):
+                res_path.parent.mkdir(parents=True, exist_ok=True)
+                out = {
+                    "status": "verified",
+                    "draft": {"state": "saved"},
+                    "campaign": {"id": "19998"},
+                    "evidence": {"run_dir": str(agent_ev_dir)},
+                }
+                res_path.write_text(json.dumps(out), encoding="utf-8")
+                return out
+
+            seen_doms = []
+
+            def fake_model(_sys: str, user_prompt: str):
+                ctx = json.loads(user_prompt)
+                seen_doms.append(ctx.get("failure_dom_html", ""))
+                return {
+                    "root_cause": "Use #fixed-date from Inspect DOM",
+                    "target_function": "fill_schedule",
+                    "replacement_code": "def fill_schedule(page, payload):\n    page.click('#fixed-date')\n",
+                    "verification_check": "read back date",
+                }
+
+            def fake_delete(name: str, netcore_id: str | None):
+                deleted_calls.append((name, netcore_id))
+                return {"deleted": True, "reason": "deleted_test_draft"}
+
+            # Safety gate blocks unsafe Stage 1 errors
+            self.assertFalse(is_safe_fallback_eligibility({"status": "invalid_input"})[0])
+            self.assertFalse(is_safe_fallback_eligibility({"status": "failed", "draft": {"state": "saved"}})[0])
+
+            outcome = run_with_healing(
+                job_id="wrap-job-1",
+                channel="rcs",
+                payload_path=payload_path,
+                initial_script_path=script_path,
+                state_dir=state_dir,
+                skill_md_path=skill_md,
+                promote_main=True,
+                cleanup_local_runs=True,
+                script_executor_fn=fake_script,
+                agent_executor_fn=fake_agent,
+                model_fn=fake_model,
+                delete_fn=fake_delete,
+            )
+
+            self.assertEqual(outcome["status"], "HEALED_AND_PROMOTED")
+            self.assertIn('id="fixed-date"', seen_doms[0])
+            self.assertIn("#fixed-date", script_path.read_text(encoding="utf-8"))
+            self.assertFalse((state_dir / "versions" / "rcs" / "candidates" / "v1.py").exists())
+            self.assertFalse((state_dir / "versions" / "rcs" / "candidates" / "v2.py").exists())
+            self.assertEqual(deleted_calls, [("HEAL_TEST_rcs_01", "19999")])
+
 
 
 if __name__ == "__main__":

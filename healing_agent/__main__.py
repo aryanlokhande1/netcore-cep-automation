@@ -7,6 +7,7 @@ import sys
 
 from healing_agent.draft_ledger import DraftLedger
 from healing_agent.runner import heal_and_verify, run_playwright_subprocess
+from healing_agent.wrapper import run_with_healing
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -25,6 +26,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--doer-evidence", default=None, help="Path to <channel>-attempt-evidence.json")
     parser.add_argument("--doer-trace", default=None, help="Path to agent-trace.json")
     parser.add_argument("--max-heals", type=int, default=3)
+    parser.add_argument("--wrap", action="store_true", help="Run full 3-stage pipeline: Script -> Agent -> Healer")
+    parser.add_argument("--initial-script", default=None, help="Initial Playwright script for --wrap (default: <script-dir>/campaign.py)")
+    parser.add_argument("--agent-dir", default="engines/agent", help="Path to Deep Agent directory for --wrap")
+    parser.add_argument("--agent-python", default=sys.executable, help="Python executable for Deep Agent in --wrap")
+    parser.add_argument("--promote-main", action="store_true", help="Replace --initial-script directly at 100%% instead of promoted_campaign.py")
     return parser.parse_args(argv)
 
 
@@ -37,10 +43,29 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": f"Payload file not found: {payload_path}"}))
         return 2
 
-    src_campaign = script_dir / "campaign.py"
+    src_campaign = Path(args.initial_script) if args.initial_script else (script_dir / "campaign.py")
     if not src_campaign.is_file():
         print(json.dumps({"error": f"Source script not found: {src_campaign}"}))
         return 2
+
+    if args.wrap:
+        outcome = run_with_healing(
+            job_id=args.job_id,
+            channel=args.channel,
+            payload_path=payload_path,
+            initial_script_path=src_campaign,
+            state_dir=state_dir,
+            script_dir=script_dir,
+            agent_dir=Path(args.agent_dir),
+            script_python=args.script_python,
+            agent_python=args.agent_python,
+            skill_md_path=Path(args.skill_md) if args.skill_md else None,
+            strategy_md_path=Path(args.strategy_md) if args.strategy_md else None,
+            promote_main=args.promote_main,
+            max_heals=args.max_heals,
+        )
+        print(json.dumps(outcome, indent=2))
+        return 0 if outcome.get("status") in {"SCRIPT_SUCCEEDED", "HEALED_AND_PROMOTED"} else 1
 
     # Promoted output stays inside healing_agent/state so frozen engines/script/campaign.py is never modified.
     promoted_path = state_dir / "versions" / args.channel / "promoted_campaign.py"

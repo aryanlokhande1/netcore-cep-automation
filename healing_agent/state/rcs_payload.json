@@ -3,7 +3,7 @@
   "campaign_name": "rcs_test",
   "bot_name": "BFDL_PS_1_071",
   "tags": ["test"],
-  "google_analytics_tracking": false,
+  "google_analytics_tracking": true,
   "audience": {
     "type": "Lists/Segments",
     "include": ["agent_test"],
@@ -13,7 +13,7 @@
   "content": {"template_name": "unsec_j2331_r1_aug26"},
   "schedule": {
     "type": "send_later",
-    "date": "2026-12-14",
+    "date": "2026-12-16",
     "time": "20:00",
     "timezone": "Asia/Kolkata",
     "ttl": "preserve_default"

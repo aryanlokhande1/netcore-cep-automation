@@ -1,0 +1,34 @@
+{
+    "campaign_name": "ATTO_WA_20261215_131630",
+    "waba": "Bajaj finnserv markey (BFDL) - 1730519403808933",
+    "business_number": "Bajaj Markets (+91 7066114124)",
+    "tags": [
+        "test"
+    ],
+    "google_analytics_tracking": true,
+    "audience": {
+        "type": "Lists/Segments",
+        "include": [
+            "agent_test"
+        ],
+        "exclude_enabled": true,
+        "exclude": [
+            "NC WhatsApp Unreachable"
+        ]
+    },
+    "content": {
+        "template_name": "unsec_sol_jr_plcs_lv_dly_seg_2444_oct26"
+    },
+    "schedule": {
+        "type": "send_later",
+        "date": "2026-12-31",
+        "time": "16:00",
+        "timezone": "Asia/Kolkata"
+    },
+    "delivery_controls": {
+        "frequency_cap_enabled": true,
+        "contact_limit_enabled": false
+    },
+    "channel": "whatsapp"
+}
+
