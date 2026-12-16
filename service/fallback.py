@@ -4,6 +4,7 @@ The evidence contract (every file in the job's folder) is in docs/FALLBACK.md:
   result.json             the script's result                    agent-result.json  the agent's result
   fallback-context.json   what the agent is told                 execution.json     the whole story, for people and tools
   payload.json            the request, for both engines          agent-teacher.json what the Teacher did
+  agent-progress.jsonl    the agent's live stage reports (service/progress.py)
 """
 import hashlib
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 from service.adapters import Outcome
 from service.agent_adapter import AgentAdapter
 from service.config import MAX_SUBMISSIONS, Config
+from service.progress import reporter_of
 from service.results import clean, nothing_saved
 from service.script_adapter import ScriptAdapter
 
@@ -162,6 +164,8 @@ class FallbackAdapter:
             allowed, reason = False, "interrupted"
         record["fallback"] = {"decided_at": now(), "used": allowed, "reason": reason}
         write(path, record)
+        if progress := reporter_of(stopping):
+            progress.fallback(allowed, reason)
         if allowed:
             write(directory / "fallback-context.json", context(job, document))
             record["agent"] = {"started_at": now()}

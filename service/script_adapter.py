@@ -12,6 +12,7 @@ from pathlib import Path
 
 from service.adapters import Outcome
 from service.config import Config
+from service.progress import reporter_of
 from service.results import interpret
 
 POLL = 0.2
@@ -98,6 +99,16 @@ class ScriptAdapter:
         (directory / "payload.json").write_bytes(job["payload"])
         command, folder = engine_command(self.config, job["operation"])
         display = self.config.display_command if job["mode"] == "live" else ()
+        progress = reporter_of(stopping)
+        if progress:                    # the run folder the engine will create: the segment's here, the script's own
+            progress.engine_started("script", job["operation"], directory / "runs" if job["operation"] == "segment"
+                                    else self.config.script_dir / "runs")
+        outcome = self._run(job, directory, command, folder, display, stopping)
+        if progress:
+            progress.engine_finished(job["operation"], outcome.status, outcome.result, outcome.error)
+        return outcome
+
+    def _run(self, job: dict, directory: Path, command: list, folder: Path, display: tuple, stopping) -> Outcome:
         run = run_engine([*command, *self._options(job, directory)], folder, self.config.engine_env, directory,
                          "engine", display, self.config.timeout, self.config.grace, stopping)
         if not run.started:

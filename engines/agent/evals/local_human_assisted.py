@@ -76,7 +76,8 @@ async def acceptance(executable,output):
                 window=owned_window_observation(browser)
                 check('owned_headed_window_visible',window['status']=='OBSERVED' and window['visible_owned_window_count']>0,observation=window)
                 proof=await human_assisted_session_safety(browser)
-                check('query_has_precise_fail_closed_predicate',proof['failed_predicates']==['query_absent'],proof=proof)
+                check('query_recorded_without_authentication_grant',proof['query_present'] is True and
+                    proof['failed_predicates']==[] and proof['authentication_grant'] is False,proof=proof)
                 await browser.navigate(server.base+'/tenant/home')
                 proof=await human_assisted_session_safety(browser)
                 check('owned_document_proven_without_authentication',proof['diagnostic_session_safe'])

@@ -1,8 +1,10 @@
-"""The four operations: endpoint, and the payload as Swagger shows it.
+"""The four operations: endpoint, and the payload as Swagger shows it. The campaign endpoints also take the
+combined request (service/combined.py); combined_schema shows it.
 
 The schemas below are documentation. The engine's own validators decide (engines/script/run.py and
 segment/payload.py); tests/test_contracts.py checks that the two agree.
 """
+import copy
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,11 @@ class Operation:
     @property
     def example(self) -> dict:
         return json.loads((EXAMPLES / f"{self.path.removeprefix('/')}.json").read_text(encoding="utf-8"))
+
+    @property
+    def combined_example(self) -> dict:
+        """Campaign endpoints: a combined request for this channel."""
+        return json.loads((EXAMPLES / f"combined_{self.value}.json").read_text(encoding="utf-8"))
 
 
 def _object(properties: dict, optional: tuple = ()) -> dict:
@@ -97,3 +104,27 @@ OPERATIONS = {
         _campaign("rcs", {"bot_name": _text("As listed in Netcore")}, TEMPLATE, dict(ANALYTICS), "Lists/Segments",
                   ttl=True)),
 }
+
+
+def combined_schema(operation: str) -> dict:
+    """The combined request of a campaign endpoint: the channel, a segment to create or reuse, and the campaign
+    without its channel and with no audience.include (the segment's list is the audience)."""
+    campaign = copy.deepcopy(OPERATIONS[operation].schema)
+    channel = campaign["properties"].pop("channel")
+    campaign["required"].remove("channel")
+    audience = campaign["properties"]["audience"]
+    del audience["properties"]["include"]
+    audience["required"] = [k for k in audience["required"] if k not in ("include", "type")]
+    audience["description"] = "include is the segment's list; type is optional (Netcore's label for this channel)"
+    create = copy.deepcopy(OPERATIONS["segment"].schema)
+    del create["properties"]["operation"]
+    create["properties"] = {"mode": _text(enum=["create"]), **create["properties"]}
+    create["required"] = ["mode", *[k for k in create["required"] if k != "operation"], "s3_uri"]
+    create["description"] = "A new list from a prepared CSV in S3: the fields of POST /make_segment"
+    reuse = _object({"mode": _text(enum=["reuse"]),
+                     "segment_id": _text("result.segment.segment_id (or result.segment_id) of the job that made it"),
+                     "list_name": _text("That segment's list_name, exactly"),
+                     "list_id": _text("That segment's list_id, exactly")})
+    reuse["description"] = "A list this service created earlier and Netcore accepted the upload of"
+    return {**_object({"channel": channel, "segment": {"oneOf": [create, reuse]}, "campaign": campaign}),
+            "description": "Combined request: a segment, then this campaign up to Preview, as one job"}

@@ -1,8 +1,9 @@
-"""Operator commands: netcore-service admin list [status] | show JOB | resolve JOB failed|succeeded NOTE
+"""Operator commands: netcore-service admin list [status] | show JOB | resolve JOB failed|succeeded|partial NOTE
 
 resolve closes a job that needs reconciliation, after a person has checked Netcore:
   failed     nothing of it exists in Netcore (or it was removed); its name may be submitted again
   succeeded  it did complete; its name stays taken
+  partial    combined jobs only: the list exists, the campaign does not; the campaign name may be submitted again
 """
 import json
 import sys
@@ -12,10 +13,10 @@ from service.views import job_view
 
 
 def resolve(store: Store, job_id: str, status: str, note: str) -> None:
-    if status not in ("failed", "succeeded") or not note.strip():
-        raise ValueError("resolve needs failed or succeeded, and a note")
+    if status not in ("failed", "succeeded", "partial") or not note.strip():
+        raise ValueError("resolve needs failed, succeeded or partial, and a note")
     if not store.resolve(job_id, status, note.strip()):
-        raise ValueError("no job with this ID needs reconciliation")
+        raise ValueError("no job with this ID needs reconciliation" + (" or is combined" if status == "partial" else ""))
 
 
 def main(argv: list, store: Store) -> int:

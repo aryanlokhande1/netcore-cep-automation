@@ -1,3 +1,134 @@
+# Agent regression audit, 2026-12-16
+
+Every one of the 172 known failures (2026-12-10 to 2026-12-16, the same names throughout) was classified from its
+traceback and the source. Evidence is offline only: nothing here was checked against Netcore.
+
+## Classification
+
+| Group | Cause | Tests | On the service path? | What to do |
+|---|---|---|---|---|
+| A1 | Read old run records that are not on this host: `outputs/`, Teacher replay originals, `scripts/sms-reconcile-25nov.py`, one `credentials/` file | 71 | No | small synthetic fixtures where the rule still matters; retire the rest |
+| A2 | Run records only partly present in the mounted outputs volume | 2 | No | same as A1 |
+| R1 | Test retired WhatsApp code, which raises `RETIRED_*`, or the removed `whatsapp-setup` command | 28 | No | retire, with approval |
+| R2 | Drive `continue_setup` or `run_phase1`, which refuse on their first line | 9 | No | retire, with approval |
+| O1 | Fixed SMS dates now in the past (`SMS_SCHEDULE_NOT_IN_FUTURE`) or a pinned payload digest that was renewed | 9 | No: the service takes the schedule from the request | inject the clock and the payload |
+| O2 | Test doubles or harness that no longer match current signatures (`content_diagnostic`, `schedule_datetime`, `guard`, `schedule=`) | 23 | Mostly no | update the doubles |
+| O3 | Codes, prompts or limits changed on purpose (teardown codes, Teacher output limit 2000, guard snapshot, RCS retry-gate shape) | 13 | One (RCS retry gate), and it fails safe | confirm each change, then update the expectation |
+| D1 | Real defect in unused code: diagnostic tool mode looks up `STAGE_FIELDS['diagnostic']` (`KeyError`) | 8 | No: no production caller passes `diagnostic_origin` | guard the lookup or retire the mode |
+| S1 | Login session-safety test expected a `query_absent` check | 1 | Yes (login) | **resolved, below** |
+| U1 | Cause hidden by a catch-all | 8 | No | **resolved, below** |
+| | Missing test packages | 0 | | |
+| | Docker, sandbox or display | 0 | | |
+
+Per-test list: kept with the audit working files, not in the repository.
+
+The test container mounts the same named volumes as the fallback worker (`compose.yaml`), so results that read
+`outputs/` depend on what live runs left there. Two Chromium tests, which run only when switched on, write diagnostics
+there. Run the suite with empty anonymous volumes (as on 2026-12-16) for a stable comparison.
+
+## S1: login session safety and query strings (resolved)
+
+- `human_assisted_session_safety` (`modules/whatsapp/workflow.py`) has never had a `query_absent` predicate. It is
+  byte-identical to its first version (`85065db`, 2026-11-20). The test and the eval check that expected it were added in
+  the same commit, so the test failed from the start. Nothing removed a restriction.
+- Netcore's authenticated pages carry query strings: the live Preview route has the query keys `channel` and `id`
+  (`engines/agent/docs/IMPLEMENTATION_STATUS.md`). The same check runs on operator routes. A query rule would block legitimate pages and
+  possibly login.
+- Allowing a query does not weaken the check:
+  - Ownership, origin, tenant path, credential-free URL, fragment, guard health and active page still fail closed.
+  - `authentication_grant` is always false. Login still needs the independent verifier (`human_assisted_route`).
+  - Only the presence of a query is recorded, never its values.
+- Change: the docstring now states this. The test checks that a query is recorded without failing ownership or granting
+  authentication. It runs the six fail-closed cases with and without a query. The eval check in
+  `evals/local_human_assisted.py` matches.
+
+## U1: the eight hidden failures (resolved)
+
+| Tests | Real exception | Cause | Kind |
+|---|---|---|---|
+| 5 in `test_sms_working_strategy.py` | `ValidationError` (probe confirmed: both fields missing) | `SMSCampaignReview` requires `preparation` and `efficiency`; the test's Teacher answers had neither. The schema and the test arrived together (`a2515c7`) and never matched. | stale test |
+| 2 in `test_teacher_live_repair.py` (rejection) | `KeyError` inside the test's model double (probe), stage `MODEL_EXECUTION` | The double read `events` and `evidence_index_contract` and expected `EVIDENCE_INDEX_OUT_OF_RANGE`; no committed code ever had them. The package uses evidence cards; an unoffered citation is `EVIDENCE_REFERENCE_NOT_OFFERED`. The tests then asserted `teacher_rejected_proposal` and a `teacher_validation_summary`, which no committed version writes on a rejection: the summary exists only for an accepted proposal, and the rejected answer is kept only on the production decision path (`teacher_rejected_decision`). The original repository already listed both as failing on 2026-11-17. | stale test |
+| 1 in `test_teacher_live_repair.py` (discovery draft) | `AttributeError`, reported as `LOGIN_CONTEXT_UNAVAILABLE` (probe confirmed) | The fake guard had no `ensure_observable` or `primary_observable`, so the page context was not coherent and the deliberate `LOGIN_PAGE_CONTEXT_UNVERIFIED` limitation (`85065db`) withheld the draft. | stale double behind a deliberate fail-closed check |
+
+None is on the service path: `review_preflight` serves only the old `sms-preflight` command, and the login review only
+the login-learning commands. The doubles now supply what the current code requires; no assertion was relaxed. The rejection tests keep the status,
+no-proposal and exact-code checks, and now also assert one model call, the `PROPOSAL_VALIDATION` stage and category, no
+validation summary, and an evidence package of one event. Production code is unchanged.
+
+## Active Teacher diagnostics (implemented)
+
+`review_generic_campaign` (`modules/sms/review.py`), used by the campaign and segment fallback, kept only the class name
+of an unexpected exception. It now also records:
+- `failure_stage`: `CONSTRUCTION`, `MODEL_EXECUTION`, `RESPONSE_VALIDATION` or `STRATEGY_PERSISTENCE`;
+- `failure_category`: `TIMEOUT`, `PROVIDER`, `BUDGET_OR_OUTPUT_LIMIT`, `PROGRAMMING_ERROR` or `EXECUTION_FAILURE`.
+
+It writes an `sms_teacher_unavailable` trace event (named after the channel) and one `[TEACHER] Analysis unavailable`
+line. Exception messages are never kept. The result is unchanged otherwise: `ANALYSIS_UNAVAILABLE`, an integration
+failure, no classification, and no learned strategy (an Observer status update only). Prompts, learning, strategy
+promotion, permissions and budgets are unchanged. Test: `tests/test_teacher_failure_diagnostics.py`.
+
+The old `review_preflight` keeps its catch-all: only the old SMS command uses it.
+
+## Validation (offline, container)
+
+Offline evidence only. Nothing was run against Netcore and no model provider was called. Image
+`netcore-service:candidate-688355e`, the changed files mounted read-only, network off, **empty anonymous volumes** and no
+secrets.
+
+| Run | Result |
+|---|---|
+| Agent suite, baseline (image as built) | 179 failed, 1,583 passed, 330 skipped, 2 errors |
+| Agent suite, with these changes | **170 failed**, 1,617 passed, 330 skipped, 2 errors, 27 subtests passed |
+| Comparison of failing test names | the 9 targeted failures resolved (S1 1, U1 8); no new failing name |
+| Focused: the two rejection cases, the discovery test, `test_teacher_failure_diagnostics.py` | 13 passed |
+| API service suite, in the service image | 159 tests OK, 14 skipped (below) |
+| API service suite, on the host (`python3.11`) | 159 tests OK, 10 skipped (below) |
+| Login eval `evals/local_human_assisted.py`, Linux container | stops at its first check, `owned_headed_window_visible` (below) |
+
+On the shared volumes the same nine are resolved, so the old 172 count becomes 163. That count was not re-measured.
+
+### Results that depend on the environment
+
+These are not regressions; the same results come from the unchanged image.
+
+- **Empty volumes versus the deployed volumes.** On empty volumes:
+  - 12 tests skip instead of failing, because their retained run records are absent.
+  - 23 tests fail that pass on the deployed volumes:
+    - 21 supervised SMS login cases stop with `APPROVED_LOGIN_SKILL_UNAVAILABLE`. The approved login skill lives in the
+      state volume (`skill_history/login`), and without it login correctly refuses to run.
+    - One skill-storage history migration test and one SMS renewal reservation test.
+  - The 2 errors, in `test_sms_schedule_renewal.py`, come from the fixture `historical_sms_predecessor`. It copies one
+    historical SMS attempt record from the state volume, which the empty volume lacks. On the deployed volumes both tests
+    get past the fixture and fail on the expired SMS date (group O1).
+
+  Compare runs only within one configuration.
+- **`owned_headed_window_visible` is Windows-only.** `owned_window_observation` (`browser/diagnostics.py`) counts the
+  browser's visible windows through the Windows `user32` API. On any other platform it returns `UNAVAILABLE`. Under
+  Linux and Xvfb the eval's first check therefore always fails, and the eval stops before its later checks run. The code
+  is unchanged since the first commit (`2a19cf6`), and so is the check, which comes before the line changed here. In
+  production the observation is only recorded as a trace event and gates nothing. The check was not weakened. The eval's
+  later checks were last run on Windows.
+- **The 14 skips in the service image** are the 14 `AgentProgress` tests (`service/tests/test_agent_progress.py`). They
+  need the agent's `modules/job_progress.py`, which the API image does not contain by design. The same tests pass on the
+  host. The 10 skips on the host are the 9 HTTP tests (FastAPI is not installed) and the real segment validator test (it
+  needs the script environment). Both run in the service image. Every service test therefore runs in at least one of
+  the two environments.
+
+## Remaining technical debt
+
+| Item | Effort | Priority |
+|---|---|---|
+| O1: inject the clock and payload, so the SMS grant-bypass tests reach their real checks again | 2–3 h | P2 |
+| Run agent tests on empty volumes by default (a Compose override, needs approval) | 1 h | P2 |
+| D1: guard the `STAGE_FIELDS` lookup or retire diagnostic mode | 1 h | P3 |
+| O2: update stale doubles, including the evidence-approval page double | 4–6 h | P3 |
+| O3: confirm each deliberate change, then update the expectations | 2–3 h | P3 |
+| R1, R2: retire the 37 tests of retired code (needs approval) | 1–2 h | P3 |
+| A1, A2: synthetic fixtures where the rule still matters; retire the rest | 2–4 days | P3 |
+| Same hidden-cause catch-all in the old `review_preflight` | 1 h | P3 |
+| A Linux (X11) window observation, so the login eval runs past its first check in the container | 2 h | P3 |
+| A test that a rejected Teacher answer is kept on the production decision path (needs a native-JSON model double) | 1–2 h | P3 |
+
 # Agent audit and upgrade, 2026-12-14
 
 For whoever works on the agent next. What the four live WhatsApp fallback runs showed, why the agent failed where the
@@ -162,6 +293,8 @@ The safety design is sound. The agent cannot be the fallback yet, for four reaso
 The **segment agent** has solved 1 and 3 and part of 4. Copy its design, and make it the first fallback.
 
 ## The 172 failing tests
+
+As of 2026-12-11. Their current state: [Agent regression audit, 2026-12-16](#agent-regression-audit-2026-12-16), nine resolved.
 
 | | Cause | Tests | Kind | What to do |
 |---|---|---|---|---|

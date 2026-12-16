@@ -13,9 +13,10 @@ def main(argv: list) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     command, config = (argv or [""])[0], Config.from_env()
     if command == "worker":
-        from service.fallback import build_adapter
         from service.worker import Worker
-        worker = Worker(config, Store(config.database), build_adapter(config))
+        from service.workflow import build_worker_adapter
+        store = Store(config.database)
+        worker = Worker(config, store, build_worker_adapter(config, store))
         for number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(number, lambda *_: worker.stop())
         return worker.run()

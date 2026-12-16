@@ -59,6 +59,7 @@ In the job's folder. They hold campaign values: keep them out of Git, logs and p
 | `fallback-context.json` | `netcore.fallback.context` v1 | what the agent is told |
 | `agent-result.json` | `netcore.agent.result` v1 (segment: `netcore.segment.result`) | the agent's result |
 | `agent-teacher.json` | `netcore.agent.teacher` v1 | what the Teacher did |
+| `agent-progress.jsonl` | `netcore.agent.progress` v1 | the agent's live stage reports for `progress` (API.md "Progress"); names only |
 | `execution.json` | `netcore.job.execution` v1 | script, decision, agent and final result, each with times |
 | `engine.log`, `agent.log` | | console output |
 

@@ -27,6 +27,38 @@ AGENT = textwrap.dedent('''
     raw = Path(a.payload).read_bytes()
     with open(Path(os.environ["HOME"]) / "agent-runs.log", "a") as f: f.write(a.operation + "\\n")
     does = json.loads(raw).get("tags", ["ok"])[0]
+    # Live progress (engines/agent/modules/job_progress.py): HOME/agent-events.json scripts what this run writes to the
+    # file the service names. Items: {"raw": event} through the real translator, {"line": fields} as a contract line,
+    # a string written as it is, "PAUSE" to wait for HOME/agent-go.
+    plan, out = Path(os.environ["HOME"]) / "agent-events.json", os.environ.get("NETCORE_AGENT_PROGRESS_FILE")
+    if plan.exists() and out:
+        script = json.loads(plan.read_text())
+        sha = hashlib.sha256(raw).hexdigest()
+        writer = None
+        if script.get("translator"):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "job_progress", Path(script["translator"]) / "modules" / "job_progress.py")
+            real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real)
+            writer = real.ProgressWriter(out, os.environ["NETCORE_AGENT_PROGRESS_ID"], a.operation, sha)
+        with open(out, "a") as stream:
+            for item in script["items"]:
+                if item == "PAUSE":
+                    Path(os.environ["HOME"], "agent-paused").touch()
+                    for _ in range(400):
+                        if Path(os.environ["HOME"], "agent-go").exists(): break
+                        time.sleep(0.05)
+                    for marker in ("agent-go", "agent-paused"):        # consumed: the next PAUSE waits again
+                        Path(os.environ["HOME"], marker).unlink(missing_ok=True)
+                elif isinstance(item, str):
+                    stream.write(item); stream.flush()
+                elif "raw" in item:
+                    writer(item["raw"])
+                else:
+                    line = {"schema": "netcore.agent.progress", "schema_version": 1,
+                            "progress_id": os.environ["NETCORE_AGENT_PROGRESS_ID"], "operation": a.operation,
+                            "payload_sha256": sha, "iteration": 1, "ts": "t", "verification": None, **item["line"]}
+                    stream.write(json.dumps(line) + "\\n"); stream.flush()
     doc = {"schema": "netcore.agent.result", "schema_version": 1, "status": "verified", "exit_code": 0,
            "category": "verified_completion", "published": False, "payload_sha256": hashlib.sha256(raw).hexdigest(),
            "campaign": {"id": "456", "verification": "observed", "name_matched_at_preview": True},
@@ -38,6 +70,7 @@ AGENT = textwrap.dedent('''
     if a.operation == "segment":
         finish(schema="netcore.segment.result", list={"state": "created", "id": "77"}, upload={"state": "submitted"})
     fail = {"classification": "doer", "reason": "stuck at /opt/x for jane@corp.in", "stage": "setup"}
+    if does.startswith("agent-"): doc["progress"] = {"last_verified_stage": None}   # it failed in Setup
     if does == "agent-fails": finish(1, status="failed", category="failed", draft={"state": "none"}, failure=fail)
     if does == "agent-half": finish(1, status="failed", category="reconciliation_required", failure=fail)
     if does == "agent-lies": finish(1, status="failed", category="failed", failure=fail)

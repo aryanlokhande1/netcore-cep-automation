@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 from service.adapters import ExecutionAdapter, Outcome
 from service.config import Config
+from service.progress import Reporter
 from service.store import Store
 
 log = logging.getLogger("netcore.worker")
@@ -68,13 +69,16 @@ class Worker:
             return False
         log.info("job %s (%s, %s) started", job["id"], job["operation"], job["mode"])
         directory = self.config.data_dir / "jobs" / job["id"]
+        progress = Reporter(self.store, job)
+        progress.begin()
         try:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            outcome = self.adapter.execute(job, directory, self._stopping)
+            outcome = self.adapter.execute(job, directory, progress.watch(self._stopping))
         except Exception as exc:                # its message could hold private detail
             log.error("job %s: %s in the execution adapter", job["id"], type(exc).__name__)
             outcome = Outcome("needs_reconciliation" if job["mode"] == "live" else "failed", None,
                               {"code": "internal_error", "message": "the service failed while running this job"})
-        self.store.finish(job["id"], outcome.status, outcome.result, outcome.error)
+        self.store.finish(job["id"], outcome.status, outcome.result, outcome.error,
+                          progress.final(outcome.status, outcome.result))
         log.info("job %s finished: %s", job["id"], outcome.status)
         return True

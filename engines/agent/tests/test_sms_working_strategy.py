@@ -170,6 +170,8 @@ async def test_teacher_review_automatically_publishes_only_authorized_recovery(
             'classification': 'MODEL_STRATEGY',
             'hypothesis': hypothesis.model_dump(),
             'lessons': [],
+            'preparation': None,
+            'efficiency': 'Skip repeated tag observations once the scoped readback is recorded.',
         }}
 
     monkeypatch.setattr(review, 'openai_model', lambda *args: object())
@@ -218,7 +220,8 @@ async def test_complete_compacted_teacher_request_fits_dispatch_boundary(tmp_pat
             self._get_request_payload(messages, stop=stop, **kwargs)
             response = {'diagnosis': 'The prior control binding was incomplete.',
                         'evidence_refs': [hypothesis.action_ref], 'setup_state': 'unobserved',
-                        'classification': 'UI_EVIDENCE_GAP', 'hypothesis': None, 'lessons': []}
+                        'classification': 'UI_EVIDENCE_GAP', 'hypothesis': None, 'lessons': [],
+                        'preparation': None, 'efficiency': 'No shorter procedure is supported by the evidence.'}
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=json.dumps(response)))])
 
     model = LocalTeacher(model='gpt-6-luna', api_key='fixture', use_responses_api=True,

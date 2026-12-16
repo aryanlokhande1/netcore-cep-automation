@@ -24,21 +24,26 @@ def browser_double(monkeypatch, *, query='?view=observed'):
     return browser,current
 
 
-async def test_query_rejection_is_identified_without_authentication_grant(monkeypatch):
-    from modules.whatsapp.workflow import human_assisted_session_safety
+async def test_query_is_recorded_without_failing_ownership_or_granting_authentication(monkeypatch):
+    # Netcore's authenticated routes carry queries (Preview: channel, id). Presence is recorded, values never are,
+    # and a safe session is still not authentication: only the independent verifier routes to VERIFIED.
+    from app.state import Observation
+    from modules.whatsapp.workflow import human_assisted_route, human_assisted_session_safety
     browser,current=browser_double(monkeypatch)
     proof=await human_assisted_session_safety(browser)
-    assert proof['diagnostic_session_safe'] is False
-    assert proof['predicates']['owned_document_current'] is True
     assert proof['query_present'] is True
-    assert proof['failed_predicates']==['query_absent']
+    assert proof['predicates']['owned_document_current'] is True
+    assert proof['failed_predicates']==[] and proof['diagnostic_session_safe'] is True
+    assert proof['authentication_grant'] is False
     assert 'view=observed' not in json.dumps(proof)
+    assert human_assisted_route(Observation(expected_host=True),diagnostic_consent=False,session_safe=True)=='BLOCKED'
 
 
+@pytest.mark.parametrize('query',['','?view=observed'])
 @pytest.mark.parametrize('failure',['guard','ownership','active_page','tenant','fragment','process'])
-async def test_session_safety_reports_the_actual_failed_invariant(monkeypatch,failure):
+async def test_session_safety_reports_the_actual_failed_invariant(monkeypatch,failure,query):
     from modules.whatsapp.workflow import human_assisted_session_safety
-    browser,current=browser_double(monkeypatch,query='')
+    browser,current=browser_double(monkeypatch,query=query)
     expected={'guard':'guard_healthy','ownership':'owned_document_current','active_page':'protected_page_active',
         'tenant':'authorized_tenant_route','fragment':'unambiguous_url','process':'owned_process_alive'}[failure]
     if failure=='guard':browser.guard.failed=True

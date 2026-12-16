@@ -5,6 +5,10 @@ from time import monotonic
 from uuid import uuid4
 from app.state import Observation, Result
 
+# A second consumer of every agent event, for one API job's live progress (modules/job_progress.py). None
+# outside the API. It receives the redacted event after it is recorded and must never raise.
+PROGRESS_SINK = None
+
 class Trace:
     def __init__(self,iteration=0,strategy_version='baseline-v1',*,roles=('doer','teacher')):
         self.run_id=uuid4().hex
@@ -83,6 +87,8 @@ class Trace:
             'phase':self.agent_phase,'role':role,'timestamp':self.events[-1]['timestamp'],**data})
         if self.agent_event_sink is not None:
             self.agent_event_sink(self.events[-1]['agent_execution'])
+        if PROGRESS_SINK is not None:
+            PROGRESS_SINK(self.events[-1]['agent_execution'])
         return identifier
 
     def safe_tool_arguments(self,name,arguments):
